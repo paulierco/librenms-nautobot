@@ -163,15 +163,54 @@ ok($directDetail['cable_kind'] === '1:1 Direct'
     && $directDetail['length'] === '5 m',
     'NautobotDataService::normalizeCableDetail builds standard 1:1 Direct cable detail');
 
-// 6. Blade UI structural checks.
+// 6. Port Intent-vs-Live drift, Fleet Sync/Drift Audit, Allowed Jobs, & SSRF guard.
+$lnmsPort = new stdClass();
+$lnmsPort->ifAlias = 'Old description';
+$lnmsPort->ifAdminStatus = 'up';
+$lnmsPort->ifOperStatus = 'down';
+$lnmsPort->ifMtu = 1500;
+$portDrifts = NautobotDataService::detectPortDrift(
+    ['description' => 'Uplink to spine-01', 'status' => ['name' => 'Active'], 'mtu' => 9000],
+    $lnmsPort
+);
+ok(count($portDrifts) === 3, 'NautobotDataService::detectPortDrift flags description, status, and MTU drift');
+
+$GLOBALS['nb_cfg']['nautobot.allowed_jobs'] = 'golden-config-backup, compliance-check, golden-config-backup';
+ok(NautobotDataService::allowedJobs() === ['golden-config-backup', 'compliance-check'],
+    'NautobotDataService::allowedJobs parses and deduplicates NAUTOBOT_ALLOWED_JOBS');
+
+$audit = NautobotDataService::buildFleetAudit(
+    [
+        ['id' => 'nb-1', 'name' => 'core-sw01', 'status' => ['name' => 'Active'], 'serial' => 'SN-1', 'primary_ip4' => ['address' => '10.0.0.1/24']],
+        ['id' => 'nb-2', 'name' => 'unmonitored-sw02', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Access'], 'location' => ['name' => 'DC1']],
+    ],
+    [
+        (object) ['device_id' => 1, 'hostname' => 'core-sw01.example.com', 'sysName' => 'core-sw01', 'os' => 'ios', 'serial' => 'SN-DIFF', 'ip' => inet_pton('10.0.0.1'), 'version' => '', 'status' => 1],
+        (object) ['device_id' => 2, 'hostname' => 'shadow-box', 'sysName' => 'shadow-box', 'os' => 'linux', 'serial' => '', 'ip' => null, 'version' => '', 'status' => 1],
+    ],
+    'https://nautobot.example.com'
+);
+ok(count($audit['monitoringGaps']) === 1 && $audit['monitoringGaps'][0]['name'] === 'unmonitored-sw02'
+    && count($audit['shadowDevices']) === 1 && $audit['shadowDevices'][0]['hostname'] === 'shadow-box'
+    && count($audit['driftDevices']) === 1 && $audit['driftDevices'][0]['nautobot_name'] === 'core-sw01',
+    'NautobotDataService::buildFleetAudit detects monitoring gaps, shadow devices, and live drift');
+
+$ssrfCheck = $client->getRaw('https://evil.example.org/secret.png');
+ok($ssrfCheck['ok'] === false && $ssrfCheck['status'] === 403,
+    'NautobotClient::getRaw blocks off-origin image proxy URLs (SSRF protection)');
+
+// 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
 $portBlade = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-cable.blade.php');
 ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade, 'Device Lifecycle')
     && str_contains($devBlade, 'WAN / ISP Circuits') && str_contains($devBlade, 'Cables &amp; Patch Panel Traces')
+    && str_contains($devBlade, 'Responsible &amp; Contacts') && str_contains($devBlade, 'Rack Elevation &amp; Photos')
+    && str_contains($devBlade, 'POWER / PDU:') && str_contains($devBlade, 'data-nb-run-job')
     && str_contains($devBlade, 'data-nb-trace') && str_contains($ovBlade, 'Nautobot — Source of Truth Overview')
+    && str_contains($ovBlade, 'Sync &amp; Drift Audit') && str_contains($ovBlade, 'Export CSV')
     && str_contains($portBlade, 'data-nautobot-port-cable') && str_contains($portBlade, 'Lane Mapping')
-    && str_contains($portBlade, '<svg'),
-    'Device tab, Port Cable tab, and Fleet Overview Blade templates contain all required sections');
+    && str_contains($portBlade, 'Port Intent vs. Live Drift') && str_contains($portBlade, '<svg'),
+    'Device tab, Port Cable tab, and Fleet Overview Blade templates contain all v0.3.0 sections');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

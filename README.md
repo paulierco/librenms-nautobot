@@ -5,13 +5,14 @@ A native LibreNMS plugin that pulls **Nautobot 2.x Source-of-Truth context** dir
 ## Features
 
 - **Native LibreNMS Device Tab (`Nautobot`) & Fleet Overview (`Overview → Plugins → Nautobot — Overview`):** Matches LibreNMS light & dark themes, with short configurable caching (`NAUTOBOT_CACHE_TTL`) and 1-click **Refresh** / **Open in Nautobot ↗** deep links.
-- **Physical & OOB Context:** Site / Location, **Rack + U-position + Face**, Device Role, Status (with warning banner when `Maintenance` / `Staged` / `Decommissioning`), Manufacturer/Model, Serial, Asset Tag, Tenant, Tags, **Custom Fields**, and **OOB Console Server** connections.
+- **Physical, Rack Elevation, Photos & Contacts:** Site / Location, **Rack + U-position + Face**, inline SVG **Rack Elevation**, securely proxied **Device / Rack / Location Photos** (from Nautobot Image Attachments), **Responsible & Contacts** (`mailto:` / `tel:` from Device/Location/Tenant), **Power / PDU** mapping, **OOB Console**, **Virtual Chassis peers**, **Custom Fields**, and **Recent Notes & Change Log**.
 - **Golden Config Compliance (`nautobot-golden-config`):** Overall and per-feature **Compliant / Non-Compliant** badges with expandable **Missing / Extra** config diff details (auto-detected; gracefully skipped if the app isn't installed).
 - **Device Lifecycle Management (`nautobot-device-lifecycle-mgmt`):** Hardware **End-of-Sale / End-of-Support (EoL)** notices, active/expired **Support Contracts**, and **Software CVE Advisories** (auto-detected).
 - **WAN / ISP Circuits & Maintenances:** Terminated circuits on the device with Circuit ID, ISP name, CIR / port speed, ISP account number, NOC contact, portal link, and upcoming **Circuit Maintenance** notices (when `nautobot-circuit-maintenance` is installed).
-- **Per-Port `Nautobot Cable` Tab (with Breakout Lane Mapping):** Inside any LibreNMS Port page, view the port's Nautobot cable in a 3-card layout (**Cable + Tags**, **Connections** with `Side A` / `Side B`, and an inline SVG **Lane Mapping** diagram supporting both **1:1 Direct** and **1x4 / 1xN Breakout** fanout cables, plus multi-hop patch panel traces).
+- **Per-Port `Nautobot Cable` Tab (with Breakout Lane Mapping, Circuits & Drift):** Inside any LibreNMS Port page, view the port's Nautobot cable in a 3-card layout (**Cable + Tags**, **Connections** with clickable local LibreNMS peer links, and an inline SVG **Lane Mapping** diagram supporting both **1:1 Direct** and **1x4 / 1xN Breakout** fanout cables), plus **Port Intent vs. Live Drift**, **WAN/ISP Circuit** context, and multi-hop patch panel traces.
 - **Cables & Interactive Patch Panel Traces:** Lists cabled interfaces with cable label, color, type, length, and remote endpoint, plus an on-demand **Trace** button that renders the full hop-by-hop patch-panel path from Nautobot's `/api/dcim/interfaces/{id}/trace/` API.
-- **Intent vs. Live Drift Check:** Flags mismatches between Nautobot and LibreNMS for operational status, serial number, primary management IP, and software version.
+- **Fleet Sync/Drift Audit, EoL Countdown & Maintenance Calendar:** Identifies **Monitoring Gaps** (Active in Nautobot, missing in LibreNMS), **Shadow Devices** (in LibreNMS, missing in Nautobot), **Live Drift**, **EoL Countdown** (`≤90d/180d/365d` + CSV export), **Compliance %**, and upcoming **Circuit Maintenances**.
+- **Optional Automation:** Opt-in **Nautobot Job triggers** (`NAUTOBOT_ALLOWED_JOBS`) and `php artisan nautobot:sync-maintenance` to auto-silence LibreNMS alerts for devices in Nautobot `Maintenance` status.
 
 ## Installation
 
@@ -19,7 +20,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 0.2.0
+./lnms plugin:add community/librenms-nautobot 0.3.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
@@ -41,6 +42,7 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_ENABLE_CABLES=true
 # NAUTOBOT_ENABLE_GOLDEN_CONFIG=true
 # NAUTOBOT_ENABLE_LIFECYCLE=true
+# NAUTOBOT_ALLOWED_JOBS=                 # Optional comma-separated Nautobot Job UUIDs/names to allow triggering from device tab
 ```
 
 Clear Laravel caches:

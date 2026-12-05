@@ -329,6 +329,11 @@ final class NautobotDataService
             }
         }
 
+        $portDrift = self::detectPortDrift($iface, $lnmsPort);
+        $portCircuit = config('nautobot.enable_circuits', true)
+            ? $this->fetchPortCircuit($nbDev['id'], $ifaceName, $baseUrl)
+            : null;
+
         if ($cableObj === null) {
             return [
                 'configured' => true,
@@ -337,6 +342,8 @@ final class NautobotDataService
                 'device' => $nbDev,
                 'interface' => $iface,
                 'cable' => null,
+                'portDrift' => $portDrift,
+                'circuit' => $portCircuit,
                 'error' => null,
             ];
         }
@@ -358,6 +365,7 @@ final class NautobotDataService
             $breakoutSiblings,
             $trace['hops'] ?? []
         );
+        $detail['lanes'] = $this->enrichLanesWithLocalLinks($detail['lanes']);
 
         return [
             'configured' => true,
@@ -366,6 +374,8 @@ final class NautobotDataService
             'device' => $nbDev,
             'interface' => $iface,
             'cable' => $detail,
+            'portDrift' => $portDrift,
+            'circuit' => $portCircuit,
             'error' => null,
         ];
     }
@@ -460,6 +470,12 @@ final class NautobotDataService
         $deviceUuid = $nb['id'];
 
         $consolePorts = $this->fetchConsolePorts($deviceUuid);
+        $powerPorts = $this->fetchPowerPorts($deviceUuid);
+        $contacts = $this->fetchContacts($nb);
+        $images = $this->fetchImages($nb);
+        $rackElevation = $this->fetchRackElevation($nb, $baseUrl);
+        $notesAndChanges = $this->fetchNotesAndChanges($deviceUuid);
+        $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
         $circuits = config('nautobot.enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
         $cables = config('nautobot.enable_cables', true) ? $this->fetchCabledInterfaces($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => []];
         $goldenConfig = config('nautobot.enable_golden_config', true) ? $this->fetchGoldenConfig($deviceUuid, $baseUrl) : ['enabled' => false, 'installed' => false, 'items' => []];
@@ -474,6 +490,14 @@ final class NautobotDataService
             'baseUrl' => $baseUrl,
             'device' => $nb,
             'consolePorts' => $consolePorts,
+            'powerPorts' => $powerPorts,
+            'contacts' => $contacts,
+            'images' => $images,
+            'rackElevation' => $rackElevation,
+            'notes' => $notesAndChanges['notes'],
+            'changes' => $notesAndChanges['changes'],
+            'vcPeers' => $vcPeers,
+            'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
             'goldenConfig' => $goldenConfig,
@@ -778,6 +802,539 @@ final class NautobotDataService
         ];
     }
 
+    /**
+     * Compare Nautobot interface intent against LibreNMS live polled port state.
+     *
+     * @param array<string, mixed> $nbIface
+     * @return list<array{field:string,nautobot:string,librenms:string,severity:string}>
+     */
+    public static function detectPortDrift(array $nbIface, object $lnmsPort): array
+    {
+        $drifts = [];
+
+        $nbDesc = trim((string) ($nbIface['description'] ?? ''));
+        $lnmsAlias = trim((string) ($lnmsPort->ifAlias ?? ''));
+        if ($nbDesc !== '' && $lnmsAlias !== '' && $nbDesc !== $lnmsAlias) {
+            $drifts[] = [
+                'field' => 'Description / ifAlias',
+                'nautobot' => $nbDesc,
+                'librenms' => $lnmsAlias,
+                'severity' => 'warning',
+            ];
+        }
+
+        $nbStatus = strtolower((string) ($nbIface['status']['name'] ?? $nbIface['status']['label'] ?? ''));
+        $oper = strtolower((string) ($lnmsPort->ifOperStatus ?? ''));
+        $admin = strtolower((string) ($lnmsPort->ifAdminStatus ?? ''));
+        if ($nbStatus === 'active' && ($admin === 'down' || $oper === 'down')) {
+            $drifts[] = [
+                'field' => 'Port Status',
+                'nautobot' => 'Active',
+                'librenms' => 'admin='.$admin.' / oper='.$oper,
+                'severity' => 'danger',
+            ];
+        } elseif (in_array($nbStatus, ['decommissioning', 'planned', 'failed'], true) && $oper === 'up') {
+            $drifts[] = [
+                'field' => 'Port Status',
+                'nautobot' => ucfirst($nbStatus),
+                'librenms' => 'Up (passing traffic)',
+                'severity' => 'warning',
+            ];
+        }
+
+        $nbMtu = isset($nbIface['mtu']) && is_numeric($nbIface['mtu']) ? (int) $nbIface['mtu'] : 0;
+        $lnmsMtu = isset($lnmsPort->ifMtu) && is_numeric($lnmsPort->ifMtu) ? (int) $lnmsPort->ifMtu : 0;
+        if ($nbMtu > 0 && $lnmsMtu > 0 && $nbMtu !== $lnmsMtu) {
+            $drifts[] = [
+                'field' => 'MTU',
+                'nautobot' => (string) $nbMtu,
+                'librenms' => (string) $lnmsMtu,
+                'severity' => 'warning',
+            ];
+        }
+
+        return $drifts;
+    }
+
+    /**
+     * Parse configured allowlist of Nautobot Jobs users may trigger from LibreNMS.
+     *
+     * @return list<string>
+     */
+    public static function allowedJobs(): array
+    {
+        $raw = trim((string) config('nautobot.allowed_jobs', ''));
+        if ($raw === '') {
+            return [];
+        }
+        $out = [];
+        foreach (explode(',', $raw) as $item) {
+            $item = trim($item);
+            if ($item !== '') {
+                $out[] = $item;
+            }
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    /**
+     * Trigger an allowlisted Nautobot Job for a given LibreNMS device.
+     *
+     * @return array{ok:bool,message:string,job_result_url:string}
+     */
+    public function runAllowedJob(string $jobIdentifier, object $lnmsDevice): array
+    {
+        $allowed = self::allowedJobs();
+        if (! in_array($jobIdentifier, $allowed, true)) {
+            return ['ok' => false, 'message' => 'Job is not in NAUTOBOT_ALLOWED_JOBS allowlist.', 'job_result_url' => ''];
+        }
+
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.', 'job_result_url' => ''];
+        }
+
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $res = $this->client->post('/api/extras/jobs/'.rawurlencode($jobIdentifier).'/run/', [
+            'data' => ['device' => $deviceUuid],
+        ]);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to start job', 'job_result_url' => ''];
+        }
+
+        $resultId = (string) ($res['data']['job_result']['id'] ?? $res['data']['id'] ?? '');
+        $url = $resultId !== '' ? $this->client->baseUrl().'/extras/job-results/'.$resultId.'/' : '';
+
+        return [
+            'ok' => true,
+            'message' => 'Job started in Nautobot.',
+            'job_result_url' => $url,
+        ];
+    }
+
+    /**
+     * Proxy an ImageAttachment from Nautobot by attachment UUID so API credentials stay server-side.
+     *
+     * @return array{ok:bool,status:int,body:string,content_type:string,error:string|null}
+     */
+    public function proxyImage(string $attachmentId): array
+    {
+        $meta = $this->client->get('/api/extras/image-attachments/'.rawurlencode($attachmentId).'/');
+        if (! $meta['ok'] || ! is_array($meta['data']) || empty($meta['data']['image'])) {
+            return ['ok' => false, 'status' => 404, 'body' => '', 'content_type' => '', 'error' => 'Image attachment not found'];
+        }
+
+        return $this->client->getRaw((string) $meta['data']['image']);
+    }
+
+    /** @return list<array{name:string,role:string,scope:string,phone:string,email:string,team:string,comments:string}> */
+    private function fetchContacts(array $nbDevice): array
+    {
+        $scopes = [
+            'Device' => (string) ($nbDevice['id'] ?? ''),
+            'Location' => (string) ($nbDevice['location_id'] ?? ''),
+            'Tenant' => (string) ($nbDevice['tenant_id'] ?? ''),
+        ];
+        $seen = [];
+        $out = [];
+        foreach ($scopes as $scope => $objId) {
+            if ($objId === '') {
+                continue;
+            }
+            $res = $this->client->listEndpoint('/api/extras/contact-associations/', [
+                'associated_object_id' => $objId,
+                'depth' => 1,
+                'limit' => 25,
+            ]);
+            if (! $res['available']) {
+                break;
+            }
+            foreach ($res['items'] as $assoc) {
+                $c = is_array($assoc['contact'] ?? null) ? $assoc['contact'] : [];
+                $team = is_array($assoc['team'] ?? null) ? $assoc['team'] : [];
+                $name = (string) ($c['name'] ?? $team['name'] ?? '');
+                if ($name === '') {
+                    continue;
+                }
+                $role = (string) ($assoc['role']['name'] ?? $assoc['role']['display'] ?? 'Contact');
+                $key = strtolower($name.'|'.$role);
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $out[] = [
+                    'name' => $name,
+                    'role' => $role,
+                    'scope' => $scope,
+                    'phone' => (string) ($c['phone'] ?? $team['phone'] ?? ''),
+                    'email' => (string) ($c['email'] ?? $team['email'] ?? ''),
+                    'team' => (string) ($team['name'] ?? ''),
+                    'comments' => trim((string) ($c['comments'] ?? $team['comments'] ?? '')),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return list<array{id:string,name:string,scope:string,proxy_url:string,nautobot_url:string}> */
+    private function fetchImages(array $nbDevice): array
+    {
+        $scopes = [
+            'Device' => (string) ($nbDevice['id'] ?? ''),
+            'Rack' => (string) ($nbDevice['rack_id'] ?? ''),
+            'Location' => (string) ($nbDevice['location_id'] ?? ''),
+        ];
+        $out = [];
+        foreach ($scopes as $scope => $objId) {
+            if ($objId === '') {
+                continue;
+            }
+            $res = $this->client->listEndpoint('/api/extras/image-attachments/', [
+                'object_id' => $objId,
+                'limit' => 10,
+            ]);
+            if (! $res['available']) {
+                break;
+            }
+            foreach ($res['items'] as $img) {
+                $id = (string) ($img['id'] ?? '');
+                if ($id === '') {
+                    continue;
+                }
+                $out[] = [
+                    'id' => $id,
+                    'name' => (string) ($img['name'] ?: ($scope.' photo')),
+                    'scope' => $scope,
+                    'proxy_url' => '/plugin/nautobot/image/'.rawurlencode($id),
+                    'nautobot_url' => (string) ($img['image'] ?? ''),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function fetchRackElevation(array $nbDevice, string $baseUrl): ?array
+    {
+        $rackId = (string) ($nbDevice['rack_id'] ?? '');
+        if ($rackId === '') {
+            return null;
+        }
+        $res = $this->client->listEndpoint('/api/dcim/devices/', [
+            'rack_id' => $rackId,
+            'depth' => 1,
+            'limit' => 100,
+        ]);
+        if (! $res['available']) {
+            return null;
+        }
+
+        $units = [];
+        foreach ($res['items'] as $d) {
+            $pos = isset($d['position']) && is_numeric($d['position']) ? (int) $d['position'] : null;
+            if ($pos === null) {
+                continue;
+            }
+            $name = (string) ($d['name'] ?? '');
+            $id = (string) ($d['id'] ?? '');
+            $uHeight = max(1, (int) ($d['device_type']['u_height'] ?? 1));
+            $units[] = [
+                'id' => $id,
+                'name' => $name,
+                'position' => $pos,
+                'u_height' => $uHeight,
+                'face' => (string) ($d['face']['label'] ?? $d['face']['value'] ?? 'Front'),
+                'is_current' => $id === ($nbDevice['id'] ?? ''),
+                'ui_url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/dcim/devices/'.$id.'/' : '',
+                'lnms_url' => self::lookupLocalDeviceUrl($name),
+            ];
+        }
+        usort($units, static fn (array $a, array $b): int => $b['position'] <=> $a['position']);
+
+        $rackHeight = max(12, (int) ($nbDevice['rack_u_height'] ?? 42));
+        $curPos = $nbDevice['position_num'] ?? null;
+        $minU = $curPos !== null ? max(1, $curPos - 5) : 1;
+        $maxU = $curPos !== null ? min($rackHeight, $curPos + 6) : min($rackHeight, 16);
+
+        return [
+            'rack_name' => (string) ($nbDevice['rack'] ?? ''),
+            'rack_url' => (string) ($nbDevice['rack_url'] ?? ''),
+            'u_height' => $rackHeight,
+            'window_min' => $minU,
+            'window_max' => $maxU,
+            'units' => $units,
+        ];
+    }
+
+    /** @return list<array{name:string,peer:string,cable:string,draw:string}> */
+    private function fetchPowerPorts(string $deviceUuid): array
+    {
+        $res = $this->client->listEndpoint('/api/dcim/power-ports/', [
+            'device_id' => $deviceUuid,
+            'depth' => 1,
+            'limit' => 20,
+        ]);
+        $out = [];
+        foreach ($res['items'] as $pp) {
+            $ep = $pp['connected_endpoint'] ?? null;
+            $peer = '';
+            if (is_array($ep)) {
+                $dev = (string) ($ep['device']['name'] ?? $ep['power_panel']['name'] ?? '');
+                $port = (string) ($ep['name'] ?? $ep['display'] ?? '');
+                $peer = trim($dev !== '' ? $dev.' : '.$port : $port);
+            }
+            $draw = '';
+            if (! empty($pp['allocated_draw'])) {
+                $draw = $pp['allocated_draw'].'W';
+            } elseif (! empty($pp['maximum_draw'])) {
+                $draw = 'max '.$pp['maximum_draw'].'W';
+            }
+            $out[] = [
+                'name' => (string) ($pp['name'] ?? ''),
+                'peer' => $peer,
+                'cable' => (string) ($pp['cable']['label'] ?? $pp['cable']['display'] ?? ''),
+                'draw' => $draw,
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return array{notes:list<array<string,string>>,changes:list<array<string,string>>} */
+    private function fetchNotesAndChanges(string $deviceUuid): array
+    {
+        $notes = [];
+        $nRes = $this->client->listEndpoint('/api/extras/notes/', [
+            'assigned_object_id' => $deviceUuid,
+            'limit' => 10,
+        ]);
+        foreach ($nRes['items'] as $n) {
+            $notes[] = [
+                'user' => (string) ($n['user_name'] ?? $n['user']['username'] ?? 'Nautobot'),
+                'created' => substr((string) ($n['created'] ?? ''), 0, 16),
+                'note' => trim((string) ($n['note'] ?? '')),
+            ];
+        }
+
+        $changes = [];
+        $cRes = $this->client->listEndpoint('/api/extras/object-changes/', [
+            'changed_object_id' => $deviceUuid,
+            'limit' => 8,
+        ]);
+        foreach ($cRes['items'] as $ch) {
+            $changes[] = [
+                'time' => substr((string) ($ch['time'] ?? ''), 0, 16),
+                'user' => (string) ($ch['user_name'] ?? 'system'),
+                'action' => (string) ($ch['action']['label'] ?? $ch['action']['value'] ?? 'update'),
+                'summary' => (string) ($ch['object_repr'] ?? ''),
+            ];
+        }
+
+        return ['notes' => $notes, 'changes' => $changes];
+    }
+
+    /** @return list<array{name:string,position:string,ui_url:string,lnms_url:string,is_current:bool}> */
+    private function fetchVirtualChassisPeers(array $nbDevice, string $baseUrl): array
+    {
+        $vcId = (string) ($nbDevice['virtual_chassis_id'] ?? '');
+        if ($vcId === '') {
+            return [];
+        }
+        $res = $this->client->listEndpoint('/api/dcim/devices/', [
+            'virtual_chassis_id' => $vcId,
+            'limit' => 20,
+        ]);
+        $out = [];
+        foreach ($res['items'] as $d) {
+            $name = (string) ($d['name'] ?? '');
+            $id = (string) ($d['id'] ?? '');
+            $out[] = [
+                'name' => $name,
+                'position' => isset($d['vc_position']) && $d['vc_position'] !== null ? '#'.$d['vc_position'] : '',
+                'ui_url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/dcim/devices/'.$id.'/' : '',
+                'lnms_url' => self::lookupLocalDeviceUrl($name),
+                'is_current' => $id === ($nbDevice['id'] ?? ''),
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function fetchPortCircuit(string $deviceUuid, string $ifaceName, string $baseUrl): ?array
+    {
+        $circuits = $this->fetchCircuits($deviceUuid, $baseUrl);
+        foreach ($circuits['items'] as $c) {
+            if (strcasecmp((string) ($c['interface'] ?? ''), $ifaceName) === 0) {
+                $c['maintenances'] = $circuits['maintenances'];
+
+                return $c;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Attach local LibreNMS device/port URLs to Side B lanes when the peer exists in LibreNMS.
+     *
+     * @param list<array<string, mixed>> $lanes
+     * @return list<array<string, mixed>>
+     */
+    private function enrichLanesWithLocalLinks(array $lanes): array
+    {
+        foreach ($lanes as &$lane) {
+            $lane['lnms_device_url'] = '';
+            $lane['lnms_port_url'] = '';
+            if (! $lane['connected'] || empty($lane['endpoint']) || ! str_contains((string) $lane['endpoint'], ' / ')) {
+                continue;
+            }
+            [$peerDev, $peerPort] = array_map('trim', explode(' / ', (string) $lane['endpoint'], 2));
+            $devId = self::lookupLocalDeviceId($peerDev);
+            if ($devId !== null) {
+                $lane['lnms_device_url'] = '/device/device='.$devId.'/';
+                $portId = self::lookupLocalPortId($devId, $peerPort);
+                if ($portId !== null) {
+                    $lane['lnms_port_url'] = '/device/device='.$devId.'/tab=port/port='.$portId.'/';
+                }
+            }
+        }
+        unset($lane);
+
+        return $lanes;
+    }
+
+    private static function lookupLocalDeviceUrl(string $nbDeviceName): string
+    {
+        $id = self::lookupLocalDeviceId($nbDeviceName);
+
+        return $id !== null ? '/device/device='.$id.'/' : '';
+    }
+
+    private static function lookupLocalDeviceId(string $nbDeviceName): ?int
+    {
+        if ($nbDeviceName === '' || ! class_exists(\App\Models\Device::class)) {
+            return null;
+        }
+        try {
+            $dev = \App\Models\Device::query()
+                ->where('hostname', $nbDeviceName)
+                ->orWhere('hostname', 'LIKE', $nbDeviceName.'.%')
+                ->orWhere('sysName', $nbDeviceName)
+                ->first(['device_id']);
+
+            return $dev !== null ? (int) $dev->device_id : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private static function lookupLocalPortId(int $deviceId, string $ifName): ?int
+    {
+        if ($ifName === '' || ! class_exists(\App\Models\Port::class)) {
+            return null;
+        }
+        try {
+            $port = \App\Models\Port::query()
+                ->where('device_id', $deviceId)
+                ->where(function ($q) use ($ifName): void {
+                    $q->where('ifName', $ifName)->orWhere('ifDescr', $ifName);
+                })
+                ->first(['port_id']);
+
+            return $port !== null ? (int) $port->port_id : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Build Fleet Sync & Drift Audit comparing local LibreNMS devices against Nautobot devices.
+     *
+     * @param list<array<string, mixed>> $nbDevices
+     * @param list<object> $lnmsDevices
+     * @return array{shadowDevices:list<array<string,mixed>>,monitoringGaps:list<array<string,mixed>>,driftDevices:list<array<string,mixed>>}
+     */
+    public static function buildFleetAudit(array $nbDevices, array $lnmsDevices, string $baseUrl): array
+    {
+        $nbByName = [];
+        foreach ($nbDevices as $raw) {
+            $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
+            $k = strtolower($norm['name']);
+            if ($k !== '') {
+                $nbByName[$k] = $norm;
+            }
+        }
+
+        $matchedNbKeys = [];
+        $shadowDevices = [];
+        $driftDevices = [];
+
+        foreach ($lnmsDevices as $ld) {
+            $host = strtolower(trim((string) ($ld->hostname ?? '')));
+            $short = str_contains($host, '.') ? explode('.', $host, 2)[0] : $host;
+            $sys = strtolower(trim((string) ($ld->sysName ?? '')));
+            $nb = $nbByName[$host] ?? $nbByName[$short] ?? $nbByName[$sys] ?? null;
+
+            if ($nb === null) {
+                $shadowDevices[] = [
+                    'device_id' => (int) ($ld->device_id ?? 0),
+                    'hostname' => (string) ($ld->hostname ?? ''),
+                    'os' => (string) ($ld->os ?? ''),
+                    'serial' => (string) ($ld->serial ?? ''),
+                ];
+                continue;
+            }
+
+            $matchedNbKeys[strtolower($nb['name'])] = true;
+            $drifts = DeviceMatcher::detectDrift($nb, $ld);
+            if (count($drifts) > 0) {
+                $driftDevices[] = [
+                    'device_id' => (int) ($ld->device_id ?? 0),
+                    'hostname' => (string) ($ld->hostname ?? ''),
+                    'nautobot_name' => $nb['name'],
+                    'ui_url' => $nb['ui_url'],
+                    'drifts' => $drifts,
+                ];
+            }
+        }
+
+        $monitoringGaps = [];
+        foreach ($nbByName as $k => $nb) {
+            if (! isset($matchedNbKeys[$k]) && strcasecmp((string) $nb['status'], 'Active') === 0) {
+                $monitoringGaps[] = [
+                    'name' => $nb['name'],
+                    'role' => $nb['role'],
+                    'location' => $nb['location'],
+                    'primary_ip' => $nb['primary_ip_clean'],
+                    'ui_url' => $nb['ui_url'],
+                ];
+            }
+        }
+
+        return [
+            'shadowDevices' => $shadowDevices,
+            'monitoringGaps' => $monitoringGaps,
+            'driftDevices' => $driftDevices,
+        ];
+    }
+
+    public static function daysUntilDate(string $isoDate): ?int
+    {
+        if (trim($isoDate) === '') {
+            return null;
+        }
+        $ts = strtotime($isoDate);
+        if ($ts === false) {
+            return null;
+        }
+
+        return (int) floor(($ts - time()) / 86400);
+    }
+
     /** @return array<string, mixed> */
     private function loadFleetUncached(): array
     {
@@ -795,11 +1352,13 @@ final class NautobotDataService
         $nbVersion = (string) ($statusData['nautobot-version'] ?? '2.x');
         $apps = is_array($statusData['installed_apps'] ?? null) ? $statusData['installed_apps'] : [];
 
-        $devicesRes = $this->client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 100]);
+        $devicesRes = $this->client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 250]);
         $circuitsRes = $this->client->listEndpoint('/api/circuits/circuits/', ['depth' => 1, 'limit' => 50]);
+        $gcAll = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', ['limit' => 1]);
         $gcNonCompliant = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', ['compliance' => 'false', 'depth' => 1, 'limit' => 50]);
-        $hwNotices = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/hardware/', ['depth' => 1, 'limit' => 50]);
-        $maintenances = $this->client->listEndpoint('/api/plugins/circuit-maintenance/circuit-maintenance/', ['limit' => 25]);
+        $hwNotices = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/hardware/', ['depth' => 1, 'limit' => 100]);
+        $cvesRes = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/cve/', ['limit' => 50]);
+        $maintenances = $this->client->listEndpoint('/api/plugins/circuit-maintenance/circuit-maintenance/', ['limit' => 50]);
 
         $nonActiveDevices = [];
         foreach ($devicesRes['items'] as $d) {
@@ -807,6 +1366,31 @@ final class NautobotDataService
             if ($st !== '' && strcasecmp($st, 'Active') !== 0) {
                 $nonActiveDevices[] = DeviceMatcher::normalizeDevice($d, $this->client->baseUrl());
             }
+        }
+
+        $hwEnriched = [];
+        foreach ($hwNotices['items'] as $hw) {
+            $eos = (string) ($hw['end_of_support'] ?? '');
+            $hw['days_until_eol'] = self::daysUntilDate($eos);
+            $hwEnriched[] = $hw;
+        }
+        usort($hwEnriched, static fn (array $a, array $b): int => ($a['days_until_eol'] ?? 99999) <=> ($b['days_until_eol'] ?? 99999));
+
+        $lnmsDevices = [];
+        if (class_exists(\App\Models\Device::class)) {
+            try {
+                $lnmsDevices = \App\Models\Device::query()
+                    ->get(['device_id', 'hostname', 'sysName', 'os', 'ip', 'serial', 'version', 'status'])
+                    ->all();
+            } catch (Throwable) {
+                $lnmsDevices = [];
+            }
+        }
+        $audit = self::buildFleetAudit($devicesRes['items'], $lnmsDevices, $this->client->baseUrl());
+
+        $gcPct = null;
+        if ($gcAll['available'] && $gcAll['count'] > 0 && $gcNonCompliant['available']) {
+            $gcPct = (int) round((($gcAll['count'] - $gcNonCompliant['count']) / $gcAll['count']) * 100);
         }
 
         return [
@@ -821,14 +1405,21 @@ final class NautobotDataService
                 'circuits' => $circuitsRes['count'],
                 'non_active' => count($nonActiveDevices),
                 'gc_non_compliant' => $gcNonCompliant['available'] ? $gcNonCompliant['count'] : null,
+                'gc_compliance_pct' => $gcPct,
                 'hw_notices' => $hwNotices['available'] ? $hwNotices['count'] : null,
+                'cves' => $cvesRes['available'] ? $cvesRes['count'] : null,
                 'maintenances' => $maintenances['available'] ? $maintenances['count'] : null,
+                'shadow_devices' => count($audit['shadowDevices']),
+                'monitoring_gaps' => count($audit['monitoringGaps']),
+                'drift_devices' => count($audit['driftDevices']),
             ],
             'nonActiveDevices' => array_slice($nonActiveDevices, 0, 25),
             'circuits' => array_slice($circuitsRes['items'], 0, 25),
             'gcNonCompliant' => $gcNonCompliant['items'],
-            'hwNotices' => $hwNotices['items'],
+            'hwNotices' => $hwEnriched,
+            'cves' => $cvesRes['items'],
             'maintenances' => $maintenances['items'],
+            'audit' => $audit,
             'fetchedAt' => gmdate('Y-m-d H:i:s').' UTC',
         ];
     }

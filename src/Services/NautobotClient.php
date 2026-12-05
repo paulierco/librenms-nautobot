@@ -99,4 +99,88 @@ class NautobotClient
 
         return ['available' => true, 'items' => $items, 'count' => $count, 'error' => null];
     }
+
+    /**
+     * Perform a POST request against a Nautobot API path (e.g. '/api/extras/jobs/{id}/run/').
+     *
+     * @param array<string, mixed> $payload
+     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     */
+    public function post(string $path, array $payload = []): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot URL or API token is not configured.'];
+        }
+
+        $url = $this->baseUrl.'/'.ltrim($path, '/');
+        try {
+            $resp = Http::timeout($this->timeout)
+                ->withOptions(['verify' => $this->verifySsl])
+                ->withHeaders([
+                    'Authorization' => 'Token '.$this->token,
+                    'Accept' => 'application/json',
+                    'Content-Type' => 'application/json',
+                ])
+                ->post($url, $payload);
+
+            if ($resp->successful()) {
+                return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
+            }
+
+            return [
+                'ok' => false,
+                'status' => $resp->status(),
+                'data' => $resp->json(),
+                'error' => 'Nautobot HTTP '.$resp->status(),
+            ];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Fetch a binary media asset (e.g. Nautobot ImageAttachment) from the configured Nautobot host.
+     * Rejects off-origin URLs to prevent SSRF.
+     *
+     * @return array{ok:bool,status:int,body:string,content_type:string,error:string|null}
+     */
+    public function getRaw(string $urlOrPath): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'status' => 0, 'body' => '', 'content_type' => '', 'error' => 'Not configured'];
+        }
+
+        $target = trim($urlOrPath);
+        if (str_starts_with($target, 'http://') || str_starts_with($target, 'https://')) {
+            $baseHost = strtolower((string) parse_url($this->baseUrl, PHP_URL_HOST));
+            $targetHost = strtolower((string) parse_url($target, PHP_URL_HOST));
+            if ($baseHost === '' || $baseHost !== $targetHost) {
+                return ['ok' => false, 'status' => 403, 'body' => '', 'content_type' => '', 'error' => 'Off-origin media URL blocked'];
+            }
+            $url = $target;
+        } else {
+            $url = $this->baseUrl.'/'.ltrim($target, '/');
+        }
+
+        try {
+            $resp = Http::timeout($this->timeout)
+                ->withOptions(['verify' => $this->verifySsl])
+                ->withHeaders(['Authorization' => 'Token '.$this->token])
+                ->get($url);
+
+            if ($resp->ok()) {
+                return [
+                    'ok' => true,
+                    'status' => $resp->status(),
+                    'body' => $resp->body(),
+                    'content_type' => (string) ($resp->header('Content-Type') ?: 'application/octet-stream'),
+                    'error' => null,
+                ];
+            }
+
+            return ['ok' => false, 'status' => $resp->status(), 'body' => '', 'content_type' => '', 'error' => 'HTTP '.$resp->status()];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'body' => '', 'content_type' => '', 'error' => $e->getMessage()];
+        }
+    }
 }

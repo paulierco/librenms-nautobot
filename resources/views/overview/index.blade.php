@@ -5,6 +5,16 @@
     $configured = !empty($fleet['configured']);
     $connected = !empty($fleet['connected']);
     $counts = $fleet['counts'] ?? [];
+    $audit = $fleet['audit'] ?? ['shadowDevices' => [], 'monitoringGaps' => [], 'driftDevices' => []];
+    $eolDays = (int) ($eolWindow ?? 0);
+    $hwFiltered = array_values(array_filter($fleet['hwNotices'] ?? [], static function (array $hw) use ($eolDays): bool {
+        if ($eolDays <= 0) {
+            return true;
+        }
+        $d = $hw['days_until_eol'] ?? null;
+
+        return $d !== null && $d <= $eolDays;
+    }));
 @endphp
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
     <style>
@@ -42,11 +52,138 @@
                 <div class="nb-kpi-grid">
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Nautobot Devices</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['circuits'] ?? 0 }}</div><div class="nb-kpi-lbl">WAN / ISP Circuits</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['non_active'] ?? 0 }}</div><div class="nb-kpi-lbl">Non-Active Devices</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['gc_non_compliant'] !== null ? $counts['gc_non_compliant'] : '—' }}</div><div class="nb-kpi-lbl">Golden Config Non-Compliant</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['hw_notices'] !== null ? $counts['hw_notices'] : '—' }}</div><div class="nb-kpi-lbl">Hardware Lifecycle Notices</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-num">{{ isset($counts['gc_compliance_pct']) && $counts['gc_compliance_pct'] !== null ? $counts['gc_compliance_pct'].'%' : '—' }}</div><div class="nb-kpi-lbl">Config Compliance</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['monitoring_gaps'] ?? 0 }}</div><div class="nb-kpi-lbl">Monitoring Gaps</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['shadow_devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Missing in Nautobot</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['drift_devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Devices With Drift</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['hw_notices'] !== null ? $counts['hw_notices'] : '—' }}</div><div class="nb-kpi-lbl">EoL Notices</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['maintenances'] !== null ? $counts['maintenances'] : '—' }}</div><div class="nb-kpi-lbl">Circuit Maintenances</div></div>
                 </div>
+
+                {{-- Sync & Drift Audit Report --}}
+                @if(count($audit['monitoringGaps']) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0)
+                    <h4 style="font-size:14px;font-weight:650;margin-top:6px"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(340px, 1fr));gap:14px;margin-bottom:18px">
+                        @if(count($audit['monitoringGaps']) > 0)
+                            <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($audit['monitoringGaps']) }})</div>
+                                <div class="table-responsive">
+                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                        <thead><tr><th>Device</th><th>Role</th><th>Location</th><th>IP</th></tr></thead>
+                                        <tbody>
+                                            @foreach(array_slice($audit['monitoringGaps'], 0, 20) as $mg)
+                                                <tr>
+                                                    <td>@if($mg['ui_url'] !== '')<a href="{{ $mg['ui_url'] }}" target="_blank" rel="noopener"><strong>{{ $mg['name'] }}</strong></a>@else<strong>{{ $mg['name'] }}</strong>@endif</td>
+                                                    <td>{{ $mg['role'] ?: '—' }}</td>
+                                                    <td>{{ $mg['location'] ?: '—' }}</td>
+                                                    <td><code>{{ $mg['primary_ip'] ?: '—' }}</code></td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        @endif
+
+                        @if(count($audit['shadowDevices']) > 0)
+                            <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#2563eb">Shadow Devices — In LibreNMS, Missing in Nautobot ({{ count($audit['shadowDevices']) }})</div>
+                                <div class="table-responsive">
+                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                        <thead><tr><th>LibreNMS Host</th><th>OS</th><th>Serial</th></tr></thead>
+                                        <tbody>
+                                            @foreach(array_slice($audit['shadowDevices'], 0, 20) as $sd)
+                                                <tr>
+                                                    <td><a href="{{ url('/device/device='.$sd['device_id'].'/') }}"><strong>{{ $sd['hostname'] }}</strong></a></td>
+                                                    <td><code>{{ $sd['os'] ?: '—' }}</code></td>
+                                                    <td><code>{{ $sd['serial'] ?: '—' }}</code></td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        @endif
+
+                        @if(count($audit['driftDevices']) > 0)
+                            <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#dc2626">Intent vs. Live Drift ({{ count($audit['driftDevices']) }})</div>
+                                <div class="table-responsive">
+                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                        <thead><tr><th>Device</th><th>Mismatches</th></tr></thead>
+                                        <tbody>
+                                            @foreach(array_slice($audit['driftDevices'], 0, 20) as $dd)
+                                                <tr>
+                                                    <td><a href="{{ url('/device/device='.$dd['device_id'].'/tab=nautobot/') }}"><strong>{{ $dd['hostname'] }}</strong></a></td>
+                                                    <td>
+                                                        @foreach($dd['drifts'] as $dr)
+                                                            <span class="label {{ $dr['severity'] === 'danger' ? 'label-danger' : 'label-warning' }}" style="margin-right:3px">{{ $dr['field'] }}</span>
+                                                        @endforeach
+                                                    </td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        @endif
+                    </div>
+                @endif
+
+                {{-- Lifecycle & EoL Countdown Dashboard + CSV Export --}}
+                @if(count($fleet['hwNotices'] ?? []) > 0)
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+                        <h4 style="font-size:14px;font-weight:650;margin:0"><i class="fa fa-calendar-times-o"></i> Hardware Lifecycle &amp; EoL Countdown ({{ count($hwFiltered) }})</h4>
+                        <div style="display:flex;gap:5px;flex-wrap:wrap">
+                            <a href="{{ route('nautobot.overview') }}" class="btn btn-xs {{ $eolDays === 0 ? 'btn-primary' : 'btn-default' }}">All</a>
+                            <a href="{{ route('nautobot.overview', ['eol_days' => 90]) }}" class="btn btn-xs {{ $eolDays === 90 ? 'btn-primary' : 'btn-default' }}">≤ 90d</a>
+                            <a href="{{ route('nautobot.overview', ['eol_days' => 180]) }}" class="btn btn-xs {{ $eolDays === 180 ? 'btn-primary' : 'btn-default' }}">≤ 180d</a>
+                            <a href="{{ route('nautobot.overview', ['eol_days' => 365]) }}" class="btn btn-xs {{ $eolDays === 365 ? 'btn-primary' : 'btn-default' }}">≤ 365d</a>
+                            <a href="{{ route('nautobot.export.eol') }}" class="btn btn-success btn-xs"><i class="fa fa-download"></i> Export CSV</a>
+                        </div>
+                    </div>
+                    <div class="table-responsive" style="margin-bottom:16px">
+                        <table class="table table-striped table-condensed" style="font-size:12px">
+                            <thead><tr><th>Hardware Model</th><th>End of Sale</th><th>End of Support (EoL)</th><th>Countdown</th></tr></thead>
+                            <tbody>
+                                @foreach(array_slice($hwFiltered, 0, 30) as $hw)
+                                    @php
+                                        $dLeft = $hw['days_until_eol'] ?? null;
+                                        $badgeCls = $dLeft === null ? 'label-default' : ($dLeft <= 0 ? 'label-danger' : ($dLeft <= 180 ? 'label-warning' : 'label-success'));
+                                        $badgeTxt = $dLeft === null ? '—' : ($dLeft <= 0 ? 'Expired ('.abs($dLeft).'d ago)' : $dLeft.' days left');
+                                    @endphp
+                                    <tr>
+                                        <td><strong>{{ $hw['device_type']['model'] ?? $hw['device_type']['display'] ?? '—' }}</strong></td>
+                                        <td>{{ $hw['end_of_sale'] ?? '—' }}</td>
+                                        <td><strong>{{ $hw['end_of_support'] ?? '—' }}</strong></td>
+                                        <td><span class="label {{ $badgeCls }}">{{ $badgeTxt }}</span></td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+
+                {{-- Upcoming Circuit Maintenance Calendar --}}
+                @if(count($fleet['maintenances'] ?? []) > 0)
+                    <h4 style="font-size:14px;font-weight:650"><i class="fa fa-wrench"></i> Upcoming Circuit Maintenance Calendar ({{ count($fleet['maintenances']) }})</h4>
+                    <div class="table-responsive" style="margin-bottom:16px">
+                        <table class="table table-striped table-condensed" style="font-size:12px">
+                            <thead><tr><th>Maintenance</th><th>Status</th><th>Start</th><th>End</th><th>Description</th></tr></thead>
+                            <tbody>
+                                @foreach(array_slice($fleet['maintenances'], 0, 25) as $m)
+                                    <tr>
+                                        <td><strong>{{ $m['name'] ?? '—' }}</strong></td>
+                                        <td><span class="label label-warning">{{ $m['status'] ?? 'Scheduled' }}</span></td>
+                                        <td class="text-nowrap">{{ $m['start_time'] ?? '—' }}</td>
+                                        <td class="text-nowrap">{{ $m['end_time'] ?? '—' }}</td>
+                                        <td>{{ $m['description'] ?? '—' }}</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
 
                 @if(count($fleet['nonActiveDevices'] ?? []) > 0)
                     <h4 style="font-size:14px;font-weight:650">Devices Not Active in Nautobot (Maintenance / Staged / Decommissioning)</h4>

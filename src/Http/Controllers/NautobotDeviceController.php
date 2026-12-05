@@ -35,4 +35,20 @@ final class NautobotDeviceController
 
         return response()->json($res, $res['ok'] ? 200 : 502);
     }
+
+    /** Trigger an allowlisted Nautobot Job for this device. */
+    public function runJob(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(NautobotServiceProvider::isEnabled(), 403);
+
+        $jobId = trim((string) $request->input('job', ''));
+        if ($jobId === '') {
+            return response()->json(['ok' => false, 'message' => 'Missing job identifier.'], 422);
+        }
+
+        $res = $service->runAllowedJob($jobId, $device);
+
+        return response()->json($res, $res['ok'] ? 200 : 400);
+    }
 }

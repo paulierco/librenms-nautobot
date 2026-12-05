@@ -3,6 +3,8 @@
     $foundDevice = !empty($info['found_device']);
     $foundIface = !empty($info['found_interface']);
     $cable = $info['cable'] ?? null;
+    $portDrift = $info['portDrift'] ?? [];
+    $portCircuit = $info['circuit'] ?? null;
     $error = $info['error'] ?? null;
 @endphp
 <div class="nb-port-wrap" data-nautobot-port-cable>
@@ -44,14 +46,60 @@
         <div class="alert alert-warning" style="margin:0">
             Interface <code>{{ $port->ifName ?: $port->ifDescr }}</code> was not found on <strong>{{ $info['device']['name'] ?? '' }}</strong> in Nautobot.
         </div>
-    @elseif($cable === null)
-        <div class="alert alert-info" style="margin:0">
-            No cable is attached to <code>{{ $info['interface']['name'] ?? $port->ifName }}</code> in Nautobot.
-            @if(!empty($info['device']['ui_url']))
-                <a href="{{ $info['device']['ui_url'] }}" target="_blank" rel="noopener" style="margin-left:8px">Open device in Nautobot ↗</a>
-            @endif
-        </div>
     @else
+        {{-- Port Intent vs. Live Drift Alert --}}
+        @if(count($portDrift) > 0)
+            <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                <strong><i class="fa fa-exchange"></i> Port Intent vs. Live Drift:</strong>
+                @foreach($portDrift as $pd)
+                    <span class="nbp-pill" style="background:{{ $pd['severity'] === 'danger' ? '#dc2626' : '#d97706' }};color:#fff;margin-left:6px">
+                        {{ $pd['field'] }}: Nautobot "{{ $pd['nautobot'] }}" vs. Live "{{ $pd['librenms'] }}"
+                    </span>
+                @endforeach
+            </div>
+        @endif
+
+        {{-- WAN / ISP Circuit Context on this Port --}}
+        @if($portCircuit !== null)
+            <div class="nbp-card">
+                <div class="nbp-card-head">
+                    <span><i class="fa fa-globe"></i> WAN / ISP Circuit on this Port</span>
+                    @if(!empty($portCircuit['url']))
+                        <a href="{{ $portCircuit['url'] }}" target="_blank" rel="noopener" style="text-transform:none">Open Circuit in Nautobot ↗</a>
+                    @endif
+                </div>
+                <div style="padding:10px 14px;font-size:12px;display:flex;flex-wrap:wrap;gap:16px;align-items:center">
+                    <div><span style="color:var(--nbp-muted)">Circuit ID:</span> <strong>{{ $portCircuit['cid'] }}</strong></div>
+                    <div><span style="color:var(--nbp-muted)">Provider:</span> <strong>{{ $portCircuit['provider'] }}</strong>@if(!empty($portCircuit['provider_portal'])) <a href="{{ $portCircuit['provider_portal'] }}" target="_blank" rel="noopener">(Portal ↗)</a>@endif</div>
+                    @if(!empty($portCircuit['commit_rate']) || !empty($portCircuit['port_speed']))
+                        <div><span style="color:var(--nbp-muted)">CIR / Speed:</span> <strong>{{ $portCircuit['commit_rate'] ?: $portCircuit['port_speed'] }}</strong></div>
+                    @endif
+                    @if(!empty($portCircuit['provider_account']))
+                        <div><span style="color:var(--nbp-muted)">Account:</span> <code>{{ $portCircuit['provider_account'] }}</code></div>
+                    @endif
+                    @if(!empty($portCircuit['provider_noc']))
+                        <div><span style="color:var(--nbp-muted)">NOC:</span> {{ $portCircuit['provider_noc'] }}</div>
+                    @endif
+                </div>
+                @if(!empty($portCircuit['maintenances']))
+                    <div style="padding:8px 14px;border-top:1px solid var(--nbp-border);background:rgba(217,119,6,.12);font-size:12px">
+                        <strong><i class="fa fa-wrench"></i> Active / Upcoming Circuit Maintenances:</strong>
+                        @foreach($portCircuit['maintenances'] as $pm)
+                            <div style="margin-top:3px"><strong>{{ $pm['name'] }}</strong> ({{ $pm['status'] }}) · {{ $pm['start_time'] }} → {{ $pm['end_time'] }}</div>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+        @endif
+
+        @if($cable === null)
+            <div class="alert alert-info" style="margin:0">
+                No cable is attached to <code>{{ $info['interface']['name'] ?? $port->ifName }}</code> in Nautobot.
+                @if(!empty($info['device']['ui_url']))
+                    <a href="{{ $info['device']['ui_url'] }}" target="_blank" rel="noopener" style="margin-left:8px">Open device in Nautobot ↗</a>
+                @endif
+            </div>
+        @else
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
             <span style="font-size:12px;color:var(--nbp-muted)">
                 <i class="fa fa-sitemap"></i> Nautobot Cable for <code>{{ $info['interface']['name'] ?? $port->ifName }}</code>
@@ -132,7 +180,16 @@
                                 <div class="nbp-lane-row">
                                     <div><strong>{{ $lane['slot'] }}</strong>@if(!empty($lane['local_sub'])) <small style="color:var(--nbp-muted)">({{ $lane['local_sub'] }})</small>@endif</div>
                                     @if($lane['connected'])
-                                        <div style="color:var(--nbp-accent);margin-top:2px"><i class="fa fa-plug"></i> {{ $lane['endpoint'] }}</div>
+                                        <div style="color:var(--nbp-accent);margin-top:2px">
+                                            <i class="fa fa-plug"></i>
+                                            @if(!empty($lane['lnms_port_url']))
+                                                <a href="{{ url($lane['lnms_port_url']) }}" title="Open peer port in LibreNMS">{{ $lane['endpoint'] }}</a>
+                                            @elseif(!empty($lane['lnms_device_url']))
+                                                <a href="{{ url($lane['lnms_device_url']) }}" title="Open peer device in LibreNMS">{{ $lane['endpoint'] }}</a>
+                                            @else
+                                                {{ $lane['endpoint'] }}
+                                            @endif
+                                        </div>
                                     @else
                                         <span class="nbp-pill" style="background:#d97706;color:#fff;margin-top:3px">Not connected</span>
                                     @endif
@@ -195,5 +252,6 @@
                 @endif
             </div>
         </div>
+        @endif
     @endif
 </div>

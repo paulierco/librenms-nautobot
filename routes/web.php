@@ -16,6 +16,17 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('interfaceId', '[a-f0-9-]{8,64}')
         ->name('device.nautobot.trace');
 
+    Route::post('/device/{device}/nautobot/job', [NautobotDeviceController::class, 'runJob'])
+        ->whereNumber('device')
+        ->name('device.nautobot.job');
+
     Route::get('/plugin/nautobot', [NautobotOverviewController::class, 'index'])
         ->name('nautobot.overview');
+
+    Route::get('/plugin/nautobot/export-eol', [NautobotOverviewController::class, 'exportEolCsv'])
+        ->name('nautobot.export.eol');
+
+    Route::get('/plugin/nautobot/image/{attachmentId}', [NautobotOverviewController::class, 'image'])
+        ->where('attachmentId', '[a-f0-9-]{8,64}')
+        ->name('nautobot.image');
 });

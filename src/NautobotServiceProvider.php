@@ -9,6 +9,7 @@ use Illuminate\Support\ServiceProvider;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\Nautobot\Console\SyncMaintenanceCommand;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotMenu;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotPortTab;
 use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
@@ -39,6 +40,10 @@ final class NautobotServiceProvider extends ServiceProvider
 
         if (class_exists(\App\Plugins\Hooks\PortTabHook::class) && interface_exists(PortTabHook::class)) {
             $plugins->publishHook(self::NAME, PortTabHook::class, NautobotPortTab::class);
+        }
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([SyncMaintenanceCommand::class]);
         }
     }
 

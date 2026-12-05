@@ -30,4 +30,8 @@ return [
     'enable_cables' => filter_var(env('NAUTOBOT_ENABLE_CABLES', true), FILTER_VALIDATE_BOOL),
     'enable_golden_config' => filter_var(env('NAUTOBOT_ENABLE_GOLDEN_CONFIG', true), FILTER_VALIDATE_BOOL),
     'enable_lifecycle' => filter_var(env('NAUTOBOT_ENABLE_LIFECYCLE', true), FILTER_VALIDATE_BOOL),
+
+    // Optional comma-separated allowlist of Nautobot Job UUIDs or names that users can trigger from the device tab.
+    // Leave empty to disable job triggers (read-only mode).
+    'allowed_jobs' => (string) env('NAUTOBOT_ALLOWED_JOBS', ''),
 ];

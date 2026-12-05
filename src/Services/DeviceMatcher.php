@@ -129,6 +129,7 @@ final class DeviceMatcher
         $rack = is_array($raw['rack'] ?? null) ? $raw['rack'] : null;
         $location = is_array($raw['location'] ?? null) ? $raw['location'] : null;
         $deviceType = is_array($raw['device_type'] ?? null) ? $raw['device_type'] : null;
+        $vc = is_array($raw['virtual_chassis'] ?? null) ? $raw['virtual_chassis'] : null;
 
         return [
             'id' => $id,
@@ -138,10 +139,15 @@ final class DeviceMatcher
             'status_color' => (string) ($raw['status']['color'] ?? '6c757d'),
             'role' => (string) ($raw['role']['name'] ?? ''),
             'location' => (string) ($location['display'] ?? $location['name'] ?? ''),
+            'location_id' => (string) ($location['id'] ?? ''),
             'location_url' => $baseUrl !== '' && ! empty($location['id']) ? $baseUrl.'/dcim/locations/'.$location['id'].'/' : '',
             'rack' => (string) ($rack['display'] ?? $rack['name'] ?? ''),
+            'rack_id' => (string) ($rack['id'] ?? ''),
             'rack_url' => $baseUrl !== '' && ! empty($rack['id']) ? $baseUrl.'/dcim/racks/'.$rack['id'].'/' : '',
-            'position' => $raw['position'] !== null && $raw['position'] !== '' ? 'U'.$raw['position'] : '',
+            'rack_u_height' => (int) ($rack['u_height'] ?? 42),
+            'position' => isset($raw['position']) && $raw['position'] !== null && $raw['position'] !== '' ? 'U'.$raw['position'] : '',
+            'position_num' => isset($raw['position']) && is_numeric($raw['position']) ? (int) $raw['position'] : null,
+            'u_height' => max(1, (int) ($deviceType['u_height'] ?? 1)),
             'face' => (string) ($raw['face']['label'] ?? $raw['face']['value'] ?? ''),
             'manufacturer' => (string) ($deviceType['manufacturer']['name'] ?? ''),
             'model' => (string) ($deviceType['model'] ?? $deviceType['display'] ?? ''),
@@ -150,6 +156,9 @@ final class DeviceMatcher
             'software_version' => (string) ($raw['software_version']['version'] ?? $raw['software_version']['display'] ?? ''),
             'software_version_id' => (string) ($raw['software_version']['id'] ?? ''),
             'tenant' => (string) ($raw['tenant']['name'] ?? ''),
+            'tenant_id' => (string) ($raw['tenant']['id'] ?? ''),
+            'virtual_chassis_id' => (string) ($vc['id'] ?? ''),
+            'virtual_chassis_name' => (string) ($vc['name'] ?? ''),
             'serial' => (string) ($raw['serial'] ?? ''),
             'asset_tag' => (string) ($raw['asset_tag'] ?? ''),
             'primary_ip' => $primaryIp,

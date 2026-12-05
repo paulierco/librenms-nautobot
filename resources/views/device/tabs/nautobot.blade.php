@@ -8,6 +8,14 @@
     $error = $data['error'] ?? null;
     $nb = $data['device'] ?? [];
     $consolePorts = $data['consolePorts'] ?? [];
+    $powerPorts = $data['powerPorts'] ?? [];
+    $contacts = $data['contacts'] ?? [];
+    $images = $data['images'] ?? [];
+    $rackElevation = $data['rackElevation'] ?? null;
+    $notes = $data['notes'] ?? [];
+    $changes = $data['changes'] ?? [];
+    $vcPeers = $data['vcPeers'] ?? [];
+    $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
@@ -167,6 +175,32 @@
                                     @endforeach
                                 </div>
                             @endif
+                            @if(count($powerPorts) > 0)
+                                <div style="margin-bottom:8px;font-size:12px">
+                                    <strong style="font-size:11px;color:var(--nb-muted);margin-right:6px">POWER / PDU:</strong>
+                                    @foreach($powerPorts as $pp)
+                                        <span class="nb-hop"><i class="fa fa-bolt" style="color:#f59e0b"></i> <code>{{ $pp['name'] }}</code> → <strong>{{ $pp['peer'] ?: 'Unconnected' }}</strong>@if($pp['draw'] !== '') <small class="text-muted">({{ $pp['draw'] }})</small>@endif</span>
+                                    @endforeach
+                                </div>
+                            @endif
+                            @if(count($vcPeers) > 0)
+                                <div style="margin-bottom:8px;font-size:12px">
+                                    <strong style="font-size:11px;color:var(--nb-muted);margin-right:6px">VIRTUAL CHASSIS ({{ $nb['virtual_chassis_name'] ?: 'Stack' }}):</strong>
+                                    @foreach($vcPeers as $peer)
+                                        <span class="nb-hop">
+                                            @if($peer['is_current'])
+                                                <strong>{{ $peer['name'] }} {{ $peer['position'] }}</strong> <span class="label label-info" style="font-size:9px">This device</span>
+                                            @elseif($peer['lnms_url'] !== '')
+                                                <a href="{{ $peer['lnms_url'] }}"><strong>{{ $peer['name'] }} {{ $peer['position'] }}</strong></a>
+                                            @elseif($peer['ui_url'] !== '')
+                                                <a href="{{ $peer['ui_url'] }}" target="_blank" rel="noopener">{{ $peer['name'] }} {{ $peer['position'] }} ↗</a>
+                                            @else
+                                                {{ $peer['name'] }} {{ $peer['position'] }}
+                                            @endif
+                                        </span>
+                                    @endforeach
+                                </div>
+                            @endif
                             @if(count($nb['custom_fields']) > 0)
                                 <div class="table-responsive" style="margin-bottom:6px">
                                     <table class="nb-table">
@@ -181,6 +215,109 @@
                             @endif
                             @if($nb['comments'] !== '')
                                 <p class="text-muted" style="font-size:12px;margin:6px 0 0;white-space:pre-wrap">{{ $nb['comments'] }}</p>
+                            @endif
+                        </div>
+                    @endif
+
+                    {{-- 1b. Rack Elevation Visual, Site/Rack Photos & Responsible Contacts --}}
+                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0)
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
+                            {{-- Responsible / Contacts ("Who to contact") --}}
+                            <div class="nb-card" style="margin-bottom:0">
+                                <h4><span><i class="fa fa-address-book-o"></i> Responsible &amp; Contacts ({{ count($contacts) }})</span></h4>
+                                @if(count($contacts) === 0)
+                                    <p class="text-muted" style="font-size:12px;margin:0">No contacts assigned to this device, location, or tenant in Nautobot. Assign a Contact or Team in Nautobot to show escalation details here.</p>
+                                @else
+                                    <div class="table-responsive">
+                                        <table class="nb-table">
+                                            <thead><tr><th>Contact / Team</th><th>Role</th><th>Reach</th></tr></thead>
+                                            <tbody>
+                                                @foreach($contacts as $ct)
+                                                    <tr>
+                                                        <td>
+                                                            <strong>{{ $ct['name'] }}</strong>
+                                                            <span class="label label-default" style="font-size:9px;margin-left:4px">{{ $ct['scope'] }}</span>
+                                                            @if($ct['comments'] !== '')<br><small class="text-muted">{{ $ct['comments'] }}</small>@endif
+                                                        </td>
+                                                        <td>{{ $ct['role'] }}</td>
+                                                        <td>
+                                                            @if($ct['email'] !== '')<div><a href="mailto:{{ $ct['email'] }}"><i class="fa fa-envelope-o"></i> {{ $ct['email'] }}</a></div>@endif
+                                                            @if($ct['phone'] !== '')<div><a href="tel:{{ $ct['phone'] }}"><i class="fa fa-phone"></i> {{ $ct['phone'] }}</a></div>@endif
+                                                            @if($ct['email'] === '' && $ct['phone'] === '')<span class="text-muted">—</span>@endif
+                                                        </td>
+                                                    </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                @endif
+                            </div>
+
+                            {{-- Rack Elevation & Site/Rack/Device Photos --}}
+                            @if($rackElevation !== null || count($images) > 0)
+                                <div class="nb-card" style="margin-bottom:0">
+                                    <h4>
+                                        <span><i class="fa fa-server"></i> Rack Elevation &amp; Photos</span>
+                                        @if($rackElevation !== null && $rackElevation['rack_url'] !== '')
+                                            <a href="{{ $rackElevation['rack_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">Open Rack {{ $rackElevation['rack_name'] }} ↗</a>
+                                        @endif
+                                    </h4>
+                                    @if($rackElevation !== null)
+                                        @php
+                                            $uMin = (int) $rackElevation['window_min'];
+                                            $uMax = (int) $rackElevation['window_max'];
+                                            $slotCount = max(1, $uMax - $uMin + 1);
+                                            $uRowH = 22;
+                                            $svgRackH = $slotCount * $uRowH + 16;
+                                            $byU = [];
+                                            foreach ($rackElevation['units'] as $ru) {
+                                                for ($k = 0; $k < $ru['u_height']; $k++) {
+                                                    $byU[$ru['position'] + $k] = $ru;
+                                                }
+                                            }
+                                        @endphp
+                                        <div style="margin-bottom:10px;overflow-x:auto">
+                                            <svg viewBox="0 0 360 {{ $svgRackH }}" width="100%" style="max-width:360px;display:block">
+                                                @for($u = $uMax; $u >= $uMin; $u--)
+                                                    @php
+                                                        $rowIdx = $uMax - $u;
+                                                        $ry = 8 + $rowIdx * $uRowH;
+                                                        $occ = $byU[$u] ?? null;
+                                                        $isCur = $occ !== null && !empty($occ['is_current']);
+                                                        $fill = $isCur ? '#22c55e' : ($occ !== null ? '#3b82f6' : 'transparent');
+                                                        $fillOp = $isCur ? '0.28' : ($occ !== null ? '0.16' : '0');
+                                                        $stroke = $isCur ? '#22c55e' : 'currentColor';
+                                                        $strokeOp = $isCur ? '0.95' : '0.2';
+                                                    @endphp
+                                                    <text x="28" y="{{ $ry + 14 }}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.65">U{{ $u }}</text>
+                                                    <rect x="36" y="{{ $ry + 1 }}" width="314" height="{{ $uRowH - 2 }}" rx="3" fill="{{ $fill }}" fill-opacity="{{ $fillOp }}" stroke="{{ $stroke }}" stroke-opacity="{{ $strokeOp }}" stroke-width="{{ $isCur ? '1.6' : '1' }}"></rect>
+                                                    @if($occ !== null)
+                                                        <text x="44" y="{{ $ry + 14 }}" font-size="11" font-weight="{{ $isCur ? '700' : '500' }}" fill="currentColor">{{ \Illuminate\Support\Str::limit($occ['name'], 38) }}</text>
+                                                        @if($isCur)
+                                                            <text x="342" y="{{ $ry + 14 }}" text-anchor="end" font-size="9" font-weight="700" fill="#16a34a">THIS SWITCH</text>
+                                                        @endif
+                                                    @endif
+                                                @endfor
+                                            </svg>
+                                        </div>
+                                    @endif
+
+                                    @if(count($images) > 0)
+                                        <div style="font-size:11px;font-weight:600;color:var(--nb-muted);margin-bottom:6px;text-transform:uppercase">Attached Photos (Device / Rack / Location)</div>
+                                        <div style="display:flex;flex-wrap:wrap;gap:8px">
+                                            @foreach($images as $img)
+                                                <a href="{{ url($img['proxy_url']) }}" target="_blank" rel="noopener" style="display:block;border:1px solid var(--nb-border);border-radius:6px;overflow:hidden;width:118px;text-decoration:none;color:inherit">
+                                                    <img src="{{ url($img['proxy_url']) }}" alt="{{ $img['name'] }}" loading="lazy" style="width:118px;height:78px;object-fit:cover;display:block">
+                                                    <div style="padding:4px 6px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{{ $img['name'] }}">
+                                                        <span class="label label-default" style="font-size:8px">{{ $img['scope'] }}</span> {{ $img['name'] }}
+                                                    </div>
+                                                </a>
+                                            @endforeach
+                                        </div>
+                                    @elseif($rackElevation !== null)
+                                        <p class="text-muted" style="font-size:11px;margin:0">Tip: Attach photos to this Device, Rack, or Location in Nautobot (<strong>Image Attachments</strong>) to display rack/closet pictures here.</p>
+                                    @endif
+                                </div>
                             @endif
                         </div>
                     @endif
@@ -433,6 +570,56 @@
                             @endif
                         </div>
                     @endif
+
+                    {{-- 6. Recent Notes, Change Log & Optional Job Triggers --}}
+                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0)
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
+                            @if(count($notes) > 0 || count($changes) > 0)
+                                <div class="nb-card" style="margin-bottom:0">
+                                    <h4><span><i class="fa fa-history"></i> Recent Nautobot Notes &amp; Changes</span></h4>
+                                    @if(count($notes) > 0)
+                                        <div style="margin-bottom:8px">
+                                            @foreach($notes as $nt)
+                                                <div style="border-left:3px solid #3b82f6;padding:4px 8px;margin-bottom:6px;font-size:12px">
+                                                    <div><strong>{{ $nt['user'] }}</strong> <small class="text-muted">{{ $nt['created'] }}</small></div>
+                                                    <div style="white-space:pre-wrap">{{ $nt['note'] }}</div>
+                                                </div>
+                                            @endforeach
+                                        </div>
+                                    @endif
+                                    @if(count($changes) > 0)
+                                        <div class="table-responsive">
+                                            <table class="nb-table">
+                                                <thead><tr><th>Time</th><th>User</th><th>Action</th></tr></thead>
+                                                <tbody>
+                                                    @foreach($changes as $ch)
+                                                        <tr>
+                                                            <td class="text-nowrap">{{ $ch['time'] }}</td>
+                                                            <td>{{ $ch['user'] }}</td>
+                                                            <td><span class="label label-default">{{ $ch['action'] }}</span></td>
+                                                        </tr>
+                                                    @endforeach
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    @endif
+                                </div>
+                            @endif
+
+                            @if(count($allowedJobs) > 0)
+                                <div class="nb-card" style="margin-bottom:0">
+                                    <h4><span><i class="fa fa-play-circle-o"></i> Trigger Nautobot Jobs</span></h4>
+                                    <p class="text-muted" style="font-size:12px;margin:0 0 8px">Run an admin-approved Nautobot Job against <strong>{{ $nb['name'] }}</strong>:</p>
+                                    <div style="display:flex;flex-wrap:wrap;gap:6px">
+                                        @foreach($allowedJobs as $jobId)
+                                            <button type="button" class="btn btn-primary btn-xs" data-nb-run-job="{{ $jobId }}"><i class="fa fa-play"></i> {{ $jobId }}</button>
+                                        @endforeach
+                                    </div>
+                                    <div id="nb-job-result" class="nb-trace-box" hidden style="margin-top:8px"></div>
+                                </div>
+                            @endif
+                        </div>
+                    @endif
                 @endif
             </div>
         </div>
@@ -445,13 +632,37 @@
     const root = document.querySelector('[data-nautobot-root]');
     if (!root) return;
     const traceBase = @json(url('/device/'.$device->device_id.'/nautobot/trace'));
+    const jobEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/job'));
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     const traceBox = document.getElementById('nb-trace-result');
+    const jobBox = document.getElementById('nb-job-result');
 
     function esc(v) {
         return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
     root.addEventListener('click', async (e) => {
+        const jobBtn = e.target.closest ? e.target.closest('[data-nb-run-job]') : null;
+        if (jobBtn && jobBox) {
+            const jobId = jobBtn.dataset.nbRunJob;
+            jobBox.hidden = false;
+            jobBox.innerHTML = '<strong>Starting Nautobot Job <code>' + esc(jobId) + '</code>…</strong>';
+            try {
+                const resp = await fetch(jobEndpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ job: jobId }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Job failed');
+                const link = data.job_result_url ? ' — <a href="' + esc(data.job_result_url) + '" target="_blank" rel="noopener">View Job Result ↗</a>' : '';
+                jobBox.innerHTML = '<span class="text-success"><strong>' + esc(data.message) + '</strong></span>' + link;
+            } catch (err) {
+                jobBox.innerHTML = '<span class="text-danger">Job error: ' + esc(err.message || 'unable to run job') + '</span>';
+            }
+            return;
+        }
+
         const btn = e.target.closest ? e.target.closest('[data-nb-trace]') : null;
         if (!btn || !traceBox) return;
         const ifId = btn.dataset.nbTrace;

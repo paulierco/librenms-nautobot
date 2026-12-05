@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.3.0
+
+- **Device Tab (`Nautobot`):**
+  - **Responsible & Contacts ("Who to Contact"):** Fetches Nautobot `contact-associations` from the Device, Location, and Tenant with Role, Scope, Team, and clickable `mailto:` / `tel:` links.
+  - **Rack Elevation Visual & Photos:** Inline SVG mini-rack elevation highlighting the switch and its U-neighbors, plus a **Device / Rack / Location Photos** gallery securely proxied via `/plugin/nautobot/image/{id}` (same-origin SSRF-guarded, API token never exposed to the browser).
+  - **Power & Redundancy (PSU → PDU):** Shows power port connections (`PSU → PDU / Power Outlet / Draw`) alongside OOB Console ports.
+  - **Virtual Chassis / HA Peers:** Clickable stack peer pills linking straight to local LibreNMS device pages.
+  - **Recent Notes & Change Log:** Displays recent Nautobot Notes and Object Changes on the device.
+  - **Opt-in Nautobot Job Triggers:** Admin-allowlisted (`NAUTOBOT_ALLOWED_JOBS`) buttons to trigger Nautobot Jobs directly from the device tab.
+- **Per-Port Tab (`Nautobot Cable`):**
+  - **Port Intent vs. Live Drift:** Highlights mismatches between Nautobot `description`/`status`/`MTU` and live LibreNMS `ifAlias`/`ifOperStatus`/`ifMtu`.
+  - **WAN / ISP Circuit Context:** Displays terminated circuit details (Circuit ID, ISP, CIR, NOC, Portal, Maintenances) directly on the port tab.
+  - **Clickable Local LibreNMS Peer Links:** Side B endpoints automatically link to the peer's LibreNMS device/port page when monitored locally.
+- **Fleet Overview (`Overview → Plugins → Nautobot — Overview`):**
+  - **Sync & Drift Audit:** Side-by-side tables for **Monitoring Gaps** (Active in Nautobot, not in LibreNMS), **Shadow Devices** (in LibreNMS, missing in Nautobot), and **Live Drift** devices.
+  - **Lifecycle & EoL Countdown + CSV Export:** Filterable by `All / ≤90d / ≤180d / ≤365d` with 1-click CSV export (`/plugin/nautobot/export-eol`).
+  - **Config Compliance % Scorecard** and **Upcoming Circuit Maintenance Calendar**.
+- **Automation:**
+  - Added opt-in Artisan command `php artisan nautobot:sync-maintenance [--hours=4] [--dry-run]` to sync Nautobot `Maintenance`-status devices into LibreNMS alert maintenance windows.
+
 ## v0.2.0
 
 - Added native LibreNMS **Per-Port `Nautobot Cable` Tab** (`NautobotPortTab` via `PortTabHook`) on every device port page:
