@@ -1,0 +1,33 @@
+<?php
+
+declare(strict_types=1);
+
+return [
+    // Base URL of your Nautobot instance (e.g. https://nautobot.example.com).
+    'url' => rtrim((string) env('NAUTOBOT_URL', ''), '/'),
+
+    // Nautobot API token (read-only token is sufficient).
+    'token' => (string) env('NAUTOBOT_TOKEN', ''),
+
+    // Set to false in labs with self-signed TLS certificates.
+    'verify_ssl' => filter_var(env('NAUTOBOT_VERIFY_SSL', true), FILTER_VALIDATE_BOOL),
+
+    // HTTP timeout in seconds per Nautobot API request.
+    'timeout' => max(2, min(30, (int) env('NAUTOBOT_TIMEOUT', 8))),
+
+    // Cache TTL in seconds for Nautobot device/fleet responses (0 to disable).
+    'cache_ttl' => max(0, min(3600, (int) env('NAUTOBOT_CACHE_TTL', 60))),
+
+    // Enable the native 'Nautobot' device tab.
+    'device_tab' => filter_var(env('NAUTOBOT_DEVICE_TAB', true), FILTER_VALIDATE_BOOL),
+
+    // Optional JSON map of LibreNMS device_id or hostname -> Nautobot device name or UUID:
+    // '{"42":"core-sw01","192.168.1.1":"edge-rtr01"}'
+    'device_map' => (string) env('NAUTOBOT_DEVICE_MAP', '{}'),
+
+    // Feature toggles (all auto-detect Nautobot apps gracefully when enabled).
+    'enable_circuits' => filter_var(env('NAUTOBOT_ENABLE_CIRCUITS', true), FILTER_VALIDATE_BOOL),
+    'enable_cables' => filter_var(env('NAUTOBOT_ENABLE_CABLES', true), FILTER_VALIDATE_BOOL),
+    'enable_golden_config' => filter_var(env('NAUTOBOT_ENABLE_GOLDEN_CONFIG', true), FILTER_VALIDATE_BOOL),
+    'enable_lifecycle' => filter_var(env('NAUTOBOT_ENABLE_LIFECYCLE', true), FILTER_VALIDATE_BOOL),
+];

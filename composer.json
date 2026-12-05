@@ -1,0 +1,22 @@
+{
+    "name": "community/librenms-nautobot",
+    "description": "Native LibreNMS plugin displaying Nautobot Source-of-Truth context: Circuits, Cable/Patch Panel Traces, Golden Config Compliance, Device Lifecycle (EoS/EoL/Contracts/CVEs), and physical rack/OOB details.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "LibreNMS\\Plugins\\Nautobot\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "LibreNMS\\Plugins\\Nautobot\\NautobotServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}
