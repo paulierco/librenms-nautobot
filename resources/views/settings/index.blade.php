@@ -1,0 +1,137 @@
+@extends('layouts.librenmsv1')
+
+@section('content')
+<div class="container-fluid" style="max-width:980px;margin:22px auto" data-nautobot-settings>
+    <div class="panel panel-default">
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <strong><i class="fa fa-cog"></i> Nautobot Plugin Settings</strong>
+            <div style="display:flex;gap:8px">
+                <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-arrow-left"></i> Back to Overview</a>
+            </div>
+        </div>
+        <div class="panel-body">
+            @if(session('nb_ok'))
+                <div class="alert alert-success">{{ session('nb_ok') }}</div>
+            @endif
+            @if(session('nb_err'))
+                <div class="alert alert-danger">{{ session('nb_err') }}</div>
+            @endif
+
+            <form method="POST" action="{{ route('nautobot.settings.save') }}" id="nb-settings-form">
+                @csrf
+                <div class="row">
+                    <div class="col-md-7">
+                        <div class="form-group">
+                            <label for="nb-url">Nautobot Base URL</label>
+                            <input type="url" class="form-control" id="nb-url" name="url" value="{{ $settings['url'] ?? '' }}" placeholder="https://nautobot.example.com" required>
+                        </div>
+                    </div>
+                    <div class="col-md-5">
+                        <div class="form-group">
+                            <label for="nb-token">API Token (encrypted at rest)</label>
+                            <input type="password" class="form-control" id="nb-token" name="token" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_token']) ? '•••••••• (saved in DB — leave blank to keep)' : (!empty($settings['token']) ? 'Using NAUTOBOT_TOKEN from .env' : 'Paste Nautobot API token') }}">
+                            @if(!empty($settings['has_db_token']))
+                                <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_token" value="1"> Clear saved DB token (fall back to .env)</label>
+                            @endif
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-md-3">
+                        <div class="form-group">
+                            <label for="nb-timeout">HTTP Timeout (s)</label>
+                            <input type="number" class="form-control" id="nb-timeout" name="timeout" min="2" max="30" value="{{ $settings['timeout'] ?? 8 }}">
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="form-group">
+                            <label for="nb-ttl">Cache TTL (s)</label>
+                            <input type="number" class="form-control" id="nb-ttl" name="cache_ttl" min="0" max="3600" value="{{ $settings['cache_ttl'] ?? 60 }}">
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group" style="margin-top:24px">
+                            <label style="margin-right:16px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS Certificate</label>
+                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (faster, auto-fallback to REST)</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Enabled Modules</label><br>
+                    <label style="margin-right:16px;font-weight:normal"><input type="checkbox" name="enable_circuits" value="1" {{ !empty($settings['enable_circuits']) ? 'checked' : '' }}> WAN / ISP Circuits</label>
+                    <label style="margin-right:16px;font-weight:normal"><input type="checkbox" name="enable_cables" value="1" {{ !empty($settings['enable_cables']) ? 'checked' : '' }}> Cables &amp; Patch Panel Traces</label>
+                    <label style="margin-right:16px;font-weight:normal"><input type="checkbox" name="enable_golden_config" value="1" {{ !empty($settings['enable_golden_config']) ? 'checked' : '' }}> Golden Config Compliance</label>
+                    <label style="font-weight:normal"><input type="checkbox" name="enable_lifecycle" value="1" {{ !empty($settings['enable_lifecycle']) ? 'checked' : '' }}> Device Lifecycle (EoL / Contracts / CVEs)</label>
+                </div>
+
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-device-map">Device Map Overrides (JSON)</label>
+                            <textarea class="form-control" id="nb-device-map" name="device_map" rows="3" placeholder='{"42":"core-sw01"}'>{{ $settings['device_map'] ?? '{}' }}</textarea>
+                            <small class="text-muted">Map LibreNMS <code>device_id</code> or <code>hostname</code> → Nautobot device name or UUID.</small>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-allowed-jobs">Allowed Nautobot Jobs (comma-separated, optional)</label>
+                            <textarea class="form-control" id="nb-allowed-jobs" name="allowed_jobs" rows="3" placeholder="golden-config-backup, compliance-check">{{ $settings['allowed_jobs'] ?? '' }}</textarea>
+                            <small class="text-muted">Leave blank to keep LibreNMS read-only (no Job trigger buttons).</small>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save Settings</button>
+                    <button type="button" class="btn btn-default" id="nb-test-btn"><i class="fa fa-plug"></i> Test Connection</button>
+                </div>
+                <div id="nb-test-output" style="margin-top:12px" hidden></div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    'use strict';
+    const btn = document.getElementById('nb-test-btn');
+    const out = document.getElementById('nb-test-output');
+    if (!btn || !out) return;
+    const endpoint = @json(route('nautobot.settings.test'));
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+    function esc(v) {
+        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    btn.addEventListener('click', async () => {
+        out.hidden = false;
+        out.innerHTML = '<div class="alert alert-info" style="margin:0">Testing connection to Nautobot…</div>';
+        try {
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+                body: JSON.stringify({
+                    url: document.getElementById('nb-url').value,
+                    token: document.getElementById('nb-token').value,
+                    verify_ssl: document.getElementById('nb-verify-ssl').checked,
+                    timeout: parseInt(document.getElementById('nb-timeout').value, 10) || 8,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) {
+                throw new Error(data.error || ('HTTP ' + resp.status));
+            }
+            const gqlBadge = data.graphql_ok
+                ? '<span class="label label-success">GraphQL Ready</span>'
+                : '<span class="label label-warning">GraphQL Unavailable (REST only)</span>';
+            out.innerHTML = `<div class="alert alert-success" style="margin:0"><strong>Connected!</strong> Nautobot <code>${esc(data.version)}</code> (${esc(data.latency_ms)} ms) ${gqlBadge}</div>`;
+        } catch (err) {
+            out.innerHTML = `<div class="alert alert-danger" style="margin:0"><strong>Connection failed:</strong> ${esc(err.message || 'Unable to connect')}</div>`;
+        }
+    });
+})();
+</script>
+@endsection

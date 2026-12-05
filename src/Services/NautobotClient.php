@@ -24,10 +24,10 @@ class NautobotClient
         ?bool $verifySsl = null,
         ?int $timeout = null,
     ) {
-        $this->baseUrl = rtrim($baseUrl ?? (string) config('nautobot.url', ''), '/');
-        $this->token = trim($token ?? (string) config('nautobot.token', ''));
-        $this->verifySsl = $verifySsl ?? (bool) config('nautobot.verify_ssl', true);
-        $this->timeout = $timeout ?? (int) config('nautobot.timeout', 8);
+        $this->baseUrl = rtrim($baseUrl ?? (string) SettingsStore::get('url', ''), '/');
+        $this->token = trim($token ?? (string) SettingsStore::get('token', ''));
+        $this->verifySsl = $verifySsl ?? (bool) SettingsStore::get('verify_ssl', true);
+        $this->timeout = $timeout ?? (int) SettingsStore::get('timeout', 8);
     }
 
     public function isConfigured(): bool
@@ -182,5 +182,68 @@ class NautobotClient
         } catch (Throwable $e) {
             return ['ok' => false, 'status' => 0, 'body' => '', 'content_type' => '', 'error' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Execute a Nautobot GraphQL query at /api/graphql/.
+     *
+     * @param array<string, mixed> $variables
+     * @return array{ok:bool,data:array<string,mixed>|null,error:string|null}
+     */
+    public function graphql(string $query, array $variables = []): array
+    {
+        $res = $this->post('/api/graphql/', [
+            'query' => $query,
+            'variables' => $variables === [] ? new \stdClass() : $variables,
+        ]);
+        if (! $res['ok'] || ! is_array($res['data'])) {
+            return ['ok' => false, 'data' => null, 'error' => $res['error'] ?? 'GraphQL request failed'];
+        }
+        if (! empty($res['data']['errors']) && is_array($res['data']['errors'])) {
+            $first = $res['data']['errors'][0]['message'] ?? 'GraphQL error';
+
+            return ['ok' => false, 'data' => null, 'error' => (string) $first];
+        }
+
+        return [
+            'ok' => true,
+            'data' => is_array($res['data']['data'] ?? null) ? $res['data']['data'] : [],
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Test connectivity to Nautobot (/api/status/ + optional GraphQL probe) and return latency & app info.
+     *
+     * @return array{ok:bool,version:string,latency_ms:int,graphql_ok:bool,apps:list<string>,error:string|null}
+     */
+    public function testConnection(): array
+    {
+        $t0 = microtime(true);
+        $res = $this->get('/api/status/');
+        $ms = (int) round((microtime(true) - $t0) * 1000);
+
+        if (! $res['ok'] || ! is_array($res['data'])) {
+            return [
+                'ok' => false,
+                'version' => '',
+                'latency_ms' => $ms,
+                'graphql_ok' => false,
+                'apps' => [],
+                'error' => $res['error'] ?? 'Unable to reach Nautobot',
+            ];
+        }
+
+        $gql = $this->graphql('{ __typename }');
+        $apps = is_array($res['data']['installed_apps'] ?? null) ? array_values($res['data']['installed_apps']) : [];
+
+        return [
+            'ok' => true,
+            'version' => (string) ($res['data']['nautobot-version'] ?? '2.x'),
+            'latency_ms' => $ms,
+            'graphql_ok' => $gql['ok'],
+            'apps' => $apps,
+            'error' => null,
+        ];
     }
 }

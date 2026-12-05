@@ -21,7 +21,7 @@ final class DeviceMatcher
      */
     public function find(object $device): array
     {
-        $map = self::parseMap((string) config('nautobot.device_map', '{}'));
+        $map = self::parseMap((string) SettingsStore::get('device_map', '{}'));
         $idKey = (string) ($device->device_id ?? '');
         $hostname = trim((string) ($device->hostname ?? ''));
         $sysName = trim((string) ($device->sysName ?? ''));

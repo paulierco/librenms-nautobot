@@ -1,0 +1,190 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\Nautobot\Services;
+
+use App\Models\Plugin;
+use Illuminate\Support\Facades\Crypt;
+use Throwable;
+
+/**
+ * Persists Nautobot plugin settings inside LibreNMS's `plugins.settings` JSON column
+ * (zero custom migrations required), encrypting the API token at rest with Laravel Crypt,
+ * and falling back to `.env` / `config('nautobot.*')` values when unset in the UI.
+ */
+final class SettingsStore
+{
+    public const PLUGIN_NAME = 'nautobot';
+
+    /** @var array<string, mixed>|null */
+    private static ?array $memo = null;
+
+    /**
+     * Return merged effective settings (UI DB settings override .env config).
+     *
+     * @return array<string, mixed>
+     */
+    public static function all(bool $fresh = false): array
+    {
+        if (! $fresh && self::$memo !== null) {
+            return self::$memo;
+        }
+
+        $defaults = [
+            'url' => rtrim((string) config('nautobot.url', ''), '/'),
+            'token' => trim((string) config('nautobot.token', '')),
+            'verify_ssl' => (bool) config('nautobot.verify_ssl', true),
+            'timeout' => (int) config('nautobot.timeout', 8),
+            'cache_ttl' => (int) config('nautobot.cache_ttl', 60),
+            'use_graphql' => (bool) config('nautobot.use_graphql', false),
+            'device_map' => (string) config('nautobot.device_map', '{}'),
+            'enable_circuits' => (bool) config('nautobot.enable_circuits', true),
+            'enable_cables' => (bool) config('nautobot.enable_cables', true),
+            'enable_golden_config' => (bool) config('nautobot.enable_golden_config', true),
+            'enable_lifecycle' => (bool) config('nautobot.enable_lifecycle', true),
+            'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
+            'has_db_token' => false,
+        ];
+
+        $stored = self::readRawDbSettings();
+        if ($stored === []) {
+            return self::$memo = $defaults;
+        }
+
+        if (! empty($stored['url']) && is_string($stored['url'])) {
+            $defaults['url'] = rtrim(trim($stored['url']), '/');
+        }
+        if (! empty($stored['token_encrypted']) && is_string($stored['token_encrypted'])) {
+            $decrypted = self::decryptToken($stored['token_encrypted']);
+            if ($decrypted !== '') {
+                $defaults['token'] = $decrypted;
+                $defaults['has_db_token'] = true;
+            }
+        }
+
+        foreach (['verify_ssl', 'use_graphql', 'enable_circuits', 'enable_cables', 'enable_golden_config', 'enable_lifecycle'] as $boolKey) {
+            if (array_key_exists($boolKey, $stored)) {
+                $defaults[$boolKey] = (bool) $stored[$boolKey];
+            }
+        }
+        if (isset($stored['timeout']) && is_numeric($stored['timeout'])) {
+            $defaults['timeout'] = max(2, min(30, (int) $stored['timeout']));
+        }
+        if (isset($stored['cache_ttl']) && is_numeric($stored['cache_ttl'])) {
+            $defaults['cache_ttl'] = max(0, min(3600, (int) $stored['cache_ttl']));
+        }
+        if (isset($stored['device_map']) && is_string($stored['device_map'])) {
+            $defaults['device_map'] = $stored['device_map'];
+        }
+        if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
+            $defaults['allowed_jobs'] = $stored['allowed_jobs'];
+        }
+
+        return self::$memo = $defaults;
+    }
+
+    public static function get(string $key, mixed $default = null): mixed
+    {
+        $all = self::all();
+
+        return $all[$key] ?? $default;
+    }
+
+    /**
+     * Save settings from the admin Settings UI into `plugins.settings`.
+     *
+     * @param array<string, mixed> $input
+     */
+    public static function save(array $input): bool
+    {
+        if (! class_exists(Plugin::class)) {
+            return false;
+        }
+
+        try {
+            $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->first();
+            if ($plugin === null) {
+                return false;
+            }
+
+            $existing = is_array($plugin->settings) ? $plugin->settings : [];
+            $next = $existing;
+
+            $next['url'] = rtrim(trim((string) ($input['url'] ?? '')), '/');
+            $next['verify_ssl'] = ! empty($input['verify_ssl']);
+            $next['use_graphql'] = ! empty($input['use_graphql']);
+            $next['timeout'] = max(2, min(30, (int) ($input['timeout'] ?? 8)));
+            $next['cache_ttl'] = max(0, min(3600, (int) ($input['cache_ttl'] ?? 60)));
+            $next['enable_circuits'] = ! empty($input['enable_circuits']);
+            $next['enable_cables'] = ! empty($input['enable_cables']);
+            $next['enable_golden_config'] = ! empty($input['enable_golden_config']);
+            $next['enable_lifecycle'] = ! empty($input['enable_lifecycle']);
+            $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
+            $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
+
+            if (! empty($input['clear_token'])) {
+                unset($next['token_encrypted']);
+            } elseif (isset($input['token']) && trim((string) $input['token']) !== '') {
+                $next['token_encrypted'] = self::encryptToken(trim((string) $input['token']));
+            }
+
+            $plugin->settings = $next;
+            $plugin->save();
+            self::$memo = null;
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    public static function clearMemo(): void
+    {
+        self::$memo = null;
+    }
+
+    /** @return array<string, mixed> */
+    private static function readRawDbSettings(): array
+    {
+        if (! class_exists(Plugin::class)) {
+            return [];
+        }
+        try {
+            $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->first(['settings']);
+            if ($plugin !== null && is_array($plugin->settings)) {
+                return $plugin->settings;
+            }
+        } catch (Throwable) {
+            // Fall back to .env config when running outside Laravel/DB (e.g. unit tests).
+        }
+
+        return [];
+    }
+
+    private static function encryptToken(string $plain): string
+    {
+        if (class_exists(Crypt::class)) {
+            try {
+                return Crypt::encryptString($plain);
+            } catch (Throwable) {
+                return '';
+            }
+        }
+
+        return '';
+    }
+
+    private static function decryptToken(string $cipher): string
+    {
+        if (class_exists(Crypt::class)) {
+            try {
+                return Crypt::decryptString($cipher);
+            } catch (Throwable) {
+                return '';
+            }
+        }
+
+        return '';
+    }
+}

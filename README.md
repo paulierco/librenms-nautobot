@@ -11,7 +11,8 @@ A native LibreNMS plugin that pulls **Nautobot 2.x Source-of-Truth context** dir
 - **WAN / ISP Circuits & Maintenances:** Terminated circuits on the device with Circuit ID, ISP name, CIR / port speed, ISP account number, NOC contact, portal link, and upcoming **Circuit Maintenance** notices (when `nautobot-circuit-maintenance` is installed).
 - **Per-Port `Nautobot Cable` Tab (with Breakout Lane Mapping, Circuits & Drift):** Inside any LibreNMS Port page, view the port's Nautobot cable in a 3-card layout (**Cable + Tags**, **Connections** with clickable local LibreNMS peer links, and an inline SVG **Lane Mapping** diagram supporting both **1:1 Direct** and **1x4 / 1xN Breakout** fanout cables), plus **Port Intent vs. Live Drift**, **WAN/ISP Circuit** context, and multi-hop patch panel traces.
 - **Cables & Interactive Patch Panel Traces:** Lists cabled interfaces with cable label, color, type, length, and remote endpoint, plus an on-demand **Trace** button that renders the full hop-by-hop patch-panel path from Nautobot's `/api/dcim/interfaces/{id}/trace/` API.
-- **Fleet Sync/Drift Audit, EoL Countdown & Maintenance Calendar:** Identifies **Monitoring Gaps** (Active in Nautobot, missing in LibreNMS), **Shadow Devices** (in LibreNMS, missing in Nautobot), **Live Drift**, **EoL Countdown** (`≤90d/180d/365d` + CSV export), **Compliance %**, and upcoming **Circuit Maintenances**.
+- **In-Browser Settings UI + Test Connection & GraphQL Mode:** Configure Nautobot URL, encrypted API token, module toggles, device map, allowed jobs, and optional single-request **GraphQL Query Mode** from `/plugin/nautobot/settings` (or via `.env`), with a live **Test Connection** button.
+- **Fleet Sync/Drift Audit, 1-Click Add Device, EoL Countdown & Maintenance Calendar:** Identifies **Monitoring Gaps** (Active in Nautobot, missing in LibreNMS — with a 1-click admin **+ Add** button), **Shadow Devices** (in LibreNMS, missing in Nautobot), **Live Drift**, **EoL Countdown** (`≤90d/180d/365d` + CSV export), **Compliance %**, and upcoming **Circuit Maintenances**.
 - **Optional Automation:** Opt-in **Nautobot Job triggers** (`NAUTOBOT_ALLOWED_JOBS`) and `php artisan nautobot:sync-maintenance` to auto-silence LibreNMS alerts for devices in Nautobot `Maintenance` status.
 
 ## Installation
@@ -20,7 +21,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 0.3.0
+./lnms plugin:add community/librenms-nautobot 0.4.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
@@ -37,6 +38,7 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_VERIFY_SSL=false              # Set false for lab self-signed certificates
 # NAUTOBOT_TIMEOUT=8                     # HTTP timeout in seconds
 # NAUTOBOT_CACHE_TTL=60                  # Cache TTL in seconds (0 to disable)
+# NAUTOBOT_USE_GRAPHQL=false             # Enable single-request GraphQL device loading (auto-fallback to REST)
 # NAUTOBOT_DEVICE_MAP='{"42":"core-sw01"}'
 # NAUTOBOT_ENABLE_CIRCUITS=true
 # NAUTOBOT_ENABLE_CABLES=true

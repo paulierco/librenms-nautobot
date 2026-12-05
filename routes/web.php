@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotDeviceController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController;
+use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotSettingsController;
 
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/device/{device}/nautobot', [NautobotDeviceController::class, 'show'])
@@ -22,6 +23,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::get('/plugin/nautobot', [NautobotOverviewController::class, 'index'])
         ->name('nautobot.overview');
+
+    Route::post('/plugin/nautobot/add-device', [NautobotOverviewController::class, 'addDevice'])
+        ->name('nautobot.add.device');
+
+    Route::get('/plugin/nautobot/settings', [NautobotSettingsController::class, 'show'])
+        ->name('nautobot.settings');
+
+    Route::post('/plugin/nautobot/settings', [NautobotSettingsController::class, 'save'])
+        ->name('nautobot.settings.save');
+
+    Route::post('/plugin/nautobot/settings/test', [NautobotSettingsController::class, 'testConnection'])
+        ->name('nautobot.settings.test');
 
     Route::get('/plugin/nautobot/export-eol', [NautobotOverviewController::class, 'exportEolCsv'])
         ->name('nautobot.export.eol');

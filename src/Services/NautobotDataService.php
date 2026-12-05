@@ -38,7 +38,7 @@ final class NautobotDataService
             ];
         }
 
-        $ttl = (int) config('nautobot.cache_ttl', 60);
+        $ttl = (int) SettingsStore::get('cache_ttl', 60);
         $cacheKey = 'nautobot.device.'.((int) ($lnmsDevice->device_id ?? 0));
 
         $loader = fn (): array => $this->loadDeviceUncached($lnmsDevice);
@@ -93,7 +93,7 @@ final class NautobotDataService
             return ['configured' => false, 'found_device' => false, 'found_interface' => false, 'cable' => null, 'error' => null];
         }
 
-        $ttl = (int) config('nautobot.cache_ttl', 60);
+        $ttl = (int) SettingsStore::get('cache_ttl', 60);
         $portId = (int) ($lnmsPort->port_id ?? 0);
         $cacheKey = 'nautobot.port.'.$portId;
         $loader = fn (): array => $this->loadPortUncached($lnmsDevice, $lnmsPort);
@@ -330,7 +330,7 @@ final class NautobotDataService
         }
 
         $portDrift = self::detectPortDrift($iface, $lnmsPort);
-        $portCircuit = config('nautobot.enable_circuits', true)
+        $portCircuit = SettingsStore::get('enable_circuits', true)
             ? $this->fetchPortCircuit($nbDev['id'], $ifaceName, $baseUrl)
             : null;
 
@@ -429,7 +429,7 @@ final class NautobotDataService
             return ['configured' => false, 'error' => null];
         }
 
-        $ttl = (int) config('nautobot.cache_ttl', 60);
+        $ttl = (int) SettingsStore::get('cache_ttl', 60);
         $cacheKey = 'nautobot.fleet.overview';
         $loader = fn (): array => $this->loadFleetUncached();
 
@@ -469,24 +469,31 @@ final class NautobotDataService
         $nb = DeviceMatcher::normalizeDevice($match['device'], $baseUrl);
         $deviceUuid = $nb['id'];
 
-        $consolePorts = $this->fetchConsolePorts($deviceUuid);
-        $powerPorts = $this->fetchPowerPorts($deviceUuid);
+        $useGraphql = (bool) SettingsStore::get('use_graphql', false);
+        $gqlBundle = $useGraphql ? $this->fetchDeviceBundleViaGraphQl($deviceUuid, $baseUrl) : null;
+
+        $consolePorts = $gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid);
+        $powerPorts = $gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid);
         $contacts = $this->fetchContacts($nb);
         $images = $this->fetchImages($nb);
         $rackElevation = $this->fetchRackElevation($nb, $baseUrl);
         $notesAndChanges = $this->fetchNotesAndChanges($deviceUuid);
         $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
-        $circuits = config('nautobot.enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
-        $cables = config('nautobot.enable_cables', true) ? $this->fetchCabledInterfaces($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => []];
-        $goldenConfig = config('nautobot.enable_golden_config', true) ? $this->fetchGoldenConfig($deviceUuid, $baseUrl) : ['enabled' => false, 'installed' => false, 'items' => []];
-        $lifecycle = config('nautobot.enable_lifecycle', true) ? $this->fetchLifecycle($nb, $baseUrl) : ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
+        $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
+        if (SettingsStore::get('enable_cables', true)) {
+            $cables = $gqlBundle !== null ? ['enabled' => true, 'items' => $gqlBundle['cables']] : $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
+        } else {
+            $cables = ['enabled' => false, 'items' => []];
+        }
+        $goldenConfig = SettingsStore::get('enable_golden_config', true) ? $this->fetchGoldenConfig($deviceUuid, $baseUrl) : ['enabled' => false, 'installed' => false, 'items' => []];
+        $lifecycle = SettingsStore::get('enable_lifecycle', true) ? $this->fetchLifecycle($nb, $baseUrl) : ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
         $drift = DeviceMatcher::detectDrift($nb, $lnmsDevice);
 
         return [
             'configured' => true,
             'found' => true,
             'error' => null,
-            'matchedBy' => $match['matched_by'],
+            'matchedBy' => $match['matched_by'].($gqlBundle !== null ? ' · GraphQL' : ''),
             'baseUrl' => $baseUrl,
             'device' => $nb,
             'consolePorts' => $consolePorts,
@@ -504,6 +511,134 @@ final class NautobotDataService
             'lifecycle' => $lifecycle,
             'drift' => $drift,
             'fetchedAt' => gmdate('Y-m-d H:i:s').' UTC',
+        ];
+    }
+
+    /**
+     * Fetch console ports, power ports, and cabled interfaces in a single Nautobot GraphQL request.
+     * Returns null on error so the caller seamlessly falls back to REST.
+     *
+     * @return array{consolePorts:list<array<string,string>>,powerPorts:list<array<string,string>>,cables:list<array<string,string>>}|null
+     */
+    private function fetchDeviceBundleViaGraphQl(string $deviceUuid, string $baseUrl): ?array
+    {
+        $query = <<<'GQL'
+query ($id: ID!) {
+  device(id: $id) {
+    console_ports {
+      name
+      cable { label }
+      connected_endpoint {
+        ... on ConsoleServerPortType { name device { name } }
+        ... on ConsolePortType { name device { name } }
+      }
+    }
+    power_ports {
+      name
+      allocated_draw
+      maximum_draw
+      cable { label }
+      connected_endpoint {
+        ... on PowerOutletType { name device { name } }
+        ... on PowerFeedType { name power_panel { name } }
+      }
+    }
+    interfaces {
+      id
+      name
+      description
+      cable { id label type color length length_unit }
+      connected_endpoint {
+        ... on InterfaceType { name device { name } }
+        ... on FrontPortType { name device { name } }
+        ... on RearPortType { name device { name } }
+        ... on CircuitTerminationType { term_side circuit { cid } }
+      }
+    }
+  }
+}
+GQL;
+        $res = $this->client->graphql($query, ['id' => $deviceUuid]);
+        if (! $res['ok'] || ! is_array($res['data']['device'] ?? null)) {
+            return null;
+        }
+
+        return self::normalizeGraphQlDeviceBundle($res['data']['device'], $baseUrl);
+    }
+
+    /**
+     * Normalize a Nautobot GraphQL `device` node into consolePorts, powerPorts, and cabled interfaces.
+     *
+     * @param array<string, mixed> $gqlDev
+     * @return array{consolePorts:list<array<string,string>>,powerPorts:list<array<string,string>>,cables:list<array<string,string>>}
+     */
+    public static function normalizeGraphQlDeviceBundle(array $gqlDev, string $baseUrl): array
+    {
+        $consolePorts = [];
+        foreach (is_array($gqlDev['console_ports'] ?? null) ? $gqlDev['console_ports'] : [] as $cp) {
+            if (! is_array($cp)) {
+                continue;
+            }
+            $ep = is_array($cp['connected_endpoint'] ?? null) ? $cp['connected_endpoint'] : null;
+            $dev = (string) ($ep['device']['name'] ?? '');
+            $port = (string) ($ep['name'] ?? '');
+            $consolePorts[] = [
+                'name' => (string) ($cp['name'] ?? ''),
+                'peer' => trim($dev !== '' ? $dev.' : '.$port : $port),
+                'cable' => (string) ($cp['cable']['label'] ?? ''),
+            ];
+        }
+
+        $powerPorts = [];
+        foreach (is_array($gqlDev['power_ports'] ?? null) ? $gqlDev['power_ports'] : [] as $pp) {
+            if (! is_array($pp)) {
+                continue;
+            }
+            $ep = is_array($pp['connected_endpoint'] ?? null) ? $pp['connected_endpoint'] : null;
+            $dev = (string) ($ep['device']['name'] ?? $ep['power_panel']['name'] ?? '');
+            $port = (string) ($ep['name'] ?? '');
+            $draw = ! empty($pp['allocated_draw']) ? $pp['allocated_draw'].'W' : (! empty($pp['maximum_draw']) ? 'max '.$pp['maximum_draw'].'W' : '');
+            $powerPorts[] = [
+                'name' => (string) ($pp['name'] ?? ''),
+                'peer' => trim($dev !== '' ? $dev.' : '.$port : $port),
+                'cable' => (string) ($pp['cable']['label'] ?? ''),
+                'draw' => $draw,
+            ];
+        }
+
+        $cables = [];
+        foreach (is_array($gqlDev['interfaces'] ?? null) ? $gqlDev['interfaces'] : [] as $if) {
+            if (! is_array($if) || empty($if['cable']) || ! is_array($if['cable'])) {
+                continue;
+            }
+            $cab = $if['cable'];
+            $ep = is_array($if['connected_endpoint'] ?? null) ? $if['connected_endpoint'] : null;
+            $remote = '';
+            if ($ep !== null) {
+                $rDev = (string) ($ep['device']['name'] ?? $ep['circuit']['cid'] ?? '');
+                $rPort = (string) ($ep['name'] ?? (isset($ep['term_side']) ? 'Side '.$ep['term_side'] : ''));
+                $remote = trim($rDev !== '' ? $rDev.' : '.$rPort : $rPort);
+            }
+            $len = $cab['length'] ?? null;
+            $lenUnit = (string) ($cab['length_unit'] ?? '');
+            $cabId = (string) ($cab['id'] ?? '');
+            $cables[] = [
+                'id' => (string) ($if['id'] ?? ''),
+                'name' => (string) ($if['name'] ?? ''),
+                'description' => (string) ($if['description'] ?? ''),
+                'cable_label' => (string) ($cab['label'] ?? ''),
+                'cable_type' => (string) ($cab['type'] ?? ''),
+                'cable_color' => (string) ($cab['color'] ?? ''),
+                'cable_length' => $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '',
+                'cable_url' => $baseUrl !== '' && $cabId !== '' ? $baseUrl.'/dcim/cables/'.$cabId.'/' : '',
+                'remote' => $remote,
+            ];
+        }
+
+        return [
+            'consolePorts' => $consolePorts,
+            'powerPorts' => $powerPorts,
+            'cables' => $cables,
         ];
     }
 
@@ -863,7 +998,7 @@ final class NautobotDataService
      */
     public static function allowedJobs(): array
     {
-        $raw = trim((string) config('nautobot.allowed_jobs', ''));
+        $raw = trim((string) SettingsStore::get('allowed_jobs', ''));
         if ($raw === '') {
             return [];
         }

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0
+
+- **In-Browser Admin Settings UI (`/plugin/nautobot/settings`):**
+  - Configure Nautobot URL, API Token (encrypted at rest via Laravel `Crypt` inside LibreNMS's `plugins.settings` JSON column — zero migrations required, with `.env` fallback), TLS verification, HTTP timeout, Cache TTL, GraphQL Query Mode, Module Toggles, Device Map JSON, and Allowed Jobs directly from LibreNMS.
+  - Includes a live **Test Connection** button reporting Nautobot version, response latency (ms), and GraphQL readiness.
+- **GraphQL Query Mode (`NAUTOBOT_USE_GRAPHQL` / Settings UI toggle):**
+  - Fetches Console Ports, Power Ports, and Cabled Interfaces in a single `/api/graphql/` request per device instead of multiple REST round-trips, with seamless automatic fallback to REST if GraphQL is unavailable.
+- **1-Click "Add Missing Device to LibreNMS" (`Monitoring Gaps` table):**
+  - Admin-only `+ Add` button on every **Monitoring Gap** row in Fleet Overview that calls LibreNMS's native `device:add` command and refreshes the audit cache immediately.
+
 ## v0.3.0
 
 - **Device Tab (`Nautobot`):**

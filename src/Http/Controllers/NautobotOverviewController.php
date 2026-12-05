@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Http\Controllers;
 
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 
@@ -61,5 +64,48 @@ final class NautobotOverviewController
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Content-Disposition' => 'attachment; filename="nautobot-lifecycle-eol.csv"',
         ]);
+    }
+
+    /** 1-click admin action to add a Nautobot Monitoring Gap device directly into LibreNMS. */
+    public function addDevice(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            NautobotServiceProvider::isEnabled() && $user !== null && method_exists($user, 'isAdmin') && $user->isAdmin(),
+            403
+        );
+
+        $name = trim((string) $request->input('name', ''));
+        $ip = trim((string) $request->input('ip', ''));
+        $target = $ip !== '' ? $ip : $name;
+
+        if ($target === '' || ! preg_match('/\A[A-Za-z0-9._:-]{1,253}\z/', $target)) {
+            return response()->json(['ok' => false, 'message' => 'Invalid hostname or IP address.'], 422);
+        }
+
+        $args = ['device spec' => $target];
+        if ($name !== '' && $name !== $target) {
+            $args['--display-name'] = $name;
+        }
+
+        try {
+            $code = Artisan::call('device:add', $args);
+            $output = trim((string) Artisan::output());
+            if ($code !== 0) {
+                return response()->json(['ok' => false, 'message' => $output !== '' ? $output : 'LibreNMS device:add failed (code '.$code.').'], 422);
+            }
+            try {
+                Cache::forget('nautobot.fleet.overview');
+            } catch (\Throwable) {
+                // ignore cache errors
+            }
+
+            return response()->json([
+                'ok' => true,
+                'message' => $output !== '' ? $output : "Added {$target} to LibreNMS.",
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 500);
+        }
     }
 }

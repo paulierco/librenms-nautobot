@@ -37,6 +37,9 @@
                     @endif
                 @endif
                 <a href="{{ route('nautobot.overview', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
+                @if(auth()->user() && method_exists(auth()->user(), 'isAdmin') && auth()->user()->isAdmin())
+                    <a href="{{ route('nautobot.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog"></i> Settings</a>
+                @endif
             </div>
         </div>
         <div class="panel-body">
@@ -69,7 +72,7 @@
                                 <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($audit['monitoringGaps']) }})</div>
                                 <div class="table-responsive">
                                     <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
-                                        <thead><tr><th>Device</th><th>Role</th><th>Location</th><th>IP</th></tr></thead>
+                                        <thead><tr><th>Device</th><th>Role</th><th>Location</th><th>IP</th><th class="text-right">Action</th></tr></thead>
                                         <tbody>
                                             @foreach(array_slice($audit['monitoringGaps'], 0, 20) as $mg)
                                                 <tr>
@@ -77,10 +80,18 @@
                                                     <td>{{ $mg['role'] ?: '—' }}</td>
                                                     <td>{{ $mg['location'] ?: '—' }}</td>
                                                     <td><code>{{ $mg['primary_ip'] ?: '—' }}</code></td>
+                                                    <td class="text-right text-nowrap">
+                                                        @if(auth()->user() && method_exists(auth()->user(), 'isAdmin') && auth()->user()->isAdmin())
+                                                            <button type="button" class="btn btn-success btn-xs" data-nb-add-device="{{ $mg['name'] }}" data-nb-add-ip="{{ $mg['primary_ip'] }}"><i class="fa fa-plus"></i> Add</button>
+                                                        @else
+                                                            <span class="text-muted">—</span>
+                                                        @endif
+                                                    </td>
                                                 </tr>
                                             @endforeach
                                         </tbody>
                                     </table>
+                                    <div id="nb-add-device-msg" style="margin-top:8px;font-size:12px" hidden></div>
                                 </div>
                             </div>
                         @endif
@@ -246,4 +257,47 @@
         </div>
     </div>
 </div>
+<script>
+(function () {
+    'use strict';
+    const addUrl = @json(route('nautobot.add.device'));
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    const msgBox = document.getElementById('nb-add-device-msg');
+
+    function esc(v) {
+        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-nb-add-device]') : null;
+        if (!btn) return;
+        const name = btn.dataset.nbAddDevice || '';
+        const ip = btn.dataset.nbAddIp || '';
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Adding…';
+        try {
+            const resp = await fetch(addUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+                body: JSON.stringify({ name, ip }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Add failed');
+            btn.className = 'btn btn-default btn-xs';
+            btn.innerHTML = '<i class="fa fa-check"></i> Added';
+            if (msgBox) {
+                msgBox.hidden = false;
+                msgBox.innerHTML = '<div class="alert alert-success" style="margin:0;padding:6px 10px">' + esc(data.message) + '</div>';
+            }
+        } catch (err) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa fa-plus"></i> Add';
+            if (msgBox) {
+                msgBox.hidden = false;
+                msgBox.innerHTML = '<div class="alert alert-danger" style="margin:0;padding:6px 10px">Error adding ' + esc(name) + ': ' + esc(err.message || 'unknown') + '</div>';
+            }
+        }
+    });
+})();
+</script>
 @endsection

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/NautobotClient.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/NautobotDataService.php';
@@ -9,6 +10,7 @@ require_once __DIR__.'/../src/Services/NautobotDataService.php';
 use LibreNMS\Plugins\Nautobot\Services\DeviceMatcher;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
+use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 
 $GLOBALS['nb_cfg'] = [
     'nautobot.url' => 'https://nautobot.example.com',
@@ -176,8 +178,27 @@ $portDrifts = NautobotDataService::detectPortDrift(
 ok(count($portDrifts) === 3, 'NautobotDataService::detectPortDrift flags description, status, and MTU drift');
 
 $GLOBALS['nb_cfg']['nautobot.allowed_jobs'] = 'golden-config-backup, compliance-check, golden-config-backup';
+SettingsStore::clearMemo();
 ok(NautobotDataService::allowedJobs() === ['golden-config-backup', 'compliance-check'],
     'NautobotDataService::allowedJobs parses and deduplicates NAUTOBOT_ALLOWED_JOBS');
+
+// GraphQL bundle normalization test.
+$gqlNorm = NautobotDataService::normalizeGraphQlDeviceBundle([
+    'console_ports' => [
+        ['name' => 'con0', 'cable' => ['label' => 'CON-1'], 'connected_endpoint' => ['name' => 'port1', 'device' => ['name' => 'ts-01']]],
+    ],
+    'power_ports' => [
+        ['name' => 'PSU1', 'allocated_draw' => 250, 'cable' => ['label' => 'PWR-A'], 'connected_endpoint' => ['name' => 'Out-03', 'device' => ['name' => 'pdu-a01']]],
+    ],
+    'interfaces' => [
+        ['id' => 'if-gql-1', 'name' => 'Ethernet1', 'description' => 'Spine uplink', 'cable' => ['id' => 'cab-9', 'label' => 'FIB-09', 'type' => 'smf-os2', 'color' => 'ffff00', 'length' => 10, 'length_unit' => 'm'], 'connected_endpoint' => ['name' => 'Ethernet49', 'device' => ['name' => 'spine-01']]],
+        ['id' => 'if-gql-2', 'name' => 'Ethernet2', 'description' => 'Unused', 'cable' => null, 'connected_endpoint' => null],
+    ],
+], 'https://nautobot.example.com');
+ok(count($gqlNorm['consolePorts']) === 1 && $gqlNorm['consolePorts'][0]['peer'] === 'ts-01 : port1'
+    && count($gqlNorm['powerPorts']) === 1 && $gqlNorm['powerPorts'][0]['peer'] === 'pdu-a01 : Out-03' && $gqlNorm['powerPorts'][0]['draw'] === '250W'
+    && count($gqlNorm['cables']) === 1 && $gqlNorm['cables'][0]['remote'] === 'spine-01 : Ethernet49' && $gqlNorm['cables'][0]['cable_length'] === '10 m',
+    'NautobotDataService::normalizeGraphQlDeviceBundle parses GraphQL console, power, and cabled interfaces');
 
 $audit = NautobotDataService::buildFleetAudit(
     [
@@ -203,14 +224,17 @@ ok($ssrfCheck['ok'] === false && $ssrfCheck['status'] === 403,
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
 $portBlade = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-cable.blade.php');
+$settingsBlade = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
 ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade, 'Device Lifecycle')
     && str_contains($devBlade, 'WAN / ISP Circuits') && str_contains($devBlade, 'Cables &amp; Patch Panel Traces')
     && str_contains($devBlade, 'Responsible &amp; Contacts') && str_contains($devBlade, 'Rack Elevation &amp; Photos')
     && str_contains($devBlade, 'POWER / PDU:') && str_contains($devBlade, 'data-nb-run-job')
     && str_contains($devBlade, 'data-nb-trace') && str_contains($ovBlade, 'Nautobot — Source of Truth Overview')
     && str_contains($ovBlade, 'Sync &amp; Drift Audit') && str_contains($ovBlade, 'Export CSV')
+    && str_contains($ovBlade, 'data-nb-add-device')
     && str_contains($portBlade, 'data-nautobot-port-cable') && str_contains($portBlade, 'Lane Mapping')
-    && str_contains($portBlade, 'Port Intent vs. Live Drift') && str_contains($portBlade, '<svg'),
-    'Device tab, Port Cable tab, and Fleet Overview Blade templates contain all v0.3.0 sections');
+    && str_contains($portBlade, 'Port Intent vs. Live Drift') && str_contains($portBlade, '<svg')
+    && str_contains($settingsBlade, 'data-nautobot-settings') && str_contains($settingsBlade, 'Test Connection'),
+    'Device tab, Port Cable tab, Fleet Overview, and Settings Blade templates contain all v0.4.0 sections');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";
