@@ -109,12 +109,69 @@ ok(NautobotDataService::formatKbps(1_000_000) === '1 Gbps'
 ok(NautobotDataService::isDatePast('2020-01-01') === true && NautobotDataService::isDatePast('2099-01-01') === false,
     'NautobotDataService::isDatePast detects expired EoL/contract dates');
 
-// 5. Blade UI structural checks.
+// 5. Port interface matching & Cable + Breakout Lane Mapping normalization.
+$nbIfaces = [
+    ['id' => 'if-1', 'name' => 'GigabitEthernet1/0/1'],
+    ['id' => 'if-2', 'name' => 'Ethernet52'],
+];
+ok((NautobotDataService::matchInterface($nbIfaces, 'Ethernet52')['id'] ?? '') === 'if-2',
+    'NautobotDataService::matchInterface matches exact interface name');
+ok((NautobotDataService::matchInterface($nbIfaces, 'Gi1/0/1')['id'] ?? '') === 'if-1',
+    'NautobotDataService::matchInterface normalizes abbreviated vendor prefixes');
+
+$breakoutCable = [
+    'id' => 'cab-breakout-1',
+    'label' => 'ash01-leaf-02-Ethernet52--fanout',
+    'status' => ['name' => 'Connected', 'color' => '22c55e'],
+    'type' => ['label' => ''],
+    'tags' => [],
+];
+$breakoutSiblings = [
+    ['name' => 'Ethernet52/1', 'connected_endpoint' => ['device' => ['name' => 'ash01-qa-cl01-esxi02'], 'name' => 'enp94s0f1']],
+    ['name' => 'Ethernet52/2', 'connected_endpoint' => ['device' => ['name' => 'ash01-qa-cl02-esxi01'], 'name' => 'enp94s0f1']],
+    ['name' => 'Ethernet52/3', 'connected_endpoint' => ['device' => ['name' => 'ash01-qa-cl02-esxi02'], 'name' => 'enp94s0f1']],
+    ['name' => 'Ethernet52/4', 'connected_endpoint' => null],
+];
+$detail = NautobotDataService::normalizeCableDetail(
+    $breakoutCable,
+    ['id' => 'if-2', 'name' => 'Ethernet52'],
+    'ash01-leaf-02',
+    'https://nautobot.example.com',
+    $breakoutSiblings,
+    []
+);
+ok($detail['cable_kind'] === '1x4 Breakout'
+    && $detail['ratio_badge'] === '1A → 4B'
+    && $detail['total_lanes'] === 4
+    && $detail['connected_lanes'] === 3
+    && $detail['lanes'][0]['slot'] === 'B1'
+    && $detail['lanes'][0]['endpoint'] === 'ash01-qa-cl01-esxi02 / enp94s0f1'
+    && $detail['lanes'][3]['connected'] === false,
+    'NautobotDataService::normalizeCableDetail builds 1x4 Breakout lane mapping (3/4 connected)');
+
+$directDetail = NautobotDataService::normalizeCableDetail(
+    ['id' => 'cab-1', 'label' => 'CAB-01', 'type' => ['label' => 'SMF OS2'], 'status' => ['name' => 'Connected'], 'length' => 5, 'length_unit' => ['label' => 'm']],
+    ['id' => 'if-1', 'name' => 'GigabitEthernet1/0/1', 'connected_endpoint' => ['device' => ['name' => 'core-sw02'], 'name' => 'GigabitEthernet1/0/1']],
+    'core-sw01',
+    'https://nautobot.example.com',
+    [],
+    []
+);
+ok($directDetail['cable_kind'] === '1:1 Direct'
+    && $directDetail['ratio_badge'] === '1A → 1B'
+    && $directDetail['connected_lanes'] === 1
+    && $directDetail['length'] === '5 m',
+    'NautobotDataService::normalizeCableDetail builds standard 1:1 Direct cable detail');
+
+// 6. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+$portBlade = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-cable.blade.php');
 ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade, 'Device Lifecycle')
     && str_contains($devBlade, 'WAN / ISP Circuits') && str_contains($devBlade, 'Cables &amp; Patch Panel Traces')
-    && str_contains($devBlade, 'data-nb-trace') && str_contains($ovBlade, 'Nautobot — Source of Truth Overview'),
-    'Device tab and Fleet Overview Blade templates contain all required sections');
+    && str_contains($devBlade, 'data-nb-trace') && str_contains($ovBlade, 'Nautobot — Source of Truth Overview')
+    && str_contains($portBlade, 'data-nautobot-port-cable') && str_contains($portBlade, 'Lane Mapping')
+    && str_contains($portBlade, '<svg'),
+    'Device tab, Port Cable tab, and Fleet Overview Blade templates contain all required sections');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

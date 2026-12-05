@@ -7,8 +7,10 @@ namespace LibreNMS\Plugins\Nautobot;
 use App\View\Components\Device\PageTabs;
 use Illuminate\Support\ServiceProvider;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
+use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotMenu;
+use LibreNMS\Plugins\Nautobot\Hooks\NautobotPortTab;
 use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
 
 final class NautobotServiceProvider extends ServiceProvider
@@ -33,6 +35,10 @@ final class NautobotServiceProvider extends ServiceProvider
 
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, NautobotMenu::class);
+        }
+
+        if (class_exists(\App\Plugins\Hooks\PortTabHook::class) && interface_exists(PortTabHook::class)) {
+            $plugins->publishHook(self::NAME, PortTabHook::class, NautobotPortTab::class);
         }
     }
 

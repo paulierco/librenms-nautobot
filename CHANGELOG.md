@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.0
+
+- Added native LibreNMS **Per-Port `Nautobot Cable` Tab** (`NautobotPortTab` via `PortTabHook`) on every device port page:
+  - **Cable Details & Tags** card (Type, Status badge, Label, Cable Type, Connected Lanes count, Color swatch, Length, and Tags).
+  - **Connections** card (`1A → NB` ratio badge, Side A with lane count badge, Side B listing `B1..Bn` endpoints with connected links or orange `Not connected` pills).
+  - **Lane Mapping** visual SVG diagram supporting both standard **1:1 Direct** cables and **1x4 / 1xN Breakout (Fanout)** cables (green `A1` block → solid green connected / dashed gray unconnected numbered lanes → `B1..Bn` blocks + endpoint labels).
+  - Automatic multi-hop **Full Patch Panel / Cable Trace** card when the port traverses patch panels or front/rear ports.
+  - Smart interface matching (`Gi1/0/1` ↔ `GigabitEthernet1/0/1`, `Eth52` ↔ `Ethernet52`, etc.) and direct **Open Cable in Nautobot ↗** deep link.
+
 ## v0.1.0
 
 - Initial release of `community/librenms-nautobot`:

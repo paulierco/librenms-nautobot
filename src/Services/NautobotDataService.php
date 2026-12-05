@@ -74,7 +74,314 @@ final class NautobotDataService
             return ['ok' => false, 'hops' => [], 'error' => $res['error'] ?? 'Trace unavailable'];
         }
 
-        return ['ok' => true, 'hops' => self::normalizeTrace($res['data']), 'error' => null];
+        return [
+            'ok' => true,
+            'hops' => self::normalizeTrace($res['data']),
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Load detailed Nautobot Cable, Connections (including breakout/fanout lanes),
+     * and Patch Panel Trace for a single LibreNMS Port.
+     *
+     * @return array<string, mixed>
+     */
+    public function forPort(object $lnmsDevice, object $lnmsPort, bool $refresh = false): array
+    {
+        if (! $this->client->isConfigured()) {
+            return ['configured' => false, 'found_device' => false, 'found_interface' => false, 'cable' => null, 'error' => null];
+        }
+
+        $ttl = (int) config('nautobot.cache_ttl', 60);
+        $portId = (int) ($lnmsPort->port_id ?? 0);
+        $cacheKey = 'nautobot.port.'.$portId;
+        $loader = fn (): array => $this->loadPortUncached($lnmsDevice, $lnmsPort);
+
+        if ($ttl > 0 && ! $refresh && $portId > 0 && class_exists(Cache::class)) {
+            try {
+                return Cache::remember($cacheKey, $ttl, $loader);
+            } catch (Throwable) {
+                return $loader();
+            }
+        }
+
+        return $loader();
+    }
+
+    /**
+     * Match a LibreNMS Port (ifName / ifDescr) to a Nautobot interface from a device's interface list.
+     *
+     * @param list<array<string, mixed>> $nbInterfaces
+     * @return array<string, mixed>|null
+     */
+    public static function matchInterface(array $nbInterfaces, string $ifName, string $ifDescr = ''): ?array
+    {
+        $candidates = array_values(array_unique(array_filter([
+            trim($ifName),
+            trim($ifDescr),
+        ], static fn (string $s): bool => $s !== '')));
+
+        if (count($candidates) === 0) {
+            return null;
+        }
+
+        // 1. Exact case-insensitive match.
+        foreach ($candidates as $cand) {
+            foreach ($nbInterfaces as $iface) {
+                $name = trim((string) ($iface['name'] ?? ''));
+                if ($name !== '' && strcasecmp($name, $cand) === 0) {
+                    return $iface;
+                }
+            }
+        }
+
+        // 2. Normalized comparison (e.g. 'Gi1/0/1' vs 'GigabitEthernet1/0/1', 'Eth52' vs 'Ethernet52').
+        $norm = static function (string $s): string {
+            $s = strtolower(trim($s));
+            $s = preg_replace('/^(gigabitethernet|tengigabitethernet|twentyfivegige|fortygigabitethernet|hundredgige|fastethernet|ethernet)/', '', $s) ?? $s;
+            $s = preg_replace('/^(gi|te|twe|fo|hu|fa|eth|ge|xe|et)/', '', $s) ?? $s;
+
+            return trim($s, " \t-_");
+        };
+
+        foreach ($candidates as $cand) {
+            $nc = $norm($cand);
+            if ($nc === '') {
+                continue;
+            }
+            foreach ($nbInterfaces as $iface) {
+                $ni = $norm((string) ($iface['name'] ?? ''));
+                if ($ni !== '' && $ni === $nc) {
+                    return $iface;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Build a structured Cable + Connections + Lane Mapping model from Nautobot cable & trace data.
+     * Supports both standard 1:1 cables and breakout / fanout cables (e.g. 1x4 Breakout).
+     *
+     * @param array<string, mixed> $cable
+     * @param array<string, mixed> $localInterface
+     * @param list<array<string, mixed>> $breakoutSiblings
+     * @param list<array{near:string,cable:string,far:string}> $traceHops
+     * @return array<string, mixed>
+     */
+    public static function normalizeCableDetail(
+        array $cable,
+        array $localInterface,
+        string $localDeviceName,
+        string $baseUrl,
+        array $breakoutSiblings = [],
+        array $traceHops = [],
+    ): array {
+        $cableId = (string) ($cable['id'] ?? '');
+        $localIfName = (string) ($localInterface['name'] ?? '');
+        $sideALabel = trim($localDeviceName.' / '.$localIfName, ' /');
+
+        $typeLabel = (string) ($cable['type']['label'] ?? $cable['type']['value'] ?? '');
+        $statusLabel = (string) ($cable['status']['name'] ?? $cable['status']['label'] ?? 'Connected');
+        $statusColor = (string) ($cable['status']['color'] ?? '22c55e');
+        $label = (string) ($cable['label'] ?? $cable['display'] ?? '');
+        $color = (string) ($cable['color'] ?? '');
+        $len = $cable['length'] ?? null;
+        $lenUnit = (string) ($cable['length_unit']['label'] ?? $cable['length_unit']['value'] ?? '');
+        $lengthStr = $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '';
+
+        $tags = [];
+        foreach (is_array($cable['tags'] ?? null) ? $cable['tags'] : [] as $t) {
+            if (is_array($t) && ! empty($t['name'])) {
+                $tags[] = [
+                    'name' => (string) $t['name'],
+                    'color' => (string) ($t['color'] ?? '6c757d'),
+                ];
+            }
+        }
+
+        // Build Side B lane list (1x4 / 1x8 breakout if multiple terminations or breakout siblings exist, else 1:1).
+        $lanes = [];
+        if (count($breakoutSiblings) > 0) {
+            $laneNum = 1;
+            foreach ($breakoutSiblings as $sib) {
+                $ep = is_array($sib['connected_endpoint'] ?? null) ? $sib['connected_endpoint'] : null;
+                $remote = self::formatEndpointSlash($ep);
+                $lanes[] = [
+                    'index' => $laneNum,
+                    'slot' => 'B'.$laneNum,
+                    'connected' => $remote !== '',
+                    'endpoint' => $remote,
+                    'local_sub' => (string) ($sib['name'] ?? ''),
+                ];
+                $laneNum++;
+            }
+        } else {
+            // Standard 1:1 cable or Nautobot termination_b object/list.
+            $termB = $localInterface['connected_endpoint'] ?? $cable['termination_b'] ?? null;
+            if (is_array($termB) && isset($termB[0]) && is_array($termB[0])) {
+                $laneNum = 1;
+                foreach ($termB as $ep) {
+                    $remote = self::formatEndpointSlash($ep);
+                    $lanes[] = [
+                        'index' => $laneNum,
+                        'slot' => 'B'.$laneNum,
+                        'connected' => $remote !== '',
+                        'endpoint' => $remote,
+                        'local_sub' => '',
+                    ];
+                    $laneNum++;
+                }
+            } else {
+                $remote = self::formatEndpointSlash(is_array($termB) ? $termB : null);
+                $lanes[] = [
+                    'index' => 1,
+                    'slot' => 'B1',
+                    'connected' => $remote !== '',
+                    'endpoint' => $remote,
+                    'local_sub' => '',
+                ];
+            }
+        }
+
+        $totalLanes = count($lanes);
+        $connectedLanes = count(array_filter($lanes, static fn (array $l): bool => $l['connected']));
+        $isBreakout = $totalLanes > 1;
+        $cableKind = $isBreakout ? ('1x'.$totalLanes.' Breakout') : '1:1 Direct';
+        $ratioBadge = '1A → '.$totalLanes.'B';
+
+        return [
+            'id' => $cableId,
+            'ui_url' => $baseUrl !== '' && $cableId !== '' ? $baseUrl.'/dcim/cables/'.$cableId.'/' : '',
+            'type' => $typeLabel,
+            'status' => $statusLabel,
+            'status_color' => $statusColor,
+            'label' => $label,
+            'cable_kind' => $cableKind,
+            'ratio_badge' => $ratioBadge,
+            'is_breakout' => $isBreakout,
+            'total_lanes' => $totalLanes,
+            'connected_lanes' => $connectedLanes,
+            'color' => $color,
+            'length' => $lengthStr,
+            'tags' => $tags,
+            'side_a' => $sideALabel,
+            'lanes' => $lanes,
+            'trace_hops' => $traceHops,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function loadPortUncached(object $lnmsDevice, object $lnmsPort): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['error'] !== null) {
+            return ['configured' => true, 'found_device' => false, 'found_interface' => false, 'cable' => null, 'error' => $match['error']];
+        }
+        if ($match['device'] === null) {
+            return ['configured' => true, 'found_device' => false, 'found_interface' => false, 'cable' => null, 'error' => null];
+        }
+
+        $baseUrl = $this->client->baseUrl();
+        $nbDev = DeviceMatcher::normalizeDevice($match['device'], $baseUrl);
+        $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', [
+            'device_id' => $nbDev['id'],
+            'depth' => 1,
+            'limit' => 300,
+        ]);
+
+        $ifName = (string) ($lnmsPort->ifName ?? '');
+        $ifDescr = (string) ($lnmsPort->ifDescr ?? '');
+        $iface = self::matchInterface($ifRes['items'], $ifName, $ifDescr);
+        if ($iface === null) {
+            return [
+                'configured' => true,
+                'found_device' => true,
+                'found_interface' => false,
+                'device' => $nbDev,
+                'cable' => null,
+                'error' => null,
+            ];
+        }
+
+        // Check for breakout sub-interfaces (e.g. Ethernet52/1..4 or child interfaces with parent_interface = iface.id).
+        $ifaceId = (string) ($iface['id'] ?? '');
+        $ifaceName = (string) ($iface['name'] ?? '');
+        $breakoutSiblings = [];
+        foreach ($ifRes['items'] as $cand) {
+            $candId = (string) ($cand['id'] ?? '');
+            $candName = (string) ($cand['name'] ?? '');
+            $parentId = (string) ($cand['parent_interface']['id'] ?? '');
+            if ($candId !== $ifaceId && ($parentId === $ifaceId || ($ifaceName !== '' && preg_match('/\A'.preg_quote($ifaceName, '/').'[\/:]\d+\z/', $candName)))) {
+                $breakoutSiblings[] = $cand;
+            }
+        }
+
+        $cableObj = is_array($iface['cable'] ?? null) ? $iface['cable'] : null;
+        if ($cableObj === null && count($breakoutSiblings) > 0) {
+            foreach ($breakoutSiblings as $sib) {
+                if (is_array($sib['cable'] ?? null)) {
+                    $cableObj = $sib['cable'];
+                    break;
+                }
+            }
+        }
+
+        if ($cableObj === null) {
+            return [
+                'configured' => true,
+                'found_device' => true,
+                'found_interface' => true,
+                'device' => $nbDev,
+                'interface' => $iface,
+                'cable' => null,
+                'error' => null,
+            ];
+        }
+
+        $cableUuid = (string) ($cableObj['id'] ?? '');
+        if ($cableUuid !== '') {
+            $fullCable = $this->client->get('/api/dcim/cables/'.$cableUuid.'/', ['depth' => 1]);
+            if ($fullCable['ok'] && is_array($fullCable['data'])) {
+                $cableObj = $fullCable['data'];
+            }
+        }
+
+        $trace = $ifaceId !== '' ? $this->traceInterface($ifaceId) : ['ok' => false, 'hops' => []];
+        $detail = self::normalizeCableDetail(
+            $cableObj,
+            $iface,
+            $nbDev['name'],
+            $baseUrl,
+            $breakoutSiblings,
+            $trace['hops'] ?? []
+        );
+
+        return [
+            'configured' => true,
+            'found_device' => true,
+            'found_interface' => true,
+            'device' => $nbDev,
+            'interface' => $iface,
+            'cable' => $detail,
+            'error' => null,
+        ];
+    }
+
+    private static function formatEndpointSlash(?array $ep): string
+    {
+        if ($ep === null) {
+            return '';
+        }
+        $dev = (string) ($ep['device']['name'] ?? $ep['device']['display'] ?? $ep['circuit']['cid'] ?? '');
+        $port = (string) ($ep['name'] ?? $ep['display'] ?? '');
+        if ($dev !== '' && $port !== '' && $dev !== $port) {
+            return $dev.' / '.$port;
+        }
+
+        return $port !== '' ? $port : $dev;
     }
 
     /**
