@@ -2190,7 +2190,7 @@
             }
             const renderNode = (dev, port, sub, isOrigin, devUrl, portUrl) => {
                 const devHtml = dev ? (devUrl ? `<div class="nb-vt-dev"><a href="${esc(devUrl)}" title="Open device in LibreNMS">${esc(dev)}</a></div>` : `<div class="nb-vt-dev">${esc(dev)}</div>`) : '';
-                const portHtml = portUrl && !isOrigin ? `<a href="${esc(portUrl)}" title="Open port in LibreNMS" style="color:inherit;text-decoration:underline">${esc(port)}</a>` : esc(port);
+                const portHtml = portUrl ? `<a href="${esc(portUrl)}" title="Open port in LibreNMS" style="color:inherit;text-decoration:underline">${esc(port)}</a>` : esc(port);
                 return `<div class="nb-vt-node">
                     ${devHtml}
                     <div class="nb-vt-port${isOrigin ? ' origin' : ''}">
@@ -2203,12 +2203,12 @@
             let hasIncomplete = false;
             hops.forEach((h, i) => {
                 if (i === 0) {
-                    html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', true);
+                    html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', true, h.near_device_url || '', h.near_port_url || '');
                 } else {
                     const prev = hops[i - 1];
                     if ((h.near_port || h.near) !== (prev.far_port || prev.far)) {
                         html += '<div style="width:2px;height:14px;background:var(--nb-border)"></div>';
-                        html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', false);
+                        html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', false, h.near_device_url || '', h.near_port_url || '');
                     }
                 }
                 if (h.incomplete === '1') {

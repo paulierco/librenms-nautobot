@@ -356,9 +356,15 @@
                                 @endphp
                                 @if($hIdx === 0)
                                     <div class="nbp-vt-node">
-                                        @if(!empty($h['near_device']))<div class="nbp-vt-dev">{{ $h['near_device'] }}</div>@endif
+                                        @if(!empty($h['near_device']))
+                                            <div class="nbp-vt-dev">
+                                                @if(!empty($h['near_device_url']))<a href="{{ url($h['near_device_url']) }}">{{ $h['near_device'] }}</a>@else{{ $h['near_device'] }}@endif
+                                            </div>
+                                        @endif
                                         <div class="nbp-vt-port origin">
-                                            <div>{{ $h['near_port'] ?? $h['near'] }}</div>
+                                            <div>
+                                                @if(!empty($h['near_port_url']))<a href="{{ url($h['near_port_url']) }}" style="color:inherit;text-decoration:underline">{{ $h['near_port'] ?? $h['near'] }}</a>@else{{ $h['near_port'] ?? $h['near'] }}@endif
+                                            </div>
                                             @if(!empty($h['near_sub']))<div class="nbp-vt-sub">{{ $h['near_sub'] }}</div>@endif
                                         </div>
                                     </div>
@@ -369,9 +375,15 @@
                                     @if($h['near_port'] !== $prevFar)
                                         <div style="width:2px;height:12px;background:var(--nbp-border)"></div>
                                         <div class="nbp-vt-node">
-                                            @if(!empty($h['near_device']))<div class="nbp-vt-dev">{{ $h['near_device'] }}</div>@endif
+                                            @if(!empty($h['near_device']))
+                                                <div class="nbp-vt-dev">
+                                                    @if(!empty($h['near_device_url']))<a href="{{ url($h['near_device_url']) }}">{{ $h['near_device'] }}</a>@else{{ $h['near_device'] }}@endif
+                                                </div>
+                                            @endif
                                             <div class="nbp-vt-port">
-                                                <div>{{ $h['near_port'] }}</div>
+                                                <div>
+                                                    @if(!empty($h['near_port_url']))<a href="{{ url($h['near_port_url']) }}" style="color:inherit;text-decoration:underline">{{ $h['near_port'] }}</a>@else{{ $h['near_port'] }}@endif
+                                                </div>
                                                 @if(!empty($h['near_sub']))<div class="nbp-vt-sub">{{ $h['near_sub'] }}</div>@endif
                                             </div>
                                         </div>
@@ -391,9 +403,15 @@
                                         </div>
                                     </div>
                                     <div class="nbp-vt-node">
-                                        @if(!empty($h['far_device']))<div class="nbp-vt-dev">{{ $h['far_device'] }}</div>@endif
+                                        @if(!empty($h['far_device']))
+                                            <div class="nbp-vt-dev">
+                                                @if(!empty($h['far_device_url']))<a href="{{ url($h['far_device_url']) }}">{{ $h['far_device'] }}</a>@else{{ $h['far_device'] }}@endif
+                                            </div>
+                                        @endif
                                         <div class="nbp-vt-port">
-                                            <div>{{ $h['far_port'] ?? $h['far'] }}</div>
+                                            <div>
+                                                @if(!empty($h['far_port_url']))<a href="{{ url($h['far_port_url']) }}" style="color:inherit;text-decoration:underline">{{ $h['far_port'] ?? $h['far'] }}</a>@else{{ $h['far_port'] ?? $h['far'] }}@endif
+                                            </div>
                                             @if(!empty($h['far_sub']))<div class="nbp-vt-sub">{{ $h['far_sub'] }}</div>@endif
                                         </div>
                                     </div>
