@@ -350,6 +350,18 @@ ok($patchPayload['label'] === 'PATCH-01' && $patchPayload['type'] === 'cat6a' &&
     && $patchPayload['length'] === 10 && $patchPayload['length_unit'] === 'm' && $patchPayload['status'] === 'Connected',
     'NautobotDataService::buildCablePatchPayload sanitizes cable PATCH payload cleanly');
 
+$devPatch = NautobotDataService::buildDevicePatchPayload([
+    'rack' => 'rack-uuid-1',
+    'position' => '20',
+    'face' => 'Front',
+    'serial' => 'SN-12345',
+    'asset_tag' => '',
+    'comments' => 'Core lab switch',
+]);
+ok($devPatch['rack'] === 'rack-uuid-1' && $devPatch['position'] === 20 && $devPatch['face'] === 'front'
+    && $devPatch['serial'] === 'SN-12345' && $devPatch['asset_tag'] === null && $devPatch['comments'] === 'Core lab switch',
+    'NautobotDataService::buildDevicePatchPayload sanitizes device/rack PATCH payload cleanly');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

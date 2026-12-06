@@ -39,6 +39,27 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.note');
 
+    Route::post('/device/{device}/nautobot/photo', [NautobotDeviceController::class, 'uploadPhoto'])
+        ->whereNumber('device')
+        ->name('device.nautobot.photo.upload');
+
+    Route::delete('/device/{device}/nautobot/photo/{attachmentId}', [NautobotDeviceController::class, 'deletePhoto'])
+        ->whereNumber('device')
+        ->where('attachmentId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.photo.delete');
+
+    Route::patch('/device/{device}/nautobot/device', [NautobotDeviceController::class, 'updateDevice'])
+        ->whereNumber('device')
+        ->name('device.nautobot.device.update');
+
+    Route::get('/device/{device}/nautobot/options', [NautobotDeviceController::class, 'writeOptions'])
+        ->whereNumber('device')
+        ->name('device.nautobot.options');
+
+    Route::post('/device/{device}/nautobot/contact', [NautobotDeviceController::class, 'assignContact'])
+        ->whereNumber('device')
+        ->name('device.nautobot.contact.assign');
+
     Route::get('/plugin/nautobot', [NautobotOverviewController::class, 'index'])
         ->name('nautobot.overview');
 
@@ -53,6 +74,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::post('/plugin/nautobot/settings/test', [NautobotSettingsController::class, 'testConnection'])
         ->name('nautobot.settings.test');
+
+    Route::get('/plugin/nautobot/settings/jobs', [NautobotSettingsController::class, 'listJobs'])
+        ->name('nautobot.settings.jobs');
 
     Route::get('/plugin/nautobot/export-eol', [NautobotOverviewController::class, 'exportEolCsv'])
         ->name('nautobot.export.eol');

@@ -96,8 +96,12 @@
                     </div>
                     <div class="col-md-6">
                         <div class="form-group">
-                            <label for="nb-allowed-jobs">Allowed Nautobot Jobs (comma-separated, optional)</label>
+                            <label for="nb-allowed-jobs" style="display:flex;justify-content:space-between;align-items:center">
+                                <span>Allowed Nautobot Jobs (comma-separated, optional)</span>
+                                <button type="button" class="btn btn-default btn-xs" id="nb-load-jobs-btn"><i class="fa fa-download"></i> Load Jobs from Nautobot</button>
+                            </label>
                             <textarea class="form-control" id="nb-allowed-jobs" name="allowed_jobs" rows="3" placeholder="golden-config-backup, compliance-check">{{ $settings['allowed_jobs'] ?? '' }}</textarea>
+                            <div id="nb-jobs-picker" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px" hidden></div>
                             <small class="text-muted">Leave blank to keep LibreNMS read-only (no Job trigger buttons).</small>
                         </div>
                     </div>
@@ -120,7 +124,42 @@
     const out = document.getElementById('nb-test-output');
     if (!btn || !out) return;
     const endpoint = @json(route('nautobot.settings.test'));
+    const jobsEndpoint = @json(route('nautobot.settings.jobs'));
     const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+    const loadJobsBtn = document.getElementById('nb-load-jobs-btn');
+    const jobsPicker = document.getElementById('nb-jobs-picker');
+    const jobsTextarea = document.getElementById('nb-allowed-jobs');
+    if (loadJobsBtn && jobsPicker && jobsTextarea) {
+        loadJobsBtn.addEventListener('click', async () => {
+            jobsPicker.hidden = false;
+            jobsPicker.innerHTML = '<small class="text-muted">Loading enabled Jobs from Nautobot…</small>';
+            try {
+                const resp = await fetch(jobsEndpoint, { headers: { 'Accept': 'application/json' } });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || 'Unable to load jobs');
+                if (!data.jobs.length) {
+                    jobsPicker.innerHTML = '<small class="text-muted">No enabled Jobs returned by Nautobot.</small>';
+                    return;
+                }
+                jobsPicker.innerHTML = data.jobs.map((j) =>
+                    `<button type="button" class="btn btn-default btn-xs" data-nb-pick-job="${esc(j.id)}" title="${esc(j.grouping)} (${esc(j.id)})">+ ${esc(j.name)}</button>`
+                ).join('');
+            } catch (err) {
+                jobsPicker.innerHTML = '<small class="text-danger">' + esc(err.message || 'Error loading jobs') + '</small>';
+            }
+        });
+        jobsPicker.addEventListener('click', (e) => {
+            const b = e.target.closest ? e.target.closest('[data-nb-pick-job]') : null;
+            if (!b) return;
+            const id = b.dataset.nbPickJob;
+            const existing = jobsTextarea.value.split(',').map((s) => s.trim()).filter(Boolean);
+            if (!existing.includes(id)) {
+                existing.push(id);
+                jobsTextarea.value = existing.join(', ');
+            }
+        });
+    }
 
     function esc(v) {
         return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

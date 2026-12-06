@@ -1727,6 +1727,225 @@ GQL;
         return ['ok' => true, 'message' => 'Note added to Nautobot.'];
     }
 
+    /**
+     * Upload a photo (ImageAttachment) to a Device, Rack, or Location in Nautobot.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function uploadImageAttachment(
+        object $lnmsDevice,
+        string $scope,
+        string $name,
+        string $fileContents,
+        string $fileName,
+        int $imgWidth = 0,
+        int $imgHeight = 0
+    ): array {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $nb = DeviceMatcher::normalizeDevice($match['device'], $this->client->baseUrl());
+
+        $scopeMap = [
+            'device' => ['type' => 'dcim.device', 'id' => $nb['id']],
+            'rack' => ['type' => 'dcim.rack', 'id' => $nb['rack_id']],
+            'location' => ['type' => 'dcim.location', 'id' => $nb['location_id']],
+        ];
+        $chosen = $scopeMap[strtolower($scope)] ?? $scopeMap['device'];
+        if ($chosen['id'] === '') {
+            return ['ok' => false, 'message' => 'This device has no assigned '.$scope.' in Nautobot.'];
+        }
+
+        $fields = [
+            'content_type' => $chosen['type'],
+            'object_id' => $chosen['id'],
+            'name' => trim($name) !== '' ? trim($name) : pathinfo($fileName, PATHINFO_FILENAME),
+        ];
+        if ($imgWidth > 0 && $imgHeight > 0) {
+            $fields['image_width'] = (string) $imgWidth;
+            $fields['image_height'] = (string) $imgHeight;
+        }
+
+        $res = $this->client->postMultipart('/api/extras/image-attachments/', 'image', $fileContents, $fileName, $fields);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to upload image'];
+        }
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return ['ok' => true, 'message' => 'Photo uploaded to Nautobot.'];
+    }
+
+    /**
+     * Delete an ImageAttachment in Nautobot.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function deleteImageAttachment(string $attachmentId, int $lnmsDeviceId = 0): array
+    {
+        $res = $this->client->delete('/api/extras/image-attachments/'.rawurlencode($attachmentId).'/');
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to delete photo'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Photo deleted in Nautobot.'];
+    }
+
+    /**
+     * Update a Device's physical & operational metadata in Nautobot (rack, position, face, serial, asset_tag, comments).
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,message:string}
+     */
+    public function updateDeviceDetails(object $lnmsDevice, array $input): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $payload = self::buildDevicePatchPayload($input);
+        if ($payload === []) {
+            return ['ok' => false, 'message' => 'No valid fields to update.'];
+        }
+
+        $res = $this->client->patch('/api/dcim/devices/'.rawurlencode($deviceUuid).'/', $payload);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update device'];
+        }
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return ['ok' => true, 'message' => 'Device updated in Nautobot.'];
+    }
+
+    /**
+     * Sanitize a Device PATCH payload from admin form inputs.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function buildDevicePatchPayload(array $input): array
+    {
+        $payload = [];
+        if (array_key_exists('rack', $input)) {
+            $rack = trim((string) $input['rack']);
+            $payload['rack'] = $rack !== '' ? $rack : null;
+        }
+        if (array_key_exists('position', $input)) {
+            $pos = trim((string) $input['position']);
+            $payload['position'] = ($pos !== '' && is_numeric($pos)) ? (int) $pos : null;
+        }
+        if (array_key_exists('face', $input)) {
+            $face = strtolower(trim((string) $input['face']));
+            $payload['face'] = in_array($face, ['front', 'rear'], true) ? $face : '';
+        }
+        if (array_key_exists('serial', $input)) {
+            $payload['serial'] = trim((string) $input['serial']);
+        }
+        if (array_key_exists('asset_tag', $input)) {
+            $at = trim((string) $input['asset_tag']);
+            $payload['asset_tag'] = $at !== '' ? $at : null;
+        }
+        if (array_key_exists('comments', $input)) {
+            $payload['comments'] = trim((string) $input['comments']);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Load available Racks (for the device's location), Contacts, and Contact Roles for inline edit dropdowns.
+     *
+     * @return array{ok:bool,racks:list<array{id:string,name:string}>,contacts:list<array{id:string,name:string}>,roles:list<array{id:string,name:string}>}
+     */
+    public function fetchWriteFormOptions(object $lnmsDevice): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        $nb = $match['device'] !== null ? DeviceMatcher::normalizeDevice($match['device'], $this->client->baseUrl()) : [];
+
+        $rackQuery = ['limit' => 100];
+        if (! empty($nb['location_id'])) {
+            $rackQuery['location'] = $nb['location_id'];
+        }
+        $rRes = $this->client->listEndpoint('/api/dcim/racks/', $rackQuery);
+        $racks = [];
+        foreach ($rRes['items'] as $r) {
+            if (! empty($r['id'])) {
+                $racks[] = ['id' => (string) $r['id'], 'name' => (string) ($r['display'] ?? $r['name'] ?? '')];
+            }
+        }
+
+        $cRes = $this->client->listEndpoint('/api/extras/contacts/', ['limit' => 100]);
+        $contacts = [];
+        foreach ($cRes['items'] as $c) {
+            if (! empty($c['id'])) {
+                $contacts[] = ['id' => (string) $c['id'], 'name' => (string) ($c['name'] ?? $c['display'] ?? '')];
+            }
+        }
+
+        $roleRes = $this->client->listEndpoint('/api/extras/roles/', ['content_types' => 'extras.contactassociation', 'limit' => 50]);
+        $roles = [];
+        foreach ($roleRes['items'] as $rl) {
+            if (! empty($rl['id'])) {
+                $roles[] = ['id' => (string) $rl['id'], 'name' => (string) ($rl['name'] ?? $rl['display'] ?? '')];
+            }
+        }
+
+        return ['ok' => true, 'racks' => $racks, 'contacts' => $contacts, 'roles' => $roles];
+    }
+
+    /**
+     * Assign an existing Nautobot Contact + Role to this Device.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function assignContactToDevice(object $lnmsDevice, string $contactId, string $roleId): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $res = $this->client->post('/api/extras/contact-associations/', [
+            'associated_object_type' => 'dcim.device',
+            'associated_object_id' => $deviceUuid,
+            'contact' => trim($contactId),
+            'role' => trim($roleId),
+        ]);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to assign contact'];
+        }
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return ['ok' => true, 'message' => 'Contact assigned to device in Nautobot.'];
+    }
+
+    /**
+     * List enabled Nautobot Jobs for the Settings UI Job Picker.
+     *
+     * @return array{ok:bool,jobs:list<array{id:string,name:string,grouping:string}>,error:string|null}
+     */
+    public function listAvailableJobs(): array
+    {
+        $res = $this->client->listEndpoint('/api/extras/jobs/', ['enabled' => 'true', 'limit' => 100]);
+        if (! $res['available']) {
+            return ['ok' => false, 'jobs' => [], 'error' => $res['error'] ?? 'Unable to list Nautobot jobs'];
+        }
+        $jobs = [];
+        foreach ($res['items'] as $j) {
+            if (! empty($j['id']) && ! empty($j['name'])) {
+                $jobs[] = [
+                    'id' => (string) $j['id'],
+                    'name' => (string) $j['name'],
+                    'grouping' => (string) ($j['grouping'] ?? ''),
+                ];
+            }
+        }
+
+        return ['ok' => true, 'jobs' => $jobs, 'error' => null];
+    }
+
     public function forgetDeviceCache(int $deviceId): void
     {
         if (! class_exists(Cache::class)) {

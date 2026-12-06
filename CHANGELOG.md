@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.4.0
+
+- **Upload & Delete Photos Directly from LibreNMS (Write Mode):**
+  - Upload photos (Device, Rack, or Location Image Attachments, up to 8 MB) directly from the **Rack Elevation & Photos** card via multipart `POST /api/extras/image-attachments/`, and delete photos with confirmation.
+- **Edit Device & Rack Details Inline (Write Mode):**
+  - Click **Edit Device / Rack** on the Device `Nautobot` tab header to modify **Rack** (auto-loaded from Nautobot Racks in that Location), **U-Position**, **Face** (`Front` / `Rear`), **Serial Number**, **Asset Tag**, and **Comments**.
+- **Assign Support Contacts Inline (Write Mode):**
+  - Click **+ Assign Contact** in **Responsible & Contacts** to assign any Nautobot Contact + Role directly to the device.
+- **Job Picker in Settings UI:**
+  - Click **Load Jobs from Nautobot** in `/plugin/nautobot/settings` to browse enabled Nautobot Jobs and add them to **Allowed Nautobot Jobs** with 1 click.
+
 ## v1.3.0
 
 - **Opt-in Admin Write Mode (`enable_write_actions`, disabled by default):**

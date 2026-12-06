@@ -107,6 +107,88 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
+    /** Upload a photo (Device, Rack, or Location ImageAttachment) to Nautobot. */
+    public function uploadPhoto(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request);
+
+        $file = $request->file('image');
+        if ($file === null || ! $file->isValid()) {
+            return response()->json(['ok' => false, 'message' => 'Please choose a valid image file.'], 422);
+        }
+        if ($file->getSize() > 8 * 1024 * 1024) {
+            return response()->json(['ok' => false, 'message' => 'Image exceeds 8 MB limit.'], 422);
+        }
+        $mime = strtolower((string) $file->getMimeType());
+        if (! str_starts_with($mime, 'image/')) {
+            return response()->json(['ok' => false, 'message' => 'Only image files are allowed.'], 422);
+        }
+
+        $bytes = (string) file_get_contents($file->getRealPath());
+        $dims = @getimagesize($file->getRealPath());
+        $w = is_array($dims) ? (int) ($dims[0] ?? 0) : 0;
+        $h = is_array($dims) ? (int) ($dims[1] ?? 0) : 0;
+
+        $res = $service->uploadImageAttachment(
+            $device,
+            (string) $request->input('scope', 'device'),
+            (string) $request->input('name', ''),
+            $bytes,
+            (string) $file->getClientOriginalName(),
+            $w,
+            $h
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Delete an ImageAttachment in Nautobot. */
+    public function deletePhoto(Device $device, string $attachmentId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request);
+
+        $res = $service->deleteImageAttachment($attachmentId, (int) $device->device_id);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Update Device physical & operational fields (Rack, U-Position, Face, Serial, Asset Tag, Comments). */
+    public function updateDevice(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request);
+
+        $res = $service->updateDeviceDetails(
+            $device,
+            $request->only(['rack', 'position', 'face', 'serial', 'asset_tag', 'comments'])
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Load Racks, Contacts, and Roles for inline write dropdowns. */
+    public function writeOptions(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request);
+
+        return response()->json($service->fetchWriteFormOptions($device));
+    }
+
+    /** Assign a Contact + Role to this Device in Nautobot. */
+    public function assignContact(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request);
+
+        $contactId = trim((string) $request->input('contact', ''));
+        $roleId = trim((string) $request->input('role', ''));
+        if ($contactId === '' || $roleId === '') {
+            return response()->json(['ok' => false, 'message' => 'Select both a contact and a role.'], 422);
+        }
+
+        $res = $service->assignContactToDevice($device, $contactId, $roleId);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
     private function authorizeWrite(Device $device, Request $request): void
     {
         Gate::authorize('view', $device);

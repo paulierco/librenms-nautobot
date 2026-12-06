@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
+use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 
 final class NautobotSettingsController
@@ -57,6 +58,16 @@ final class NautobotSettingsController
 
         $client = new NautobotClient($url, $token, $verifySsl, max(2, min(30, $timeout)));
         $res = $client->testConnection();
+
+        return response()->json($res, $res['ok'] ? 200 : 502);
+    }
+
+    /** List enabled Nautobot Jobs for the Settings UI Job Picker. */
+    public function listJobs(Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeAdmin($request);
+
+        $res = $service->listAvailableJobs();
 
         return response()->json($res, $res['ok'] ? 200 : 502);
     }

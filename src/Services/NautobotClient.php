@@ -116,6 +116,44 @@ class NautobotClient
     }
 
     /**
+     * Perform a multipart file upload POST against a Nautobot API path (e.g. '/api/extras/image-attachments/').
+     *
+     * @param array<string, mixed> $fields
+     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     */
+    public function postMultipart(string $path, string $fileField, string $fileContents, string $fileName, array $fields = []): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot URL or API token is not configured.'];
+        }
+
+        $url = $this->baseUrl.'/'.ltrim($path, '/');
+        try {
+            $resp = Http::timeout(max($this->timeout, 20))
+                ->withOptions(['verify' => $this->verifySsl])
+                ->withHeaders([
+                    'Authorization' => 'Token '.$this->token,
+                    'Accept' => 'application/json',
+                ])
+                ->attach($fileField, $fileContents, $fileName)
+                ->post($url, $fields);
+
+            if ($resp->successful()) {
+                return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
+            }
+
+            return [
+                'ok' => false,
+                'status' => $resp->status(),
+                'data' => $resp->json(),
+                'error' => self::extractApiError($resp->json(), $resp->status()),
+            ];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
      * Perform a DELETE request against a Nautobot API path (e.g. '/api/dcim/cables/{id}/').
      *
      * @return array{ok:bool,status:int,data:mixed,error:string|null}

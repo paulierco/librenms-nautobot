@@ -88,6 +88,9 @@
                     @if($found && !empty($nb['ui_url']))
                         <a href="{{ $nb['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-primary btn-xs"><i class="fa fa-external-link"></i> Open in Nautobot</a>
                     @endif
+                    @if($found && $canWrite)
+                        <button type="button" class="btn btn-warning btn-xs" id="nb-open-dev-edit"><i class="fa fa-pencil"></i> Edit Device / Rack</button>
+                    @endif
                     <a href="{{ route('device.nautobot', ['device' => $device->device_id, 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
                     <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-dashboard"></i> Fleet Overview</a>
                     @if(\LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin(auth()->user()))
@@ -145,6 +148,55 @@
                     @endif
 
                     {{-- 1. Physical & Operational Summary --}}
+                    @if($canWrite)
+                        <div id="nb-device-editor" class="nb-card" hidden>
+                            <h4>
+                                <span><i class="fa fa-pencil"></i> Edit Device &amp; Rack in Nautobot</span>
+                                <button type="button" class="btn btn-default btn-xs" id="nb-dev-ed-close">Close</button>
+                            </h4>
+                            <div class="row" style="margin-bottom:8px">
+                                <div class="col-md-4">
+                                    <label style="font-size:11px">Rack</label>
+                                    <select class="form-control input-sm" id="nb-dev-rack" data-current-rack="{{ $nb['rack_id'] ?? '' }}">
+                                        <option value="">— No Rack —</option>
+                                        @if(!empty($nb['rack_id']))
+                                            <option value="{{ $nb['rack_id'] }}" selected>{{ $nb['rack'] }}</option>
+                                        @endif
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label style="font-size:11px">U-Position</label>
+                                    <input type="number" class="form-control input-sm" id="nb-dev-pos" min="1" max="60" value="{{ $nb['position_num'] ?? '' }}" placeholder="e.g. 20">
+                                </div>
+                                <div class="col-md-2">
+                                    <label style="font-size:11px">Face</label>
+                                    <select class="form-control input-sm" id="nb-dev-face">
+                                        <option value="">—</option>
+                                        <option value="front" {{ strtolower($nb['face'] ?? '') === 'front' ? 'selected' : '' }}>Front</option>
+                                        <option value="rear" {{ strtolower($nb['face'] ?? '') === 'rear' ? 'selected' : '' }}>Rear</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label style="font-size:11px">Serial Number</label>
+                                    <input type="text" class="form-control input-sm" id="nb-dev-serial" value="{{ $nb['serial'] ?? '' }}">
+                                </div>
+                                <div class="col-md-2">
+                                    <label style="font-size:11px">Asset Tag</label>
+                                    <input type="text" class="form-control input-sm" id="nb-dev-asset" value="{{ $nb['asset_tag'] ?? '' }}">
+                                </div>
+                            </div>
+                            <div class="row" style="margin-bottom:8px">
+                                <div class="col-md-10">
+                                    <label style="font-size:11px">Comments</label>
+                                    <input type="text" class="form-control input-sm" id="nb-dev-comments" value="{{ $nb['comments'] ?? '' }}">
+                                </div>
+                                <div class="col-md-2" style="padding-top:20px;text-align:right">
+                                    <button type="button" class="btn btn-primary btn-sm" id="nb-dev-save"><i class="fa fa-save"></i> Save</button>
+                                </div>
+                            </div>
+                            <div id="nb-dev-msg" style="font-size:12px" hidden></div>
+                        </div>
+                    @endif
                     <div class="nb-grid">
                         <div class="nb-kv">
                             <div class="nb-kv-label">Status &amp; Role</div>
@@ -310,11 +362,26 @@
                     @endif
 
                     {{-- 1b. Rack Elevation Visual, Site/Rack Photos & Responsible Contacts --}}
-                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0)
+                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $canWrite)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
                             {{-- Responsible / Contacts ("Who to contact") --}}
                             <div class="nb-card" style="margin-bottom:0">
-                                <h4><span><i class="fa fa-address-book-o"></i> Responsible &amp; Contacts ({{ count($contacts) }})</span></h4>
+                                <h4>
+                                    <span><i class="fa fa-address-book-o"></i> Responsible &amp; Contacts ({{ count($contacts) }})</span>
+                                    @if($canWrite)
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-open-contact-add"><i class="fa fa-plus"></i> Assign Contact</button>
+                                    @endif
+                                </h4>
+                                @if($canWrite)
+                                    <div id="nb-contact-form" hidden style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--nb-border);border-radius:6px;background:var(--nb-stripe)">
+                                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                                            <select id="nb-ct-select" class="form-control input-sm" style="flex:1;min-width:140px"><option value="">Loading contacts…</option></select>
+                                            <select id="nb-ct-role" class="form-control input-sm" style="flex:1;min-width:120px"><option value="">Loading roles…</option></select>
+                                            <button type="button" class="btn btn-primary btn-xs" id="nb-ct-save">Assign</button>
+                                        </div>
+                                        <div id="nb-ct-msg" style="font-size:11px;margin-top:4px" hidden></div>
+                                    </div>
+                                @endif
                                 @if(count($contacts) === 0)
                                     <p class="text-muted" style="font-size:12px;margin:0">No contacts assigned to this device, location, or tenant in Nautobot. Assign a Contact or Team in Nautobot to show escalation details here.</p>
                                 @else
@@ -344,14 +411,34 @@
                             </div>
 
                             {{-- Rack Elevation & Site/Rack/Device Photos --}}
-                            @if($rackElevation !== null || count($images) > 0)
+                            @if($rackElevation !== null || count($images) > 0 || $canWrite)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4>
                                         <span><i class="fa fa-server"></i> Rack Elevation &amp; Photos</span>
-                                        @if($rackElevation !== null && $rackElevation['rack_url'] !== '')
-                                            <a href="{{ $rackElevation['rack_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">Open Rack {{ $rackElevation['rack_name'] }} ↗</a>
-                                        @endif
+                                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                            @if($canWrite)
+                                                <button type="button" class="btn btn-default btn-xs" id="nb-open-photo-upload"><i class="fa fa-upload"></i> Upload Photo</button>
+                                            @endif
+                                            @if($rackElevation !== null && $rackElevation['rack_url'] !== '')
+                                                <a href="{{ $rackElevation['rack_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">Open Rack {{ $rackElevation['rack_name'] }} ↗</a>
+                                            @endif
+                                        </div>
                                     </h4>
+                                    @if($canWrite)
+                                        <div id="nb-photo-form" hidden style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--nb-border);border-radius:6px;background:var(--nb-stripe)">
+                                            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                                                <select id="nb-photo-scope" class="form-control input-sm" style="width:auto">
+                                                    <option value="device">Device</option>
+                                                    @if(!empty($nb['rack_id']))<option value="rack">Rack</option>@endif
+                                                    @if(!empty($nb['location_id']))<option value="location">Location</option>@endif
+                                                </select>
+                                                <input type="text" id="nb-photo-name" class="form-control input-sm" placeholder="Photo caption (optional)" style="flex:1;min-width:130px">
+                                                <input type="file" id="nb-photo-file" accept="image/*" style="font-size:11px;max-width:185px">
+                                                <button type="button" class="btn btn-primary btn-xs" id="nb-photo-submit"><i class="fa fa-upload"></i> Upload</button>
+                                            </div>
+                                            <div id="nb-photo-msg" style="font-size:11px;margin-top:4px" hidden></div>
+                                        </div>
+                                    @endif
                                     @if($rackElevation !== null)
                                         @php
                                             $uMin = (int) $rackElevation['window_min'];
@@ -399,16 +486,21 @@
                                                 @php
                                                     $directImgUrl = $img['nautobot_url'] !== '' ? $img['nautobot_url'] : url($img['proxy_url']);
                                                 @endphp
-                                                <a href="{{ $directImgUrl }}" target="_blank" rel="noopener" style="display:block;border:1px solid var(--nb-border);border-radius:6px;overflow:hidden;width:128px;text-decoration:none;color:inherit">
-                                                    <img src="{{ url($img['proxy_url']) }}" data-nb-fallback="{{ $img['nautobot_url'] }}" alt="{{ $img['name'] }}" loading="lazy" style="width:128px;height:82px;object-fit:cover;display:block;background:var(--nb-stripe)" onerror="if(!this.dataset.nbTried && this.dataset.nbFallback){this.dataset.nbTried='1';this.src=this.dataset.nbFallback;}else{this.style.display='none';this.nextElementSibling.style.display='flex';}">
-                                                    <div style="display:none;width:128px;height:82px;align-items:center;justify-content:center;flex-direction:column;gap:4px;background:var(--nb-stripe);color:var(--nb-muted);font-size:11px">
-                                                        <i class="fa fa-picture-o fa-lg"></i>
-                                                        <span>Open in Nautobot ↗</span>
-                                                    </div>
-                                                    <div style="padding:4px 6px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{{ $img['name'] }}">
-                                                        <span class="label label-default" style="font-size:8px">{{ $img['scope'] }}</span> {{ $img['name'] }}
-                                                    </div>
-                                                </a>
+                                                <div style="position:relative;display:inline-block">
+                                                    <a href="{{ $directImgUrl }}" target="_blank" rel="noopener" style="display:block;border:1px solid var(--nb-border);border-radius:6px;overflow:hidden;width:128px;text-decoration:none;color:inherit">
+                                                        <img src="{{ url($img['proxy_url']) }}" data-nb-fallback="{{ $img['nautobot_url'] }}" alt="{{ $img['name'] }}" loading="lazy" style="width:128px;height:82px;object-fit:cover;display:block;background:var(--nb-stripe)" onerror="if(!this.dataset.nbTried && this.dataset.nbFallback){this.dataset.nbTried='1';this.src=this.dataset.nbFallback;}else{this.style.display='none';this.nextElementSibling.style.display='flex';}">
+                                                        <div style="display:none;width:128px;height:82px;align-items:center;justify-content:center;flex-direction:column;gap:4px;background:var(--nb-stripe);color:var(--nb-muted);font-size:11px">
+                                                            <i class="fa fa-picture-o fa-lg"></i>
+                                                            <span>Open in Nautobot ↗</span>
+                                                        </div>
+                                                        <div style="padding:4px 6px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{{ $img['name'] }}">
+                                                            <span class="label label-default" style="font-size:8px">{{ $img['scope'] }}</span> {{ $img['name'] }}
+                                                        </div>
+                                                    </a>
+                                                    @if($canWrite)
+                                                        <button type="button" data-nb-del-photo="{{ $img['id'] }}" title="Delete photo in Nautobot" style="position:absolute;top:3px;right:3px;width:18px;height:18px;border:0;border-radius:50%;background:rgba(220,38,38,.88);color:#fff;font-size:11px;line-height:16px;padding:0;cursor:pointer">×</button>
+                                                    @endif
+                                                </div>
                                             @endforeach
                                         </div>
                                     @elseif($rackElevation !== null)
@@ -1245,7 +1337,140 @@
     const cableBase = @json(url('/device/'.$device->device_id.'/nautobot/cable'));
     const statusEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/status'));
     const noteEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/note'));
+    const deviceEditEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/device'));
+    const optionsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/options'));
+    const photoBase = @json(url('/device/'.$device->device_id.'/nautobot/photo'));
+    const contactEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/contact'));
     const jobEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/job'));
+
+    let cachedWriteOptions = null;
+    async function loadWriteOptions() {
+        if (cachedWriteOptions) return cachedWriteOptions;
+        const resp = await fetch(optionsEndpoint, { headers: { 'Accept': 'application/json' } });
+        const data = await resp.json();
+        if (resp.ok && data.ok) cachedWriteOptions = data;
+        return cachedWriteOptions;
+    }
+
+    // Inline Device / Rack Editor
+    const devEditor = document.getElementById('nb-device-editor');
+    document.getElementById('nb-open-dev-edit')?.addEventListener('click', async () => {
+        if (!devEditor) return;
+        devEditor.hidden = !devEditor.hidden;
+        if (!devEditor.hidden) {
+            const opts = await loadWriteOptions();
+            const sel = document.getElementById('nb-dev-rack');
+            if (opts && sel && Array.isArray(opts.racks)) {
+                const cur = sel.dataset.currentRack || '';
+                sel.innerHTML = '<option value="">— No Rack —</option>' + opts.racks.map((r) =>
+                    `<option value="${esc(r.id)}"${r.id === cur ? ' selected' : ''}>${esc(r.name)}</option>`
+                ).join('');
+            }
+        }
+    });
+    document.getElementById('nb-dev-ed-close')?.addEventListener('click', () => { if (devEditor) devEditor.hidden = true; });
+    document.getElementById('nb-dev-save')?.addEventListener('click', async () => {
+        const msg = document.getElementById('nb-dev-msg');
+        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Saving device details to Nautobot…</span>'; }
+        try {
+            const resp = await fetch(deviceEditEndpoint, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    rack: document.getElementById('nb-dev-rack').value,
+                    position: document.getElementById('nb-dev-pos').value,
+                    face: document.getElementById('nb-dev-face').value,
+                    serial: document.getElementById('nb-dev-serial').value,
+                    asset_tag: document.getElementById('nb-dev-asset').value,
+                    comments: document.getElementById('nb-dev-comments').value,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Update failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
+
+    // Assign Contact
+    const ctForm = document.getElementById('nb-contact-form');
+    document.getElementById('nb-open-contact-add')?.addEventListener('click', async () => {
+        if (!ctForm) return;
+        ctForm.hidden = !ctForm.hidden;
+        if (!ctForm.hidden) {
+            const opts = await loadWriteOptions();
+            const cSel = document.getElementById('nb-ct-select');
+            const rSel = document.getElementById('nb-ct-role');
+            if (opts && cSel) cSel.innerHTML = '<option value="">Select Contact…</option>' + (opts.contacts || []).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+            if (opts && rSel) rSel.innerHTML = '<option value="">Select Role…</option>' + (opts.roles || []).map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');
+        }
+    });
+    document.getElementById('nb-ct-save')?.addEventListener('click', async () => {
+        const msg = document.getElementById('nb-ct-msg');
+        try {
+            const resp = await fetch(contactEndpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    contact: document.getElementById('nb-ct-select').value,
+                    role: document.getElementById('nb-ct-role').value,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Assign failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
+
+    // Upload & Delete Photo
+    const photoForm = document.getElementById('nb-photo-form');
+    document.getElementById('nb-open-photo-upload')?.addEventListener('click', () => {
+        if (photoForm) photoForm.hidden = !photoForm.hidden;
+    });
+    document.getElementById('nb-photo-submit')?.addEventListener('click', async () => {
+        const fileInp = document.getElementById('nb-photo-file');
+        const msg = document.getElementById('nb-photo-msg');
+        if (!fileInp || !fileInp.files || !fileInp.files[0]) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">Please choose an image file first.</span>'; }
+            return;
+        }
+        const fd = new FormData();
+        fd.append('scope', document.getElementById('nb-photo-scope').value);
+        fd.append('name', document.getElementById('nb-photo-name').value);
+        fd.append('image', fileInp.files[0]);
+        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Uploading photo to Nautobot…</span>'; }
+        try {
+            const resp = await fetch(photoBase, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: fd,
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Upload failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
+    root.addEventListener('click', async (e) => {
+        const delBtn = e.target.closest ? e.target.closest('[data-nb-del-photo]') : null;
+        if (!delBtn) return;
+        if (!confirm('Delete this photo from Nautobot?')) return;
+        try {
+            const resp = await fetch(photoBase + '/' + encodeURIComponent(delBtn.dataset.nbDelPhoto), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Delete failed');
+            window.location.reload();
+        } catch (err) {
+            alert('Photo delete failed: ' + (err.message || 'error'));
+        }
+    });
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     const traceBox = document.getElementById('nb-trace-result');
     const jobBox = document.getElementById('nb-job-result');
