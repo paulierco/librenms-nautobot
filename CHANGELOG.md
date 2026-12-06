@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.3
+
+- **Fixed `PortTabHook` Crash on LibreNMS 26.x (`IfOperStatus` BackedEnum):**
+  - `NautobotDataService::detectPortDrift()` now safely unwraps PHP `BackedEnum` / `UnitEnum` values (e.g. `LibreNMS\Enum\IfOperStatus` on `Port->ifOperStatus` and `Port->ifAdminStatus`) instead of casting directly to `string`.
+
 ## v1.6.2
 
 - **Clickable Local Interfaces (Left Side) in Cables & Circuits Tables:**

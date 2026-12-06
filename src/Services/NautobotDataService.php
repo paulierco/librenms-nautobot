@@ -1685,8 +1685,8 @@ GQL;
         }
 
         $nbStatus = strtolower((string) ($nbIface['status']['name'] ?? $nbIface['status']['label'] ?? ''));
-        $oper = strtolower((string) ($lnmsPort->ifOperStatus ?? ''));
-        $admin = strtolower((string) ($lnmsPort->ifAdminStatus ?? ''));
+        $oper = strtolower(self::enumOrString($lnmsPort->ifOperStatus ?? ''));
+        $admin = strtolower(self::enumOrString($lnmsPort->ifAdminStatus ?? ''));
         if ($nbStatus === 'active' && ($admin === 'down' || $oper === 'down')) {
             $drifts[] = [
                 'field' => 'Port Status',
@@ -3310,6 +3310,19 @@ GQL;
     {
         if (is_array($value)) {
             return (string) ($value['label'] ?? $value['value'] ?? '');
+        }
+
+        return self::enumOrString($value);
+    }
+
+    /** Safely convert a PHP BackedEnum / UnitEnum (e.g. LibreNMS IfOperStatus) or scalar to string. */
+    private static function enumOrString(mixed $value): string
+    {
+        if ($value instanceof \BackedEnum) {
+            return (string) $value->value;
+        }
+        if ($value instanceof \UnitEnum) {
+            return $value->name;
         }
 
         return is_scalar($value) ? (string) $value : '';

@@ -177,6 +177,16 @@ $portDrifts = NautobotDataService::detectPortDrift(
 );
 ok(count($portDrifts) === 3, 'NautobotDataService::detectPortDrift flags description, status, and MTU drift');
 
+enum TestIfOperStatus: string { case Up = 'up'; case Down = 'down'; }
+$enumPort = new stdClass();
+$enumPort->ifAlias = '';
+$enumPort->ifAdminStatus = TestIfOperStatus::Up;
+$enumPort->ifOperStatus = TestIfOperStatus::Down;
+$enumPort->ifMtu = 1500;
+$enumDrifts = NautobotDataService::detectPortDrift(['status' => ['name' => 'Active']], $enumPort);
+ok(count($enumDrifts) === 1 && $enumDrifts[0]['field'] === 'Port Status',
+    'NautobotDataService::detectPortDrift safely handles LibreNMS 26.x BackedEnum IfOperStatus');
+
 $GLOBALS['nb_cfg']['nautobot.allowed_jobs'] = 'golden-config-backup, compliance-check, golden-config-backup';
 SettingsStore::clearMemo();
 ok(NautobotDataService::allowedJobs() === ['golden-config-backup', 'compliance-check'],
