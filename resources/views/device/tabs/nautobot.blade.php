@@ -1386,21 +1386,34 @@
     // Sub-tab switcher (persists in URL hash for instant reload-free navigation).
     const tabBtns = Array.from(root.querySelectorAll('[data-nb-tab]'));
     const panes = Array.from(root.querySelectorAll('[data-nb-pane]'));
+    const allBtn = tabBtns.find((b) => b.dataset.nbTab === 'all');
+    let currentTab = 'overview';
+    let lastSingleTab = 'overview';
     function activateTab(tabName) {
         if (!tabBtns.length || !panes.length) return;
         const valid = tabName === 'all' || panes.some((p) => p.dataset.nbPane === tabName);
         const target = valid ? tabName : 'overview';
+        if (target !== 'all') {
+            lastSingleTab = target;
+        }
+        currentTab = target;
         tabBtns.forEach((b) => b.classList.toggle('is-active', b.dataset.nbTab === target));
         panes.forEach((p) => { p.hidden = target !== 'all' && p.dataset.nbPane !== target; });
+        if (allBtn) {
+            allBtn.innerHTML = target === 'all'
+                ? '<i class="fa fa-compress"></i> Hide All'
+                : '<i class="fa fa-th-list"></i> Show All';
+        }
     }
     const initHash = (window.location.hash || '').replace(/^#nb-/, '');
     if (initHash) activateTab(initHash);
     root.addEventListener('click', (e) => {
         const tBtn = e.target.closest ? e.target.closest('[data-nb-tab]') : null;
         if (!tBtn) return;
-        const name = tBtn.dataset.nbTab;
-        activateTab(name);
-        try { history.replaceState(null, '', window.location.pathname + window.location.search + '#nb-' + name); } catch (_) {}
+        const clicked = tBtn.dataset.nbTab;
+        const nextTab = (clicked === 'all' && currentTab === 'all') ? lastSingleTab : clicked;
+        activateTab(nextTab);
+        try { history.replaceState(null, '', window.location.pathname + window.location.search + '#nb-' + nextTab); } catch (_) {}
     });
 
     // Live search/filter for Cables & Patch Panel Traces table.
