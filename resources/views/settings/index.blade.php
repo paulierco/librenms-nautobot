@@ -70,6 +70,7 @@
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_contacts" value="1" {{ !empty($settings['enable_contacts']) ? 'checked' : '' }}> Responsible &amp; Contacts</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_power_console" value="1" {{ !empty($settings['enable_power_console']) ? 'checked' : '' }}> Power / PDU &amp; OOB Console</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_notes_changes" value="1" {{ !empty($settings['enable_notes_changes']) ? 'checked' : '' }}> Recent Notes &amp; Change Log</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_jobs" value="1" {{ !empty($settings['enable_jobs']) ? 'checked' : '' }}> Nautobot Jobs &amp; Playbook History</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_vpn" value="1" {{ !empty($settings['enable_vpn']) ? 'checked' : '' }}> VPN Tunnels (Nautobot 3.x)</label>
                     </div>
                 </div>

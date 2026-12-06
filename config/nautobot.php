@@ -38,6 +38,7 @@ return [
     'enable_power_console' => filter_var(env('NAUTOBOT_ENABLE_POWER_CONSOLE', true), FILTER_VALIDATE_BOOL),
     'enable_notes_changes' => filter_var(env('NAUTOBOT_ENABLE_NOTES_CHANGES', true), FILTER_VALIDATE_BOOL),
     'enable_vpn' => filter_var(env('NAUTOBOT_ENABLE_VPN', false), FILTER_VALIDATE_BOOL),
+    'enable_jobs' => filter_var(env('NAUTOBOT_ENABLE_JOBS', true), FILTER_VALIDATE_BOOL),
     'enable_port_tab' => filter_var(env('NAUTOBOT_ENABLE_PORT_TAB', true), FILTER_VALIDATE_BOOL),
 
     // Optional comma-separated allowlist of Nautobot Job UUIDs or names that users can trigger from the device tab.

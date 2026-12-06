@@ -22,7 +22,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 0.6.0
+./lnms plugin:add community/librenms-nautobot 0.6.1
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
@@ -56,6 +56,7 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_ENABLE_CONTACTS=true
 # NAUTOBOT_ENABLE_POWER_CONSOLE=true
 # NAUTOBOT_ENABLE_NOTES_CHANGES=true
+# NAUTOBOT_ENABLE_JOBS=true              # Active & recent Nautobot Jobs / Playbook history
 # NAUTOBOT_ENABLE_VPN=false              # Opt-in Nautobot 3.x VPN Tunnels module
 # NAUTOBOT_ALLOWED_JOBS=                 # Optional comma-separated Nautobot Job UUIDs/names to allow triggering from device tab
 ```

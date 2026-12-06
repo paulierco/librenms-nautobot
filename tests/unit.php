@@ -289,6 +289,26 @@ ok(count($vpns) === 1
     && $vpns[0]['url'] === 'https://nautobot.example.com/vpn/vpn-tunnels/vpn-1/',
     'NautobotDataService::normalizeVpnTunnels parses Nautobot 3 VPN tunnel endpoints');
 
+// Trailing incomplete trace segment & Nautobot Job Results filtering.
+$incompleteTrace = NautobotDataService::normalizeTrace([
+    [
+        [['circuit' => ['cid' => 'ISP-A-DIA-0001'], 'term_side' => 'Z', 'location' => ['name' => 'ISP Alpha Core']]],
+        null,
+        null,
+    ],
+]);
+ok(count($incompleteTrace) === 1 && $incompleteTrace[0]['incomplete'] === '1' && $incompleteTrace[0]['far'] === '',
+    'NautobotDataService::normalizeTrace marks trailing unconnected segments as incomplete');
+
+$jobHits = NautobotDataService::filterDeviceJobResults([
+    ['id' => 'jr-1', 'name' => 'Golden Config Backup', 'status' => 'SUCCESS', 'user' => ['username' => 'admin'], 'task_kwargs' => ['device' => 'dev-uuid-1'], 'date_created' => '2026-12-06T10:00:00Z', 'date_done' => '2026-12-06T10:00:12Z'],
+    ['id' => 'jr-2', 'name' => 'Ansible NTP Playbook', 'status' => 'STARTED', 'user' => ['username' => 'netops'], 'task_kwargs' => ['target' => 'switch0-7.bocsig'], 'date_created' => '2026-12-06T10:05:00Z'],
+    ['id' => 'jr-3', 'name' => 'Unrelated Job', 'status' => 'SUCCESS', 'user' => ['username' => 'admin'], 'task_kwargs' => ['device' => 'other-device']],
+], 'dev-uuid-1', 'switch0-7.bocsig', 'https://nautobot.example.com');
+ok(count($jobHits) === 2 && $jobHits[0]['status'] === 'SUCCESS' && $jobHits[1]['status'] === 'STARTED'
+    && $jobHits[1]['url'] === 'https://nautobot.example.com/extras/job-results/jr-2/',
+    'NautobotDataService::filterDeviceJobResults matches active & historical jobs/playbooks for this device');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

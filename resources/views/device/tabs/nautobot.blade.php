@@ -16,6 +16,7 @@
     $changes = $data['changes'] ?? [];
     $vcPeers = $data['vcPeers'] ?? [];
     $vpn = $data['vpnTunnels'] ?? ['enabled' => false, 'available' => false, 'items' => []];
+    $jobHistory = $data['jobHistory'] ?? ['enabled' => false, 'items' => []];
     $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
@@ -634,7 +635,45 @@
                         </div>
                     @endif
 
-                    {{-- 6. Recent Notes, Change Log & Optional Job Triggers --}}
+                    {{-- 6. Nautobot Jobs / Playbook History, Recent Notes, Change Log & Optional Job Triggers --}}
+                    @if(!empty($jobHistory['enabled']) && count($jobHistory['items']) > 0)
+                        <div class="nb-card">
+                            <h4><span><i class="fa fa-cogs"></i> Nautobot Jobs &amp; Automation History ({{ count($jobHistory['items']) }})</span></h4>
+                            <div class="table-responsive">
+                                <table class="nb-table">
+                                    <thead><tr><th>Job / Playbook</th><th>Status</th><th>Triggered By</th><th>Started</th><th>Finished</th><th class="text-right">Logs</th></tr></thead>
+                                    <tbody>
+                                        @foreach($jobHistory['items'] as $jr)
+                                            @php
+                                                $jSt = strtoupper($jr['status']);
+                                                $jCls = $jSt === 'SUCCESS' ? 'label-success' : (in_array($jSt, ['FAILURE', 'REVOKED'], true) ? 'label-danger' : (in_array($jSt, ['STARTED', 'PENDING', 'RECEIVED'], true) ? 'label-info' : 'label-default'));
+                                            @endphp
+                                            <tr>
+                                                <td><strong>{{ $jr['name'] }}</strong></td>
+                                                <td>
+                                                    <span class="label {{ $jCls }}">
+                                                        @if(in_array($jSt, ['STARTED', 'PENDING'], true))<i class="fa fa-spinner fa-spin"></i> @endif
+                                                        {{ $jr['status'] }}
+                                                    </span>
+                                                </td>
+                                                <td>{{ $jr['user'] }}</td>
+                                                <td class="text-nowrap">{{ $jr['created'] ?: '—' }}</td>
+                                                <td class="text-nowrap">{{ $jr['done'] ?: '—' }}</td>
+                                                <td class="text-right text-nowrap">
+                                                    @if($jr['url'] !== '')
+                                                        <a href="{{ $jr['url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">View Log ↗</a>
+                                                    @else
+                                                        —
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    @endif
+
                     @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
                             @if(count($notes) > 0 || count($changes) > 0)
@@ -750,6 +789,7 @@
                     </div>
                 </div>`;
             let html = '<div style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center"><strong>Cable Trace for <code>' + esc(ifName) + '</code></strong><span class="text-muted" style="font-size:11px">Total segments: ' + hops.length + '</span></div><div class="nb-vtrace">';
+            let hasIncomplete = false;
             hops.forEach((h, i) => {
                 if (i === 0) {
                     html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', true);
@@ -759,6 +799,10 @@
                         html += '<div style="width:2px;height:14px;background:var(--nb-border)"></div>';
                         html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', false);
                     }
+                }
+                if (h.incomplete === '1') {
+                    hasIncomplete = true;
+                    return;
                 }
                 const hex = (h.cable_color || '').replace(/[^0-9a-fA-F]/g, '');
                 const lineBg = hex.length === 3 || hex.length === 6 ? '#' + hex : '#94a3b8';
@@ -774,6 +818,9 @@
                 </div>`;
                 html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false);
             });
+            if (hasIncomplete) {
+                html += '<div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>';
+            }
             html += '</div>';
             traceBox.innerHTML = html;
         } catch (err) {

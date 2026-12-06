@@ -270,24 +270,42 @@
                                             @if(!empty($h['near_sub']))<div class="nbp-vt-sub">{{ $h['near_sub'] }}</div>@endif
                                         </div>
                                     </div>
+                                @elseif(!empty($h['near_port']))
+                                    @php
+                                        $prevFar = $cable['trace_hops'][$hIdx - 1]['far_port'] ?? '';
+                                    @endphp
+                                    @if($h['near_port'] !== $prevFar)
+                                        <div style="width:2px;height:12px;background:var(--nbp-border)"></div>
+                                        <div class="nbp-vt-node">
+                                            @if(!empty($h['near_device']))<div class="nbp-vt-dev">{{ $h['near_device'] }}</div>@endif
+                                            <div class="nbp-vt-port">
+                                                <div>{{ $h['near_port'] }}</div>
+                                                @if(!empty($h['near_sub']))<div class="nbp-vt-sub">{{ $h['near_sub'] }}</div>@endif
+                                            </div>
+                                        </div>
+                                    @endif
                                 @endif
-                                <div class="nbp-vt-seg">
-                                    <div class="nbp-vt-line" style="background:{{ $segColor }}"></div>
-                                    <div class="nbp-vt-meta">
-                                        <div style="font-weight:700;color:var(--nbp-accent)">{{ $h['cable_label'] ?? $h['cable'] }}</div>
-                                        @if($segDetails !== '')<div class="nbp-vt-sub">{{ $segDetails }}</div>@endif
-                                        @if(!empty($h['cable_status']))
-                                            <span class="nbp-pill" style="background:#22c55e;color:#fff;font-size:9px;margin-top:2px">{{ $h['cable_status'] }}</span>
-                                        @endif
+                                @if(!empty($h['incomplete']))
+                                    <div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>
+                                @else
+                                    <div class="nbp-vt-seg">
+                                        <div class="nbp-vt-line" style="background:{{ $segColor }}"></div>
+                                        <div class="nbp-vt-meta">
+                                            <div style="font-weight:700;color:var(--nbp-accent)">{{ $h['cable_label'] ?? $h['cable'] }}</div>
+                                            @if($segDetails !== '')<div class="nbp-vt-sub">{{ $segDetails }}</div>@endif
+                                            @if(!empty($h['cable_status']))
+                                                <span class="nbp-pill" style="background:#22c55e;color:#fff;font-size:9px;margin-top:2px">{{ $h['cable_status'] }}</span>
+                                            @endif
+                                        </div>
                                     </div>
-                                </div>
-                                <div class="nbp-vt-node">
-                                    @if(!empty($h['far_device']))<div class="nbp-vt-dev">{{ $h['far_device'] }}</div>@endif
-                                    <div class="nbp-vt-port">
-                                        <div>{{ $h['far_port'] ?? $h['far'] }}</div>
-                                        @if(!empty($h['far_sub']))<div class="nbp-vt-sub">{{ $h['far_sub'] }}</div>@endif
+                                    <div class="nbp-vt-node">
+                                        @if(!empty($h['far_device']))<div class="nbp-vt-dev">{{ $h['far_device'] }}</div>@endif
+                                        <div class="nbp-vt-port">
+                                            <div>{{ $h['far_port'] ?? $h['far'] }}</div>
+                                            @if(!empty($h['far_sub']))<div class="nbp-vt-sub">{{ $h['far_sub'] }}</div>@endif
+                                        </div>
                                     </div>
-                                </div>
+                                @endif
                             @endforeach
                         </div>
                     </div>

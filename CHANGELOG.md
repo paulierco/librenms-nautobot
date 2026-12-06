@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.1
+
+- **Nautobot Jobs & Automation History (`enable_jobs`, toggleable in Settings UI & `.env`):**
+  - Displays active (`STARTED` / `PENDING` with live spinner) and recent completed Nautobot Jobs (built-in Python Jobs, Golden Config Jobs, SSoT syncs, and Ansible Playbook Jobs) that targeted this device, with status badges, triggered-by user, timestamps, and a **View Log ↗** link straight to Nautobot's Job Result log.
+- **Cable Trace Trailing-Segment Polish:**
+  - Trailing unconnected segments (`[Termination Z, null, null]`) now render a clean `"Trace incomplete · End of path"` footer instead of a dangling `Pass-through → —` box.
+
 ## v0.6.0
 
 - **VPN Tunnels Module (Opt-in, Nautobot 3.x):**

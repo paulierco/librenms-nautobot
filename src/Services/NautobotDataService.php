@@ -418,13 +418,16 @@ final class NautobotDataService
                 continue;
             }
             $nearMeta = self::parseTraceEndpoint($segment[0]);
-            $farMeta = self::parseTraceEndpoint($segment[2]);
-            $cabMeta = self::parseTraceCable($segment[1]);
+            $isDanglingEnd = $segment[1] === null && $segment[2] === null;
+            $farMeta = $isDanglingEnd ? ['device' => '', 'port' => '', 'sub' => ''] : self::parseTraceEndpoint($segment[2]);
+            $cabMeta = $isDanglingEnd
+                ? ['label' => '', 'type' => '', 'color' => '', 'status' => '', 'length' => '']
+                : self::parseTraceCable($segment[1]);
 
             $hops[] = [
                 'near' => self::formatTraceEndpoint($segment[0]),
-                'cable' => self::formatTraceCable($segment[1]),
-                'far' => self::formatTraceEndpoint($segment[2]),
+                'cable' => $isDanglingEnd ? '' : self::formatTraceCable($segment[1]),
+                'far' => $isDanglingEnd ? '' : self::formatTraceEndpoint($segment[2]),
                 'near_device' => $nearMeta['device'],
                 'near_port' => $nearMeta['port'],
                 'near_sub' => $nearMeta['sub'],
@@ -436,6 +439,7 @@ final class NautobotDataService
                 'cable_color' => $cabMeta['color'],
                 'cable_status' => $cabMeta['status'],
                 'cable_length' => $cabMeta['length'],
+                'incomplete' => $isDanglingEnd ? '1' : '',
             ];
         }
 
@@ -501,6 +505,7 @@ final class NautobotDataService
         $enableRackPhotos = (bool) SettingsStore::get('enable_rack_photos', true);
         $enableNotesChanges = (bool) SettingsStore::get('enable_notes_changes', true);
         $enableVpn = (bool) SettingsStore::get('enable_vpn', false);
+        $enableJobs = (bool) SettingsStore::get('enable_jobs', true);
 
         $consolePorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid)) : [];
         $powerPorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid)) : [];
@@ -510,6 +515,7 @@ final class NautobotDataService
         $notesAndChanges = $enableNotesChanges ? $this->fetchNotesAndChanges($deviceUuid) : ['notes' => [], 'changes' => []];
         $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
         $vpnTunnels = $enableVpn ? $this->fetchVpnTunnels($deviceUuid, $baseUrl) : ['enabled' => false, 'available' => false, 'items' => []];
+        $jobHistory = $enableJobs ? $this->fetchDeviceJobResults($nb, $baseUrl) : ['enabled' => false, 'items' => []];
         $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
         if (SettingsStore::get('enable_cables', true)) {
             $cables = $gqlBundle !== null ? ['enabled' => true, 'items' => $gqlBundle['cables']] : $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
@@ -536,6 +542,7 @@ final class NautobotDataService
             'changes' => $notesAndChanges['changes'],
             'vcPeers' => $vcPeers,
             'vpnTunnels' => $vpnTunnels,
+            'jobHistory' => $jobHistory,
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
@@ -1473,6 +1480,87 @@ GQL;
                 'cable' => (string) ($pp['cable']['label'] ?? $pp['cable']['display'] ?? ''),
                 'draw' => $draw,
             ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Fetch recent & active Nautobot Job Results (built-in Jobs, Golden Config Jobs, Ansible Playbook Jobs)
+     * associated with this device.
+     *
+     * @param array<string, mixed> $nbDevice
+     * @return array{enabled:bool,items:list<array<string,string>>}
+     */
+    private function fetchDeviceJobResults(array $nbDevice, string $baseUrl): array
+    {
+        $res = $this->client->listEndpoint('/api/extras/job-results/', [
+            'limit' => 40,
+            'depth' => 1,
+        ]);
+        if (! $res['available']) {
+            return ['enabled' => true, 'items' => []];
+        }
+
+        return [
+            'enabled' => true,
+            'items' => self::filterDeviceJobResults(
+                $res['items'],
+                (string) ($nbDevice['id'] ?? ''),
+                (string) ($nbDevice['name'] ?? ''),
+                $baseUrl
+            ),
+        ];
+    }
+
+    /**
+     * Filter Nautobot JobResult payloads to those targeting a specific device (by UUID or hostname)
+     * or currently running/pending on it.
+     *
+     * @param list<array<string, mixed>> $results
+     * @return list<array<string, string>>
+     */
+    public static function filterDeviceJobResults(array $results, string $deviceUuid, string $deviceName, string $baseUrl): array
+    {
+        $out = [];
+        $needleUuid = strtolower(trim($deviceUuid));
+        $needleName = strtolower(trim($deviceName));
+
+        foreach ($results as $jr) {
+            if (! is_array($jr)) {
+                continue;
+            }
+            $blob = strtolower((string) json_encode([
+                $jr['task_kwargs'] ?? null,
+                $jr['celery_kwargs'] ?? null,
+                $jr['task_args'] ?? null,
+                $jr['name'] ?? null,
+            ], JSON_UNESCAPED_SLASHES));
+
+            $matched = ($needleUuid !== '' && str_contains($blob, $needleUuid))
+                || ($needleName !== '' && str_contains($blob, $needleName));
+            if (! $matched) {
+                continue;
+            }
+
+            $id = (string) ($jr['id'] ?? '');
+            $status = strtoupper(self::choiceLabel($jr['status'] ?? null));
+            $user = is_array($jr['user'] ?? null)
+                ? (string) ($jr['user']['username'] ?? $jr['user']['display'] ?? 'system')
+                : (string) ($jr['user'] ?? 'system');
+
+            $out[] = [
+                'id' => $id,
+                'name' => (string) ($jr['name'] ?? $jr['job_model']['name'] ?? 'Nautobot Job'),
+                'status' => $status !== '' ? $status : 'UNKNOWN',
+                'user' => $user !== '' ? $user : 'system',
+                'created' => substr((string) ($jr['date_created'] ?? $jr['created'] ?? ''), 0, 19),
+                'done' => substr((string) ($jr['date_done'] ?? ''), 0, 19),
+                'url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/extras/job-results/'.$id.'/' : '',
+            ];
+            if (count($out) >= 12) {
+                break;
+            }
         }
 
         return $out;
