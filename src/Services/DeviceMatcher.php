@@ -87,7 +87,25 @@ final class DeviceMatcher
         }
 
         // 5. Fallback: primary IP search.
-        if ($ip !== null) {
+        if ($ip !== null && $ip !== '') {
+            // Nautobot 3 does not include IP addresses in the device `q` search.
+            // Resolve the IPAM object first, then query devices carrying that IP.
+            $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
+                'address' => $ip,
+                'limit' => 5,
+            ]);
+            foreach ($ipRes['items'] as $ipObj) {
+                $ipId = (string) ($ipObj['id'] ?? '');
+                if ($ipId === '') {
+                    continue;
+                }
+                $hitIp = $this->findByQuery(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 5]);
+                if ($hitIp['device'] !== null) {
+                    return ['device' => $hitIp['device'], 'matched_by' => 'IP address', 'error' => null];
+                }
+            }
+
+            // Nautobot 2 fallback.
             $hitIp = $this->findByQuery(['q' => $ip, 'depth' => 1, 'limit' => 5]);
             if ($hitIp['device'] !== null) {
                 return ['device' => $hitIp['device'], 'matched_by' => 'IP address', 'error' => null];
