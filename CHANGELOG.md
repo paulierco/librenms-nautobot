@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.4
+
+- **Fixed Nautobot 3.2 Breakout Cable Branches (`cables-to-cable-terminations`):**
+  - Queries Nautobot 3.2's exact through-model endpoint `/api/dcim/cables-to-cable-terminations/?cable=<uuid>&depth=1` and resolves `termination_type` + `termination_id` per connector (`B1..Bn`), fixing `Unconnected` placeholders on connected breakout lanes in both the Device **Cable Trace** fan-out diagram and the Per-Port **Nautobot Cable** Lane Mapping SVG.
+
 ## v1.6.3
 
 - **Fixed `PortTabHook` Crash on LibreNMS 26.x (`IfOperStatus` BackedEnum):**

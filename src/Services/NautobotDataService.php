@@ -185,11 +185,19 @@ final class NautobotDataService
         }
 
         if (count($bTerms) <= 1 && ($expectedLanes > 1 || str_contains(strtolower($cableKind), 'breakout'))) {
-            $ctRes = $this->client->listEndpoint('/api/dcim/cable-terminations/', [
+            // Nautobot 3.2+ through-model endpoint: /api/dcim/cables-to-cable-terminations/?cable=<uuid>
+            $ctRes = $this->client->listEndpoint('/api/dcim/cables-to-cable-terminations/', [
                 'cable' => $cableId,
                 'depth' => 1,
                 'limit' => 32,
             ]);
+            if (! $ctRes['available']) {
+                $ctRes = $this->client->listEndpoint('/api/dcim/cable-terminations/', [
+                    'cable' => $cableId,
+                    'depth' => 1,
+                    'limit' => 32,
+                ]);
+            }
             if ($ctRes['available'] && count($ctRes['items']) > 0) {
                 $bTerms = [];
                 foreach ($ctRes['items'] as $ct) {
@@ -209,13 +217,17 @@ final class NautobotDataService
         $branchesBySlot = [];
         $seq = 1;
         foreach ($bTerms as $bt) {
-            $slotNum = (int) ($bt['lane'] ?? $bt['position'] ?? $bt['connector'] ?? $seq);
+            $slotNum = (int) ($bt['connector'] ?? $bt['lane'] ?? $bt['position'] ?? $seq);
             if ($slotNum < 1) {
                 $slotNum = $seq;
             }
             $seq++;
-            $ep = is_array($bt['termination'] ?? null) ? $bt['termination'] : $bt;
-            $meta = self::parseTraceEndpoint($ep);
+            $ep = is_array($bt['termination'] ?? null) ? $bt['termination'] : null;
+            // If CableToCableTermination returned termination_type + termination_id without an expanded object, fetch it.
+            if ($ep === null && ! empty($bt['termination_id']) && ! empty($bt['termination_type'])) {
+                $ep = $this->fetchTerminationObject((string) $bt['termination_type'], (string) $bt['termination_id']);
+            }
+            $meta = $ep !== null ? self::parseTraceEndpoint($ep) : self::parseTraceEndpoint($bt);
             $devName = $meta['device'];
             if ($devName === '' && ! empty($meta['device_id'])) {
                 $devName = $this->resolveDeviceNameById($meta['device_id']);
@@ -538,6 +550,33 @@ final class NautobotDataService
             $breakoutSiblings,
             $trace['hops'] ?? []
         );
+        // If this is a Nautobot 3.2 breakout cable (single physical cable with multiple Side B connectors), populate lanes from trace/breakout.
+        if (! $detail['is_breakout'] && $cableUuid !== '') {
+            $nb3Breakout = $this->fetchBreakoutBranches($cableUuid);
+            if ($nb3Breakout !== null && count($nb3Breakout['branches']) > 1) {
+                $lanes = [];
+                foreach ($nb3Breakout['branches'] as $idx => $br) {
+                    $epLabel = $br['connected']
+                        ? trim(($br['device'] !== '' ? $br['device'].' / ' : '').$br['port'], ' /')
+                        : '';
+                    $lanes[] = [
+                        'index' => $idx + 1,
+                        'slot' => $br['slot'],
+                        'connected' => $br['connected'],
+                        'endpoint' => $epLabel,
+                        'local_sub' => '',
+                    ];
+                }
+                $totalLanes = count($lanes);
+                $connectedLanes = count(array_filter($lanes, static fn (array $l): bool => $l['connected']));
+                $detail['lanes'] = $lanes;
+                $detail['total_lanes'] = $totalLanes;
+                $detail['connected_lanes'] = $connectedLanes;
+                $detail['is_breakout'] = true;
+                $detail['cable_kind'] = $nb3Breakout['cable_kind'] ?: ('1x'.$totalLanes.' Breakout');
+                $detail['ratio_badge'] = '1A → '.$totalLanes.'B';
+            }
+        }
         $detail['lanes'] = $this->enrichLanesWithLocalLinks($detail['lanes']);
 
         return [
@@ -1174,6 +1213,29 @@ GQL;
         }
 
         return ['type' => '', 'id' => '', 'label' => ''];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function fetchTerminationObject(string $type, string $id): ?array
+    {
+        $paths = [
+            'dcim.interface' => 'dcim/interfaces',
+            'dcim.frontport' => 'dcim/front-ports',
+            'dcim.rearport' => 'dcim/rear-ports',
+            'dcim.consoleport' => 'dcim/console-ports',
+            'dcim.consoleserverport' => 'dcim/console-server-ports',
+            'dcim.powerport' => 'dcim/power-ports',
+            'dcim.poweroutlet' => 'dcim/power-outlets',
+            'dcim.powerfeed' => 'dcim/power-feeds',
+            'circuits.circuittermination' => 'circuits/circuit-terminations',
+        ];
+        $path = $paths[strtolower($type)] ?? null;
+        if ($path === null) {
+            return null;
+        }
+        $res = $this->client->get('/api/'.$path.'/'.$id.'/', ['depth' => 1]);
+
+        return ($res['ok'] && is_array($res['data'])) ? $res['data'] : null;
     }
 
     private function fetchTerminationLabel(string $type, string $id): string
