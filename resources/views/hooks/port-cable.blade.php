@@ -137,9 +137,10 @@
                 </div>
                 <div style="padding:12px 14px">
                     <div class="row" style="margin-bottom:8px">
-                        <div class="col-md-4"><label style="font-size:11px">Cable Label</label><input type="text" class="form-control input-sm" id="nbp-ed-label" value="{{ $cable['label'] ?? '' }}"></div>
-                        <div class="col-md-4"><label style="font-size:11px">Cable Type</label><input type="text" class="form-control input-sm" id="nbp-ed-type" value="{{ $cable['type'] ?? '' }}" placeholder="cat6a, smf-os2…"></div>
-                        <div class="col-md-4">
+                        <div class="col-md-3"><label style="font-size:11px">Cable Label (Side A)</label><input type="text" class="form-control input-sm" id="nbp-ed-label-a" value="{{ $cable['label_a'] ?? $cable['label'] ?? '' }}" placeholder="Same as Side B if blank"></div>
+                        <div class="col-md-3"><label style="font-size:11px">Cable Label (Side B)</label><input type="text" class="form-control input-sm" id="nbp-ed-label-b" value="{{ !empty($cable['has_distinct_labels']) ? ($cable['label_b'] ?? '') : '' }}" placeholder="Same as Side A if blank"></div>
+                        <div class="col-md-3"><label style="font-size:11px">Cable Type</label><input type="text" class="form-control input-sm" id="nbp-ed-type" value="{{ $cable['type'] ?? '' }}" placeholder="cat6a, smf-os2…"></div>
+                        <div class="col-md-3">
                             <label style="font-size:11px">Color (Hex)</label>
                             <input type="text" class="form-control input-sm" id="nbp-ed-color" value="{{ ltrim((string) ($cable['color'] ?? ''), '#') }}" placeholder="3b82f6">
                         </div>
@@ -186,7 +187,8 @@
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
                             body: JSON.stringify({
-                                label: document.getElementById('nbp-ed-label').value,
+                                label_a: document.getElementById('nbp-ed-label-a').value,
+                                label_b: document.getElementById('nbp-ed-label-b').value,
                                 type: document.getElementById('nbp-ed-type').value,
                                 color: document.getElementById('nbp-ed-color').value,
                                 length: document.getElementById('nbp-ed-len').value,
@@ -217,7 +219,12 @@
                                 <td>Status</td>
                                 <td><span class="nbp-pill" style="background:#{{ ltrim($cable['status_color'] ?: '22c55e', '#') }};color:#fff">{{ $cable['status'] }}</span></td>
                             </tr>
-                            <tr><td>Label</td><td><strong>{{ $cable['label'] ?: '—' }}</strong></td></tr>
+                            @if(!empty($cable['has_distinct_labels']))
+                                <tr><td>Label (Side A)</td><td><strong>{{ $cable['label_a'] }}</strong></td></tr>
+                                <tr><td>Label (Side B)</td><td><strong>{{ $cable['label_b'] }}</strong></td></tr>
+                            @else
+                                <tr><td>Label (Both Sides)</td><td><strong>{{ ($cable['label_a'] ?? '') ?: ($cable['label'] ?: '—') }}</strong></td></tr>
+                            @endif
                             <tr><td>Cable Type</td><td><span style="color:var(--nbp-accent);font-weight:600">{{ $cable['cable_kind'] }}</span></td></tr>
                             <tr><td>Lanes</td><td><strong>{{ $cable['connected_lanes'] }} / {{ $cable['total_lanes'] }}</strong> connected</td></tr>
                             <tr>

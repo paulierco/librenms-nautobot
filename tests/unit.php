@@ -437,6 +437,16 @@ ok(NautobotDataService::normalizeContentType('dcim.interface') === 'dcim.interfa
     && NautobotDataService::normalizeContentType('dcim | rear port') === 'dcim.rearport',
     'NautobotDataService::normalizeContentType normalizes string, dict, and display content-types');
 
+$slSame = NautobotDataService::resolveCableSideLabels('CAB-042', []);
+$slOnlyA = NautobotDataService::resolveCableSideLabels('', ['label_a' => 'A-101', 'label_b' => '']);
+$slOnlyB = NautobotDataService::resolveCableSideLabels('', ['label_a' => '', 'label_b' => 'B-202']);
+$slDiff = NautobotDataService::resolveCableSideLabels('CAB-042', ['label_a' => 'A-101', 'label_b' => 'B-202']);
+ok($slSame['label_a'] === 'CAB-042' && $slSame['label_b'] === 'CAB-042' && $slSame['has_distinct'] === false
+    && $slOnlyA['label_a'] === 'A-101' && $slOnlyA['label_b'] === 'A-101' && $slOnlyA['has_distinct'] === false
+    && $slOnlyB['label_a'] === 'B-202' && $slOnlyB['label_b'] === 'B-202' && $slOnlyB['has_distinct'] === false
+    && $slDiff['label_a'] === 'A-101' && $slDiff['label_b'] === 'B-202' && $slDiff['has_distinct'] === true,
+    'NautobotDataService::resolveCableSideLabels mirrors single-side labels and distinguishes A/B labels');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

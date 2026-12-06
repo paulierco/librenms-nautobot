@@ -929,7 +929,8 @@
                                         </div>
                                     </div>
                                     <div class="row" style="margin-bottom:8px">
-                                        <div class="col-md-3"><label style="font-size:11px">Cable Label</label><input type="text" class="form-control input-sm" id="nb-cc-label" placeholder="e.g. SW-1/1/9 -> PP-01 FP-4"></div>
+                                        <div class="col-md-2"><label style="font-size:11px">Label (Side A)</label><input type="text" class="form-control input-sm" id="nb-cc-label-a" placeholder="e.g. CAB-101"></div>
+                                        <div class="col-md-2"><label style="font-size:11px">Label (Side B)</label><input type="text" class="form-control input-sm" id="nb-cc-label-b" placeholder="Same as Side A"></div>
                                         <div class="col-md-2"><label style="font-size:11px">Cable Type</label><input type="text" class="form-control input-sm" id="nb-cc-type" list="nb-cable-type-list" placeholder="cat6a, smf-os2"></div>
                                         <div class="col-md-2">
                                             <label style="font-size:11px">Color (Hex)</label>
@@ -945,7 +946,7 @@
                                                 <select class="form-control input-sm" id="nb-cc-unit" style="width:58px"><option value="m">m</option><option value="cm">cm</option><option value="ft">ft</option><option value="in">in</option></select>
                                             </div>
                                         </div>
-                                        <div class="col-md-2">
+                                        <div class="col-md-1">
                                             <label style="font-size:11px">Status</label>
                                             <select class="form-control input-sm" id="nb-cc-status">
                                                 <option value="Connected">Connected</option>
@@ -982,6 +983,8 @@
                                                     data-nb-desc="{{ $cb['description'] }}"
                                                     data-nb-cable-id="{{ $cbIdResolved }}"
                                                     data-nb-cable="{{ $cb['cable_label'] ?: 'Cable' }}"
+                                                    data-nb-label-a="{{ $cb['cable_label_a'] ?? $cb['cable_label'] ?? '' }}"
+                                                    data-nb-label-b="{{ $cb['cable_label_b'] ?? $cb['cable_label'] ?? '' }}"
                                                     data-nb-cable-url="{{ $cb['cable_url'] ?? '' }}"
                                                     data-nb-color="{{ $cbColorHex }}"
                                                     data-nb-type-raw="{{ $cb['cable_type'] }}"
@@ -999,10 +1002,16 @@
                                                     </td>
                                                     <td>
                                                         @if($cb['cable_color'] !== '')<span class="nb-cable-dot" style="background:#{{ ltrim($cb['cable_color'], '#') }}"></span>@endif
-                                                        @if($cb['cable_url'] !== '')
-                                                            <a href="{{ $cb['cable_url'] }}" target="_blank" rel="noopener">{{ $cb['cable_label'] ?: 'Cable' }}</a>
+                                                        @if(!empty($cb['cable_has_distinct_labels']))
+                                                            @if($cb['cable_url'] !== '')
+                                                                <a href="{{ $cb['cable_url'] }}" target="_blank" rel="noopener"><span class="label label-default" style="font-size:9px">A</span> {{ $cb['cable_label_a'] }} <span class="text-muted">·</span> <span class="label label-default" style="font-size:9px">B</span> {{ $cb['cable_label_b'] }}</a>
+                                                            @else
+                                                                <span class="label label-default" style="font-size:9px">A</span> {{ $cb['cable_label_a'] }} <span class="text-muted">·</span> <span class="label label-default" style="font-size:9px">B</span> {{ $cb['cable_label_b'] }}
+                                                            @endif
+                                                        @elseif($cb['cable_url'] !== '')
+                                                            <a href="{{ $cb['cable_url'] }}" target="_blank" rel="noopener">{{ ($cb['cable_label_a'] ?? '') ?: ($cb['cable_label'] ?: 'Cable') }}</a>
                                                         @else
-                                                            {{ $cb['cable_label'] ?: '—' }}
+                                                            {{ ($cb['cable_label_a'] ?? '') ?: ($cb['cable_label'] ?: '—') }}
                                                         @endif
                                                     </td>
                                                     <td>{{ trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : '')) ?: '—' }}</td>
@@ -1044,9 +1053,10 @@
                                             </div>
                                         </div>
                                         <div class="row" style="margin-bottom:6px">
-                                            <div class="col-md-4"><label style="font-size:11px">Cable Label</label><input type="text" class="form-control input-sm" id="nb-ed-label"></div>
-                                            <div class="col-md-4"><label style="font-size:11px">Interface Description</label><input type="text" class="form-control input-sm" id="nb-ed-desc"></div>
-                                            <div class="col-md-4">
+                                            <div class="col-md-3"><label style="font-size:11px">Cable Label (Side A)</label><input type="text" class="form-control input-sm" id="nb-ed-label-a" placeholder="Same as Side B if blank"></div>
+                                            <div class="col-md-3"><label style="font-size:11px">Cable Label (Side B)</label><input type="text" class="form-control input-sm" id="nb-ed-label-b" placeholder="Same as Side A if blank"></div>
+                                            <div class="col-md-3"><label style="font-size:11px">Interface Description</label><input type="text" class="form-control input-sm" id="nb-ed-desc"></div>
+                                            <div class="col-md-3">
                                                 <label style="font-size:11px">Cable Type</label>
                                                 <input type="text" class="form-control input-sm" id="nb-ed-type" list="nb-cable-type-list" placeholder="e.g. cat6a, smf-os2">
                                                 <datalist id="nb-cable-type-list">
@@ -1580,7 +1590,8 @@
                     termination_a_id: document.getElementById('nb-cc-a-port').value,
                     termination_b_type: document.getElementById('nb-cc-b-type').value,
                     termination_b_id: document.getElementById('nb-cc-b-port').value,
-                    label: document.getElementById('nb-cc-label').value,
+                    label_a: document.getElementById('nb-cc-label-a').value,
+                    label_b: document.getElementById('nb-cc-label-b').value,
                     type: document.getElementById('nb-cc-type').value,
                     color: document.getElementById('nb-cc-color').value,
                     length: document.getElementById('nb-cc-len').value,
@@ -1936,6 +1947,10 @@
             const data = await resp.json();
             if (!resp.ok || !data.ok || !data.cable) throw new Error(data.message || 'Unable to load terminations');
             const cab = data.cable;
+            const laInput = document.getElementById('nb-ed-label-a');
+            const lbInput = document.getElementById('nb-ed-label-b');
+            if (laInput && cab.label_a !== undefined) laInput.value = cab.label_a || '';
+            if (lbInput && cab.label_b !== undefined) lbInput.value = cab.has_distinct_labels ? (cab.label_b || '') : '';
             if (sideAEl) {
                 const sa = cab.side_a || {};
                 const saText = sa.device ? (sa.device + ' : ' + (sa.port || '—')) : (sa.port || '—');
@@ -2062,7 +2077,10 @@
         editCableId = row.dataset.nbCableId || '';
         editIfId = row.dataset.nbIfId || '';
         document.getElementById('nb-ed-ifname').textContent = row.dataset.nbIf || '';
-        document.getElementById('nb-ed-label').value = row.dataset.nbCable || '';
+        const lblA = row.dataset.nbLabelA || row.dataset.nbCable || '';
+        const lblB = row.dataset.nbLabelB || '';
+        document.getElementById('nb-ed-label-a').value = lblA === 'Cable' ? '' : lblA;
+        document.getElementById('nb-ed-label-b').value = (lblB && lblB !== lblA) ? lblB : '';
         document.getElementById('nb-ed-desc').value = row.dataset.nbDesc || '';
         document.getElementById('nb-ed-type').value = row.dataset.nbTypeRaw || '';
         const col = (row.dataset.nbColor || '').replace(/^#/, '');
@@ -2094,7 +2112,8 @@
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({
                     interface_id: editIfId,
-                    label: document.getElementById('nb-ed-label').value,
+                    label_a: document.getElementById('nb-ed-label-a').value,
+                    label_b: document.getElementById('nb-ed-label-b').value,
                     description: document.getElementById('nb-ed-desc').value,
                     type: document.getElementById('nb-ed-type').value,
                     color: document.getElementById('nb-ed-color').value,
@@ -2200,10 +2219,13 @@
                 const lineBg = hex.length === 3 || hex.length === 6 ? '#' + hex : '#94a3b8';
                 const details = [h.cable_type, h.cable_length].filter(Boolean).join(' · ');
                 const stBadge = h.cable_status ? `<div><span class="label label-success" style="font-size:9px">${esc(h.cable_status)}</span></div>` : '';
+                const cabLblHtml = h.cable_has_distinct_labels
+                    ? `<div class="nb-vt-meta-lbl"><span class="label label-default" style="font-size:9px">A</span> ${esc(h.cable_label_a)}</div><div class="nb-vt-meta-lbl"><span class="label label-default" style="font-size:9px">B</span> ${esc(h.cable_label_b)}</div>`
+                    : `<div class="nb-vt-meta-lbl">${esc(h.cable_label_a || h.cable_label || h.cable)}</div>`;
                 html += `<div class="nb-vt-seg">
                     <div class="nb-vt-line" style="background:${lineBg}" title="${hex ? '#' + hex : 'No color'}"></div>
                     <div class="nb-vt-meta">
-                        <div class="nb-vt-meta-lbl">${esc(h.cable_label || h.cable)}</div>
+                        ${cabLblHtml}
                         ${details ? `<div class="nb-vt-sub">${esc(details)}</div>` : ''}
                         ${stBadge}
                     </div>

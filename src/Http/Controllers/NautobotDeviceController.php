@@ -81,7 +81,7 @@ final class NautobotDeviceController
         $this->authorizeWrite($device, $request, 'cables');
 
         $res = $service->createCable(
-            $request->only(['termination_a_type', 'termination_a_id', 'termination_b_type', 'termination_b_id', 'label', 'type', 'color', 'length', 'length_unit', 'status']),
+            $request->only(['termination_a_type', 'termination_a_id', 'termination_b_type', 'termination_b_id', 'label', 'label_a', 'label_b', 'type', 'color', 'length', 'length_unit', 'status']),
             (int) $device->device_id
         );
 
@@ -132,7 +132,7 @@ final class NautobotDeviceController
 
         $res = $service->updateCable(
             $cableId,
-            $request->only(['label', 'type', 'color', 'length', 'length_unit', 'status']),
+            $request->only(['label', 'label_a', 'label_b', 'type', 'color', 'length', 'length_unit', 'status']),
             $ifId !== '' ? $ifId : null,
             $ifDesc,
             (int) $device->device_id

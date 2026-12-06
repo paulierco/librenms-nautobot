@@ -292,10 +292,15 @@ final class NautobotDataService
         }
 
         $baseUrl = $this->client->baseUrl();
+        $baseLabel = (string) ($cab['label'] ?? '');
+        $sideLabels = self::resolveCableSideLabels($baseLabel, is_array($cab['custom_fields'] ?? null) ? $cab['custom_fields'] : []);
 
         return [
             'id' => (string) ($cab['id'] ?? $cableId),
-            'label' => (string) ($cab['label'] ?? ''),
+            'label' => $baseLabel,
+            'label_a' => $sideLabels['label_a'],
+            'label_b' => $sideLabels['label_b'],
+            'has_distinct_labels' => $sideLabels['has_distinct'],
             'type' => $typeLabel,
             'cable_type' => $cableTypeLabel,
             'color' => $cableColor,
@@ -608,6 +613,8 @@ final class NautobotDataService
         $cableKind = $isBreakout ? ('1x'.$totalLanes.' Breakout') : '1:1 Direct';
         $ratioBadge = '1A → '.$totalLanes.'B';
 
+        $sideLabels = self::resolveCableSideLabels($label, is_array($cable['custom_fields'] ?? null) ? $cable['custom_fields'] : []);
+
         return [
             'id' => $cableId,
             'ui_url' => $baseUrl !== '' && $cableId !== '' ? $baseUrl.'/dcim/cables/'.$cableId.'/' : '',
@@ -615,6 +622,9 @@ final class NautobotDataService
             'status' => $statusLabel,
             'status_color' => $statusColor,
             'label' => $label,
+            'label_a' => $sideLabels['label_a'],
+            'label_b' => $sideLabels['label_b'],
+            'has_distinct_labels' => $sideLabels['has_distinct'],
             'cable_kind' => $cableKind,
             'ratio_badge' => $ratioBadge,
             'is_breakout' => $isBreakout,
@@ -820,6 +830,9 @@ final class NautobotDataService
                 'far_branches' => $farBranches,
                 'cable_id' => $cabMeta['id'],
                 'cable_label' => $cabMeta['label'],
+                'cable_label_a' => $cabMeta['label_a'] ?? $cabMeta['label'],
+                'cable_label_b' => $cabMeta['label_b'] ?? $cabMeta['label'],
+                'cable_has_distinct_labels' => ! empty($cabMeta['has_distinct_labels']),
                 'cable_type' => $cabMeta['type'],
                 'cable_color' => $cabMeta['color'],
                 'cable_status' => $cabMeta['status'],
@@ -1014,7 +1027,7 @@ query ($id: ID!) {
       id
       name
       description
-      cable { id label type color length length_unit }
+      cable { id label type color length length_unit _custom_field_data }
       connected_endpoint {
         ... on InterfaceType { name device { name } }
         ... on CircuitTerminationType { term_side circuit { cid } }
@@ -1050,7 +1063,7 @@ query ($id: ID!) {
       id
       name
       description
-      cable { id label type color length length_unit }
+      cable { id label type color length length_unit _custom_field_data }
       connected_endpoint {
         ... on InterfaceType { name device { name } }
         ... on FrontPortType { name device { name } }
@@ -1127,12 +1140,20 @@ GQL;
             $len = $cab['length'] ?? null;
             $lenUnit = (string) ($cab['length_unit'] ?? '');
             $cabId = (string) ($cab['id'] ?? '');
+            $baseLabel = (string) ($cab['label'] ?? '');
+            $cfData = is_array($cab['_custom_field_data'] ?? null)
+                ? $cab['_custom_field_data']
+                : (is_array($cab['custom_fields'] ?? null) ? $cab['custom_fields'] : []);
+            $sideLabels = self::resolveCableSideLabels($baseLabel, $cfData);
             $cables[] = [
                 'id' => (string) ($if['id'] ?? ''),
                 'name' => (string) ($if['name'] ?? ''),
                 'description' => (string) ($if['description'] ?? ''),
                 'cable_id' => $cabId,
-                'cable_label' => (string) ($cab['label'] ?? ''),
+                'cable_label' => $baseLabel,
+                'cable_label_a' => $sideLabels['label_a'],
+                'cable_label_b' => $sideLabels['label_b'],
+                'cable_has_distinct_labels' => $sideLabels['has_distinct'],
                 'cable_type' => (string) ($cab['type'] ?? ''),
                 'cable_color' => (string) ($cab['color'] ?? ''),
                 'cable_length' => $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '',
@@ -1355,13 +1376,19 @@ GQL;
             $lenUnit = self::choiceLabel($cable['length_unit'] ?? null);
             $cableType = self::choiceLabel($cable['type'] ?? null);
 
+            $baseLabel = (string) ($cable['label'] ?? $cable['display'] ?? '');
+            $sideLabels = self::resolveCableSideLabels($baseLabel, is_array($cable['custom_fields'] ?? null) ? $cable['custom_fields'] : []);
+
             $items[] = [
                 'id' => (string) ($iface['id'] ?? ''),
                 'name' => (string) ($iface['name'] ?? ''),
                 'type' => self::choiceLabel($iface['type'] ?? null),
                 'description' => (string) ($iface['description'] ?? ''),
                 'cable_id' => (string) ($cable['id'] ?? ''),
-                'cable_label' => (string) ($cable['label'] ?? $cable['display'] ?? ''),
+                'cable_label' => $baseLabel,
+                'cable_label_a' => $sideLabels['label_a'],
+                'cable_label_b' => $sideLabels['label_b'],
+                'cable_has_distinct_labels' => $sideLabels['has_distinct'],
                 'cable_type' => $cableType,
                 'cable_color' => (string) ($cable['color'] ?? ''),
                 'cable_length' => $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '',
@@ -2022,8 +2049,38 @@ GQL;
     public function updateCable(string $cableId, array $input, ?string $interfaceId = null, ?string $interfaceDesc = null, int $lnmsDeviceId = 0): array
     {
         $payload = self::buildCablePatchPayload($input);
+        $hasSideLabels = array_key_exists('label_a', $input) || array_key_exists('label_b', $input);
+        if ($hasSideLabels) {
+            $a = trim((string) ($input['label_a'] ?? ''));
+            $b = trim((string) ($input['label_b'] ?? ''));
+            if ($a !== '' && $b !== '' && $a !== $b) {
+                $this->ensureCableSideLabelCustomFields();
+                $payload['label'] = $a.' / '.$b;
+                $payload['custom_fields'] = ['label_a' => $a, 'label_b' => $b];
+            } else {
+                $shared = $a !== '' ? $a : $b;
+                $payload['label'] = $shared;
+                // Sync custom_fields if they already exist on this cable (ignore if not defined).
+                $existing = $this->client->get('/api/dcim/cables/'.rawurlencode($cableId).'/');
+                $cf = ($existing['ok'] && is_array($existing['data']['custom_fields'] ?? null))
+                    ? $existing['data']['custom_fields']
+                    : [];
+                if (array_key_exists('label_a', $cf) || array_key_exists('label_b', $cf)) {
+                    $payload['custom_fields'] = ['label_a' => $shared, 'label_b' => $shared];
+                }
+            }
+        }
         if ($payload !== []) {
             $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $payload);
+            if (! $res['ok'] && isset($payload['custom_fields'])) {
+                // Retry once after ensuring custom fields exist; if still rejected, save native label without custom_fields.
+                $this->ensureCableSideLabelCustomFields();
+                $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $payload);
+                if (! $res['ok']) {
+                    unset($payload['custom_fields']);
+                    $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $payload);
+                }
+            }
             if (! $res['ok']) {
                 return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update cable'];
             }
@@ -2041,6 +2098,52 @@ GQL;
         $this->forgetDeviceCache($lnmsDeviceId);
 
         return ['ok' => true, 'message' => 'Cable updated in Nautobot.'];
+    }
+
+    /**
+     * Resolve effective Side A and Side B cable labels.
+     * Rule: if documented on only one side, the other side automatically inherits the same label.
+     *
+     * @param array<string, mixed> $customFields
+     * @return array{label_a:string,label_b:string,has_distinct:bool}
+     */
+    public static function resolveCableSideLabels(string $baseLabel, array $customFields = []): array
+    {
+        $base = trim($baseLabel);
+        $rawA = trim((string) ($customFields['label_a'] ?? $customFields['side_a_label'] ?? ''));
+        $rawB = trim((string) ($customFields['label_b'] ?? $customFields['side_b_label'] ?? ''));
+
+        $labelA = $rawA !== '' ? $rawA : ($rawB !== '' ? $rawB : $base);
+        $labelB = $rawB !== '' ? $rawB : ($rawA !== '' ? $rawA : $base);
+
+        return [
+            'label_a' => $labelA,
+            'label_b' => $labelB,
+            'has_distinct' => $labelA !== '' && $labelB !== '' && $labelA !== $labelB,
+        ];
+    }
+
+    /** Ensure `label_a` and `label_b` text Custom Fields exist on `dcim.cable` in Nautobot (idempotent). */
+    private function ensureCableSideLabelCustomFields(): void
+    {
+        $defs = [
+            ['key' => 'label_a', 'label' => 'Cable Label (Side A)', 'weight' => 100],
+            ['key' => 'label_b', 'label' => 'Cable Label (Side B)', 'weight' => 105],
+        ];
+        foreach ($defs as $def) {
+            $check = $this->client->listEndpoint('/api/extras/custom-fields/', ['key' => $def['key'], 'limit' => 1]);
+            if ($check['available'] && count($check['items']) > 0) {
+                continue;
+            }
+            $this->client->post('/api/extras/custom-fields/', [
+                'key' => $def['key'],
+                'label' => $def['label'],
+                'type' => 'text',
+                'content_types' => ['dcim.cable'],
+                'required' => false,
+                'weight' => $def['weight'],
+            ]);
+        }
     }
 
     /**
@@ -2268,7 +2371,21 @@ GQL;
             return ['ok' => false, 'message' => 'Select both a Side A interface and a Side B peer port.'];
         }
 
+        $a = trim((string) ($input['label_a'] ?? ''));
+        $b = trim((string) ($input['label_b'] ?? ''));
+        if ($a !== '' && $b !== '' && $a !== $b) {
+            $this->ensureCableSideLabelCustomFields();
+            $payload['label'] = $a.' / '.$b;
+            $payload['custom_fields'] = ['label_a' => $a, 'label_b' => $b];
+        } elseif ($a !== '' || $b !== '') {
+            $payload['label'] = $a !== '' ? $a : $b;
+        }
+
         $res = $this->client->post('/api/dcim/cables/', $payload);
+        if (! $res['ok'] && isset($payload['custom_fields'])) {
+            unset($payload['custom_fields']);
+            $res = $this->client->post('/api/dcim/cables/', $payload);
+        }
         if (! $res['ok']) {
             return ['ok' => false, 'message' => $res['error'] ?? 'Failed to create cable in Nautobot'];
         }
@@ -3610,19 +3727,24 @@ GQL;
         return $branches;
     }
 
-    /** @return array{id:string,label:string,type:string,color:string,status:string,length:string} */
+    /** @return array{id:string,label:string,label_a:string,label_b:string,has_distinct_labels:bool,type:string,color:string,status:string,length:string} */
     private static function parseTraceCable(mixed $cable): array
     {
         if (! is_array($cable)) {
-            return ['id' => '', 'label' => 'Pass-through', 'type' => '', 'color' => '', 'status' => '', 'length' => ''];
+            return ['id' => '', 'label' => 'Pass-through', 'label_a' => '', 'label_b' => '', 'has_distinct_labels' => false, 'type' => '', 'color' => '', 'status' => '', 'length' => ''];
         }
         $len = $cable['length'] ?? null;
         $lenUnit = self::choiceLabel($cable['length_unit'] ?? null);
         $lengthStr = $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '';
+        $baseLabel = (string) ($cable['label'] ?? $cable['display'] ?? 'Cable');
+        $sideLabels = self::resolveCableSideLabels($baseLabel, is_array($cable['custom_fields'] ?? null) ? $cable['custom_fields'] : []);
 
         return [
             'id' => (string) ($cable['id'] ?? ''),
-            'label' => (string) ($cable['label'] ?? $cable['display'] ?? 'Cable'),
+            'label' => $baseLabel,
+            'label_a' => $sideLabels['label_a'],
+            'label_b' => $sideLabels['label_b'],
+            'has_distinct_labels' => $sideLabels['has_distinct'],
             'type' => self::choiceLabel($cable['type'] ?? null),
             'color' => ltrim((string) ($cable['color'] ?? ''), '#'),
             'status' => (string) ($cable['status']['name'] ?? $cable['status']['label'] ?? ''),
