@@ -164,16 +164,24 @@ class NautobotClient
 
         try {
             $resp = Http::timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl])
+                ->withOptions(['verify' => $this->verifySsl, 'allow_redirects' => false])
                 ->withHeaders(['Authorization' => 'Token '.$this->token])
                 ->get($url);
 
+            $ct = (string) ($resp->header('Content-Type') ?: 'application/octet-stream');
+            if ($resp->status() >= 300 && $resp->status() < 400) {
+                return ['ok' => false, 'status' => 401, 'body' => '', 'content_type' => '', 'error' => 'Nautobot redirected media request to login'];
+            }
             if ($resp->ok()) {
+                if (str_contains(strtolower($ct), 'text/html')) {
+                    return ['ok' => false, 'status' => 401, 'body' => '', 'content_type' => '', 'error' => 'Nautobot returned HTML instead of image'];
+                }
+
                 return [
                     'ok' => true,
                     'status' => $resp->status(),
                     'body' => $resp->body(),
-                    'content_type' => (string) ($resp->header('Content-Type') ?: 'application/octet-stream'),
+                    'content_type' => $ct,
                     'error' => null,
                 ];
             }

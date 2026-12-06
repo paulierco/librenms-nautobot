@@ -318,8 +318,15 @@
                                         <div style="font-size:11px;font-weight:600;color:var(--nb-muted);margin-bottom:6px;text-transform:uppercase">Attached Photos (Device / Rack / Location)</div>
                                         <div style="display:flex;flex-wrap:wrap;gap:8px">
                                             @foreach($images as $img)
-                                                <a href="{{ url($img['proxy_url']) }}" target="_blank" rel="noopener" style="display:block;border:1px solid var(--nb-border);border-radius:6px;overflow:hidden;width:118px;text-decoration:none;color:inherit">
-                                                    <img src="{{ url($img['proxy_url']) }}" alt="{{ $img['name'] }}" loading="lazy" style="width:118px;height:78px;object-fit:cover;display:block">
+                                                @php
+                                                    $directImgUrl = $img['nautobot_url'] !== '' ? $img['nautobot_url'] : url($img['proxy_url']);
+                                                @endphp
+                                                <a href="{{ $directImgUrl }}" target="_blank" rel="noopener" style="display:block;border:1px solid var(--nb-border);border-radius:6px;overflow:hidden;width:128px;text-decoration:none;color:inherit">
+                                                    <img src="{{ url($img['proxy_url']) }}" data-nb-fallback="{{ $img['nautobot_url'] }}" alt="{{ $img['name'] }}" loading="lazy" style="width:128px;height:82px;object-fit:cover;display:block;background:var(--nb-stripe)" onerror="if(!this.dataset.nbTried && this.dataset.nbFallback){this.dataset.nbTried='1';this.src=this.dataset.nbFallback;}else{this.style.display='none';this.nextElementSibling.style.display='flex';}">
+                                                    <div style="display:none;width:128px;height:82px;align-items:center;justify-content:center;flex-direction:column;gap:4px;background:var(--nb-stripe);color:var(--nb-muted);font-size:11px">
+                                                        <i class="fa fa-picture-o fa-lg"></i>
+                                                        <span>Open in Nautobot ↗</span>
+                                                    </div>
                                                     <div style="padding:4px 6px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{{ $img['name'] }}">
                                                         <span class="label label-default" style="font-size:8px">{{ $img['scope'] }}</span> {{ $img['name'] }}
                                                     </div>

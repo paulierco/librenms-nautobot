@@ -1212,10 +1212,14 @@ GQL;
     {
         $meta = $this->client->get('/api/extras/image-attachments/'.rawurlencode($attachmentId).'/');
         if (! $meta['ok'] || ! is_array($meta['data']) || empty($meta['data']['image'])) {
-            return ['ok' => false, 'status' => 404, 'body' => '', 'content_type' => '', 'error' => 'Image attachment not found'];
+            return ['ok' => false, 'status' => 404, 'body' => '', 'content_type' => '', 'nautobot_url' => '', 'error' => 'Image attachment not found'];
         }
 
-        return $this->client->getRaw((string) $meta['data']['image']);
+        $imageUrl = (string) $meta['data']['image'];
+        $res = $this->client->getRaw($imageUrl);
+        $res['nautobot_url'] = $imageUrl;
+
+        return $res;
     }
 
     /** @return list<array{name:string,role:string,scope:string,phone:string,email:string,team:string,comments:string}> */

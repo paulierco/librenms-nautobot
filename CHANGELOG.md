@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.2
+
+- **Fixed Nautobot 3 Image Attachment Viewing (No More Login HTML / Static Media Failure):**
+  - `NautobotClient::getRaw()` no longer follows `302` login redirects or returns `text/html` from `/plugin/nautobot/image/{id}` when Nautobot protects `/media/` behind Django session auth.
+  - Clicking a Device/Rack/Location photo now opens the direct Nautobot media URL using your active Nautobot browser session, and thumbnails automatically fall back from the LibreNMS proxy → direct Nautobot URL → clean `Open in Nautobot ↗` card.
+
 ## v0.5.1
 
 - **Nautobot-Style Visual Cable Trace with Real Cable Colors:**

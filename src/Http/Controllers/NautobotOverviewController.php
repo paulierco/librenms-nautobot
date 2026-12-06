@@ -32,7 +32,10 @@ final class NautobotOverviewController
 
         $res = $service->proxyImage($attachmentId);
         if (! $res['ok']) {
-            abort($res['status'] === 404 ? 404 : 502, $res['error'] ?? 'Image unavailable');
+            if ($res['status'] === 401 && ! empty($res['nautobot_url']) && str_contains((string) $request->header('Accept', ''), 'text/html')) {
+                return redirect()->away((string) $res['nautobot_url']);
+            }
+            abort(in_array($res['status'], [401, 403, 404], true) ? $res['status'] : 502, $res['error'] ?? 'Image unavailable');
         }
 
         return response($res['body'], 200, [
