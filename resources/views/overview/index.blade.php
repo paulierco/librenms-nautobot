@@ -6,7 +6,43 @@
     $connected = !empty($fleet['connected']);
     $counts = $fleet['counts'] ?? [];
     $audit = $fleet['audit'] ?? ['shadowDevices' => [], 'monitoringGaps' => [], 'driftDevices' => []];
+    $filterOpts = $fleet['filterOptions'] ?? ['locations' => [], 'roles' => [], 'tags' => []];
+    $selLoc = (string) ($filterLocation ?? '');
+    $selRole = (string) ($filterRole ?? '');
+    $selTag = (string) ($filterTag ?? '');
     $eolDays = (int) ($eolWindow ?? 0);
+    $gapsFiltered = array_values(array_filter($audit['monitoringGaps'] ?? [], static function (array $mg) use ($selLoc, $selRole): bool {
+        if ($selLoc !== '' && strcasecmp((string) ($mg['location'] ?? ''), $selLoc) !== 0) {
+            return false;
+        }
+        if ($selRole !== '' && strcasecmp((string) ($mg['role'] ?? ''), $selRole) !== 0) {
+            return false;
+        }
+
+        return true;
+    }));
+    $nonActiveFiltered = array_values(array_filter($fleet['nonActiveDevices'] ?? [], static function (array $d) use ($selLoc, $selRole, $selTag): bool {
+        if ($selLoc !== '' && strcasecmp((string) ($d['location'] ?? ''), $selLoc) !== 0) {
+            return false;
+        }
+        if ($selRole !== '' && strcasecmp((string) ($d['role'] ?? ''), $selRole) !== 0) {
+            return false;
+        }
+        if ($selTag !== '') {
+            $hasTag = false;
+            foreach ($d['tags'] ?? [] as $tg) {
+                if (strcasecmp((string) ($tg['name'] ?? ''), $selTag) === 0) {
+                    $hasTag = true;
+                    break;
+                }
+            }
+            if (! $hasTag) {
+                return false;
+            }
+        }
+
+        return true;
+    }));
     $hwFiltered = array_values(array_filter($fleet['hwNotices'] ?? [], static function (array $hw) use ($eolDays): bool {
         if ($eolDays <= 0) {
             return true;
@@ -63,18 +99,52 @@
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['maintenances'] !== null ? $counts['maintenances'] : '—' }}</div><div class="nb-kpi-lbl">Circuit Maintenances</div></div>
                 </div>
 
+                @if(count($filterOpts['locations']) > 0 || count($filterOpts['roles']) > 0 || count($filterOpts['tags']) > 0)
+                    <form method="GET" action="{{ route('nautobot.overview') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                        @if($eolDays > 0)<input type="hidden" name="eol_days" value="{{ $eolDays }}">@endif
+                        <strong style="font-size:12px"><i class="fa fa-filter"></i> Filter:</strong>
+                        @if(count($filterOpts['locations']) > 0)
+                            <select name="location" class="form-control input-sm" onchange="this.form.submit()">
+                                <option value="">All Locations</option>
+                                @foreach($filterOpts['locations'] as $loc)
+                                    <option value="{{ $loc }}" {{ $selLoc === $loc ? 'selected' : '' }}>{{ $loc }}</option>
+                                @endforeach
+                            </select>
+                        @endif
+                        @if(count($filterOpts['roles']) > 0)
+                            <select name="role" class="form-control input-sm" onchange="this.form.submit()">
+                                <option value="">All Roles</option>
+                                @foreach($filterOpts['roles'] as $rl)
+                                    <option value="{{ $rl }}" {{ $selRole === $rl ? 'selected' : '' }}>{{ $rl }}</option>
+                                @endforeach
+                            </select>
+                        @endif
+                        @if(count($filterOpts['tags']) > 0)
+                            <select name="tag" class="form-control input-sm" onchange="this.form.submit()">
+                                <option value="">All Tags</option>
+                                @foreach($filterOpts['tags'] as $tg)
+                                    <option value="{{ $tg }}" {{ $selTag === $tg ? 'selected' : '' }}>{{ $tg }}</option>
+                                @endforeach
+                            </select>
+                        @endif
+                        @if($selLoc !== '' || $selRole !== '' || $selTag !== '')
+                            <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs">Clear Filters</a>
+                        @endif
+                    </form>
+                @endif
+
                 {{-- Sync & Drift Audit Report --}}
-                @if(count($audit['monitoringGaps']) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0)
+                @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0)
                     <h4 style="font-size:14px;font-weight:650;margin-top:6px"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(340px, 1fr));gap:14px;margin-bottom:18px">
-                        @if(count($audit['monitoringGaps']) > 0)
+                        @if(count($gapsFiltered) > 0)
                             <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
-                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($audit['monitoringGaps']) }})</div>
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($gapsFiltered) }})</div>
                                 <div class="table-responsive">
                                     <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>Device</th><th>Role</th><th>Location</th><th>IP</th><th class="text-right">Action</th></tr></thead>
                                         <tbody>
-                                            @foreach(array_slice($audit['monitoringGaps'], 0, 20) as $mg)
+                                            @foreach(array_slice($gapsFiltered, 0, 20) as $mg)
                                                 <tr>
                                                     <td>@if($mg['ui_url'] !== '')<a href="{{ $mg['ui_url'] }}" target="_blank" rel="noopener"><strong>{{ $mg['name'] }}</strong></a>@else<strong>{{ $mg['name'] }}</strong>@endif</td>
                                                     <td>{{ $mg['role'] ?: '—' }}</td>
@@ -196,13 +266,13 @@
                     </div>
                 @endif
 
-                @if(count($fleet['nonActiveDevices'] ?? []) > 0)
+                @if(count($nonActiveFiltered) > 0)
                     <h4 style="font-size:14px;font-weight:650">Devices Not Active in Nautobot (Maintenance / Staged / Decommissioning)</h4>
                     <div class="table-responsive" style="margin-bottom:16px">
                         <table class="table table-striped table-condensed" style="font-size:12px">
                             <thead><tr><th>Device</th><th>Status</th><th>Role</th><th>Location</th><th>Rack</th></tr></thead>
                             <tbody>
-                                @foreach($fleet['nonActiveDevices'] as $d)
+                                @foreach($nonActiveFiltered as $d)
                                     <tr>
                                         <td>@if($d['ui_url'] !== '')<a href="{{ $d['ui_url'] }}" target="_blank" rel="noopener"><strong>{{ $d['name'] }}</strong></a>@else<strong>{{ $d['name'] }}</strong>@endif</td>
                                         <td><span class="label label-warning">{{ $d['status'] }}</span></td>

@@ -22,6 +22,9 @@ final class NautobotOverviewController
         return view('nautobot::overview.index', [
             'fleet' => $service->fleetOverview($refresh),
             'eolWindow' => (int) $request->query('eol_days', 0),
+            'filterLocation' => trim((string) $request->query('location', '')),
+            'filterRole' => trim((string) $request->query('role', '')),
+            'filterTag' => trim((string) $request->query('tag', '')),
         ]);
     }
 

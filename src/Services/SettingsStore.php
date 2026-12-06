@@ -49,6 +49,9 @@ final class SettingsStore
             'enable_notes_changes' => (bool) config('nautobot.enable_notes_changes', true),
             'enable_vpn' => (bool) config('nautobot.enable_vpn', false),
             'enable_jobs' => (bool) config('nautobot.enable_jobs', true),
+            'enable_software_images' => (bool) config('nautobot.enable_software_images', true),
+            'enable_approvals' => (bool) config('nautobot.enable_approvals', true),
+            'enable_overview_widget' => (bool) config('nautobot.enable_overview_widget', true),
             'enable_port_tab' => (bool) config('nautobot.enable_port_tab', true),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
             'has_db_token' => false,
@@ -83,6 +86,9 @@ final class SettingsStore
             'enable_notes_changes',
             'enable_vpn',
             'enable_jobs',
+            'enable_software_images',
+            'enable_approvals',
+            'enable_overview_widget',
             'enable_port_tab',
         ] as $boolKey) {
             if (array_key_exists($boolKey, $stored)) {
@@ -147,6 +153,9 @@ final class SettingsStore
             $next['enable_notes_changes'] = ! empty($input['enable_notes_changes']);
             $next['enable_vpn'] = ! empty($input['enable_vpn']);
             $next['enable_jobs'] = ! empty($input['enable_jobs']);
+            $next['enable_software_images'] = ! empty($input['enable_software_images']);
+            $next['enable_approvals'] = ! empty($input['enable_approvals']);
+            $next['enable_overview_widget'] = ! empty($input['enable_overview_widget']);
             $next['enable_port_tab'] = ! empty($input['enable_port_tab']);
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));

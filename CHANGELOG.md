@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.7.0
+
+- **Device Overview Summary Widget (`DeviceOverviewHook`, toggleable via `enable_overview_widget`):**
+  - Displays a compact **Nautobot Source of Truth** card directly on the main LibreNMS **Device → Overview** page with Status, Role, Location/Rack, Primary Contact, Golden Config Compliance pill, Validated Software / Upgrade badge, Pending Approvals count, and quick links to the full `Nautobot` tab & Nautobot UI.
+- **Software Validation & Firmware Image Files (`enable_software_images`, toggleable):**
+  - Integrates Nautobot DLM **Validated Software** (`/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/`) and DCIM **Software Image Files** (`/api/dcim/software-image-files/`).
+  - Flags whether the switch is running a **Validated OS** or has a **Preferred Upgrade** available right in the Platform header & dedicated **Software Validation & Firmware Image Files** card, complete with firmware filename, size (MB), hash/checksum, and download link.
+- **Nautobot 3 Pending Approvals Banner (`enable_approvals`, toggleable):**
+  - Displays a warning banner when a Nautobot 3 Approval Workflow is pending for the device (auto-skipped on Nautobot 2.x).
+- **Golden Config Quick Remediation / Re-Run Trigger:**
+  - Shows a 1-click button right in the **Golden Config Compliance** header when a device is `Non-Compliant` and `NAUTOBOT_ALLOWED_JOBS` is configured.
+- **Fleet Overview Filters:**
+  - Filter `Overview → Plugins → Nautobot — Overview` by Nautobot **Location**, **Role**, or **Tag**.
+
 ## v0.6.1
 
 - **Nautobot Jobs & Automation History (`enable_jobs`, toggleable in Settings UI & `.env`):**

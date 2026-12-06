@@ -17,6 +17,8 @@
     $vcPeers = $data['vcPeers'] ?? [];
     $vpn = $data['vpnTunnels'] ?? ['enabled' => false, 'available' => false, 'items' => []];
     $jobHistory = $data['jobHistory'] ?? ['enabled' => false, 'items' => []];
+    $software = $data['software'] ?? ['enabled' => false, 'status' => 'unknown', 'preferred_version' => '', 'validated_list' => [], 'image_files' => []];
+    $approvals = $data['approvals'] ?? [];
     $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
@@ -113,6 +115,19 @@
                         </div>
                     @endif
 
+                    {{-- Pending Approvals Banner (Nautobot 3.x) --}}
+                    @if(count($approvals) > 0)
+                        <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                            <strong><i class="fa fa-gavel"></i> Pending Nautobot Approval Workflow(s):</strong>
+                            @foreach($approvals as $ap)
+                                <span style="margin-left:8px">
+                                    @if($ap['url'] !== '')<a href="{{ $ap['url'] }}" target="_blank" rel="noopener"><strong>{{ $ap['name'] }}</strong> ↗</a>@else<strong>{{ $ap['name'] }}</strong>@endif
+                                    <span class="label label-warning" style="font-size:9px">{{ $ap['state'] }}</span>
+                                </span>
+                            @endforeach
+                        </div>
+                    @endif
+
                     {{-- 1. Physical & Operational Summary --}}
                     <div class="nb-grid">
                         <div class="nb-kv">
@@ -163,6 +178,13 @@
                             <div class="nb-kv-val">
                                 {{ $nb['platform'] ?: '—' }}
                                 @if($nb['software_version'] !== '') <small class="text-muted">({{ $nb['software_version'] }})</small>@endif
+                                @if(!empty($software['enabled']) && $software['status'] === 'validated')
+                                    <span class="label label-success" style="font-size:9px;margin-left:4px">Validated OS</span>
+                                @elseif(!empty($software['enabled']) && $software['status'] === 'upgrade_available')
+                                    <span class="label label-warning" style="font-size:9px;margin-left:4px">Upgrade → {{ $software['preferred_version'] }}</span>
+                                @elseif(!empty($software['enabled']) && $software['status'] === 'unvalidated')
+                                    <span class="label label-default" style="font-size:9px;margin-left:4px">Unvalidated OS</span>
+                                @endif
                                 @if($nb['tenant'] !== '')
                                     <br><small class="text-muted">Tenant: {{ $nb['tenant'] }}</small>
                                 @endif
@@ -359,9 +381,14 @@
                                         <span class="label label-default" style="margin-left:6px">No checks recorded</span>
                                     @endif
                                 </span>
-                                @if(!empty($gc['ui_url']))
-                                    <a href="{{ $gc['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">View in Nautobot ↗</a>
-                                @endif
+                                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                    @if($gc['compliant'] === false && count($allowedJobs) > 0)
+                                        <button type="button" class="btn btn-warning btn-xs" data-nb-run-job="{{ $allowedJobs[0] }}"><i class="fa fa-play"></i> Run {{ $allowedJobs[0] }}</button>
+                                    @endif
+                                    @if(!empty($gc['ui_url']))
+                                        <a href="{{ $gc['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">View in Nautobot ↗</a>
+                                    @endif
+                                </div>
                             </h4>
                             @if(!$gc['installed'])
                                 <p class="text-muted" style="font-size:12px;margin:0">Install <code>nautobot-golden-config</code> in Nautobot to display per-feature configuration compliance and intended-vs-actual diffs here.</p>
@@ -499,6 +526,72 @@
                                 @if(count($dlm['hardware']) === 0 && count($dlm['contracts']) === 0 && count($dlm['cves']) === 0)
                                     <p class="text-muted" style="font-size:12px;margin:0">No Hardware EoS/EoL notices, Contracts, or CVEs are linked to this device or its device type/software version.</p>
                                 @endif
+                            @endif
+                        </div>
+                    @endif
+
+                    {{-- 3b. Software Validation & Firmware Image Files --}}
+                    @if(!empty($software['enabled']) && (count($software['validated_list']) > 0 || count($software['image_files']) > 0))
+                        <div class="nb-card">
+                            <h4>
+                                <span>
+                                    <i class="fa fa-microchip"></i> Software Validation &amp; Firmware Image Files
+                                    @if($software['status'] === 'validated')
+                                        <span class="label label-success" style="margin-left:6px">Running Validated OS</span>
+                                    @elseif($software['status'] === 'upgrade_available')
+                                        <span class="label label-warning" style="margin-left:6px">Preferred Upgrade: {{ $software['preferred_version'] }}</span>
+                                    @elseif($software['status'] === 'unvalidated')
+                                        <span class="label label-default" style="margin-left:6px">Unvalidated OS</span>
+                                    @endif
+                                </span>
+                            </h4>
+                            @if(count($software['validated_list']) > 0)
+                                <h5 style="font-size:12px;font-weight:600;margin:4px 0 6px">Validated Software Versions</h5>
+                                <div class="table-responsive" style="margin-bottom:10px">
+                                    <table class="nb-table">
+                                        <thead><tr><th>Software Version</th><th>Window</th><th>Status</th></tr></thead>
+                                        <tbody>
+                                            @foreach($software['validated_list'] as $vs)
+                                                <tr>
+                                                    <td>
+                                                        <strong>{{ $vs['version'] ?: '—' }}</strong>
+                                                        @if($vs['preferred']) <span class="label label-primary" style="font-size:9px;margin-left:4px">Preferred</span> @endif
+                                                    </td>
+                                                    <td>{{ ($vs['start'] ?: '?').' → '.($vs['end'] ?: 'Ongoing') }}</td>
+                                                    <td><span class="label {{ $vs['valid'] ? 'label-success' : 'label-default' }}">{{ $vs['valid'] ? 'Valid' : 'Expired' }}</span></td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            @endif
+                            @if(count($software['image_files']) > 0)
+                                <h5 style="font-size:12px;font-weight:600;margin:4px 0 6px">Firmware Image Files ({{ count($software['image_files']) }})</h5>
+                                <div class="table-responsive">
+                                    <table class="nb-table">
+                                        <thead><tr><th>Image File</th><th>Version</th><th>Size</th><th>Checksum</th><th class="text-right">Link</th></tr></thead>
+                                        <tbody>
+                                            @foreach($software['image_files'] as $imgf)
+                                                <tr>
+                                                    <td>
+                                                        @if($imgf['ui_url'] !== '')<a href="{{ $imgf['ui_url'] }}" target="_blank" rel="noopener"><strong>{{ $imgf['name'] }}</strong></a>@else<strong>{{ $imgf['name'] }}</strong>@endif
+                                                        @if($imgf['default_image']) <span class="label label-info" style="font-size:9px;margin-left:4px">Default</span> @endif
+                                                    </td>
+                                                    <td><code>{{ $imgf['version'] ?: '—' }}</code></td>
+                                                    <td>{{ $imgf['size'] ?: '—' }}</td>
+                                                    <td><code style="font-size:10px;word-break:break-all">{{ $imgf['checksum'] ?: '—' }}</code></td>
+                                                    <td class="text-right text-nowrap">
+                                                        @if($imgf['download_url'] !== '')
+                                                            <a href="{{ $imgf['download_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs"><i class="fa fa-download"></i> Image ↗</a>
+                                                        @else
+                                                            —
+                                                        @endif
+                                                    </td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
                             @endif
                         </div>
                     @endif

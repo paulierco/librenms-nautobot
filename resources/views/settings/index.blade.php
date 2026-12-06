@@ -71,6 +71,9 @@
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_power_console" value="1" {{ !empty($settings['enable_power_console']) ? 'checked' : '' }}> Power / PDU &amp; OOB Console</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_notes_changes" value="1" {{ !empty($settings['enable_notes_changes']) ? 'checked' : '' }}> Recent Notes &amp; Change Log</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_jobs" value="1" {{ !empty($settings['enable_jobs']) ? 'checked' : '' }}> Nautobot Jobs &amp; Playbook History</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_software_images" value="1" {{ !empty($settings['enable_software_images']) ? 'checked' : '' }}> Software Validation &amp; Firmware Image Files</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_approvals" value="1" {{ !empty($settings['enable_approvals']) ? 'checked' : '' }}> Pending Approvals Banner (Nautobot 3.x)</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_overview_widget" value="1" {{ !empty($settings['enable_overview_widget']) ? 'checked' : '' }}> Device Overview Summary Widget</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_vpn" value="1" {{ !empty($settings['enable_vpn']) ? 'checked' : '' }}> VPN Tunnels (Nautobot 3.x)</label>
                     </div>
                 </div>

@@ -506,6 +506,8 @@ final class NautobotDataService
         $enableNotesChanges = (bool) SettingsStore::get('enable_notes_changes', true);
         $enableVpn = (bool) SettingsStore::get('enable_vpn', false);
         $enableJobs = (bool) SettingsStore::get('enable_jobs', true);
+        $enableSoftwareImages = (bool) SettingsStore::get('enable_software_images', true);
+        $enableApprovals = (bool) SettingsStore::get('enable_approvals', true);
 
         $consolePorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid)) : [];
         $powerPorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid)) : [];
@@ -516,6 +518,8 @@ final class NautobotDataService
         $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
         $vpnTunnels = $enableVpn ? $this->fetchVpnTunnels($deviceUuid, $baseUrl) : ['enabled' => false, 'available' => false, 'items' => []];
         $jobHistory = $enableJobs ? $this->fetchDeviceJobResults($nb, $baseUrl) : ['enabled' => false, 'items' => []];
+        $software = $enableSoftwareImages ? $this->fetchSoftwareAndImages($nb, $baseUrl) : ['enabled' => false, 'status' => 'unknown', 'preferred_version' => '', 'validated_list' => [], 'image_files' => []];
+        $approvals = $enableApprovals ? $this->fetchPendingApprovals($deviceUuid, $baseUrl) : [];
         $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
         if (SettingsStore::get('enable_cables', true)) {
             $cables = $gqlBundle !== null ? ['enabled' => true, 'items' => $gqlBundle['cables']] : $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
@@ -543,6 +547,8 @@ final class NautobotDataService
             'vcPeers' => $vcPeers,
             'vpnTunnels' => $vpnTunnels,
             'jobHistory' => $jobHistory,
+            'software' => $software,
+            'approvals' => $approvals,
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
@@ -1077,6 +1083,198 @@ GQL;
             'items' => $items,
             'ui_url' => $baseUrl !== '' ? $baseUrl.'/plugins/golden-config/config-compliance/overview/?device_id='.$deviceUuid : '',
         ];
+    }
+
+    /**
+     * Fetch Validated / Preferred Software (DLM) and Software Image Files (DCIM) for switch firmware management.
+     *
+     * @param array<string, mixed> $nbDevice
+     * @return array<string, mixed>
+     */
+    private function fetchSoftwareAndImages(array $nbDevice, string $baseUrl): array
+    {
+        $validatedRaw = [];
+        $dtId = (string) ($nbDevice['device_type_id'] ?? '');
+        if ($dtId !== '') {
+            $vRes = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/', [
+                'device_types' => $dtId,
+                'depth' => 1,
+                'limit' => 20,
+            ]);
+            if (! $vRes['available']) {
+                $vRes = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/', [
+                    'device_type' => $dtId,
+                    'depth' => 1,
+                    'limit' => 20,
+                ]);
+            }
+            if ($vRes['available']) {
+                $validatedRaw = $vRes['items'];
+            }
+        }
+
+        $eval = self::evaluateSoftwareStatus(
+            (string) ($nbDevice['software_version'] ?? ''),
+            (string) ($nbDevice['software_version_id'] ?? ''),
+            $validatedRaw
+        );
+
+        // Fetch Software Image Files for current and/or preferred upgrade software version.
+        $swIds = array_values(array_unique(array_filter([
+            (string) ($nbDevice['software_version_id'] ?? ''),
+            (string) ($eval['preferred_version_id'] ?? ''),
+        ])));
+        $rawImages = [];
+        foreach ($swIds as $swId) {
+            $imgRes = $this->client->listEndpoint('/api/dcim/software-image-files/', [
+                'software_version' => $swId,
+                'depth' => 1,
+                'limit' => 15,
+            ]);
+            if ($imgRes['available']) {
+                foreach ($imgRes['items'] as $img) {
+                    $rawImages[] = $img;
+                }
+            }
+        }
+
+        return [
+            'enabled' => true,
+            'status' => $eval['status'],
+            'preferred_version' => $eval['preferred_version'],
+            'validated_list' => $eval['validated_list'],
+            'image_files' => self::normalizeSoftwareImages($rawImages, $baseUrl),
+        ];
+    }
+
+    /**
+     * Evaluate whether a device's current software version is Validated / Preferred or has an upgrade available.
+     *
+     * @param list<array<string, mixed>> $validatedRaw
+     * @return array{status:string,preferred_version:string,preferred_version_id:string,validated_list:list<array<string,mixed>>}
+     */
+    public static function evaluateSoftwareStatus(string $currentVersion, string $currentVersionId, array $validatedRaw): array
+    {
+        $list = [];
+        $isCurrentValid = false;
+        $preferredVersion = '';
+        $preferredVersionId = '';
+
+        foreach ($validatedRaw as $vs) {
+            if (! is_array($vs)) {
+                continue;
+            }
+            $sw = is_array($vs['software'] ?? null) ? $vs['software'] : [];
+            $ver = (string) ($sw['version'] ?? $sw['display'] ?? '');
+            $verId = (string) ($sw['id'] ?? '');
+            $preferred = ! empty($vs['preferred']);
+            $valid = array_key_exists('valid', $vs) ? (bool) $vs['valid'] : ! self::isDatePast((string) ($vs['end'] ?? ''));
+
+            if ($valid && (($currentVersionId !== '' && $verId === $currentVersionId)
+                || ($currentVersion !== '' && strcasecmp($ver, $currentVersion) === 0))) {
+                $isCurrentValid = true;
+            }
+            if ($valid && $preferred && $preferredVersion === '') {
+                $preferredVersion = $ver;
+                $preferredVersionId = $verId;
+            }
+
+            $list[] = [
+                'version' => $ver,
+                'preferred' => $preferred,
+                'valid' => $valid,
+                'start' => (string) ($vs['start'] ?? ''),
+                'end' => (string) ($vs['end'] ?? ''),
+            ];
+        }
+
+        $status = 'unknown';
+        if ($isCurrentValid) {
+            $status = ($preferredVersion !== '' && strcasecmp($preferredVersion, $currentVersion) !== 0)
+                ? 'upgrade_available'
+                : 'validated';
+        } elseif ($preferredVersion !== '' && $currentVersion !== '') {
+            $status = 'upgrade_available';
+        } elseif (count($list) > 0 && $currentVersion !== '') {
+            $status = 'unvalidated';
+        }
+
+        return [
+            'status' => $status,
+            'preferred_version' => $preferredVersion,
+            'preferred_version_id' => $preferredVersionId,
+            'validated_list' => $list,
+        ];
+    }
+
+    /**
+     * Normalize Nautobot DCIM Software Image Files for display.
+     *
+     * @param list<array<string, mixed>> $rawImages
+     * @return list<array<string, mixed>>
+     */
+    public static function normalizeSoftwareImages(array $rawImages, string $baseUrl): array
+    {
+        $seen = [];
+        $out = [];
+        foreach ($rawImages as $img) {
+            if (! is_array($img)) {
+                continue;
+            }
+            $id = (string) ($img['id'] ?? '');
+            $fname = (string) ($img['image_file_name'] ?? $img['display'] ?? '');
+            if ($fname === '' || isset($seen[$fname])) {
+                continue;
+            }
+            $seen[$fname] = true;
+            $bytes = isset($img['image_file_size']) && is_numeric($img['image_file_size']) ? (int) $img['image_file_size'] : 0;
+            $sizeStr = $bytes > 0 ? round($bytes / 1048576, 1).' MB' : '';
+            $algo = (string) ($img['hashing_algorithm'] ?? '');
+            $hash = (string) ($img['image_file_checksum'] ?? '');
+
+            $out[] = [
+                'name' => $fname,
+                'version' => (string) ($img['software_version']['version'] ?? $img['software_version']['display'] ?? ''),
+                'size' => $sizeStr,
+                'checksum' => $hash !== '' ? trim(($algo !== '' ? strtoupper($algo).': ' : '').$hash) : '',
+                'download_url' => (string) ($img['download_url'] ?? ''),
+                'default_image' => ! empty($img['default_image']),
+                'ui_url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/dcim/software-image-files/'.$id.'/' : '',
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Fetch pending Nautobot 3.x Approval Workflows targeting this device (gracefully skipped on 404).
+     *
+     * @return list<array{name:string,state:string,url:string}>
+     */
+    private function fetchPendingApprovals(string $deviceUuid, string $baseUrl): array
+    {
+        $res = $this->client->listEndpoint('/api/extras/approval-workflows/', [
+            'object_under_review_id' => $deviceUuid,
+            'limit' => 10,
+        ]);
+        if (! $res['available']) {
+            return [];
+        }
+        $out = [];
+        foreach ($res['items'] as $aw) {
+            $state = self::choiceLabel($aw['current_state'] ?? null);
+            if ($state !== '' && strcasecmp($state, 'Pending') !== 0) {
+                continue;
+            }
+            $id = (string) ($aw['id'] ?? '');
+            $out[] = [
+                'name' => (string) ($aw['display'] ?? $aw['approval_workflow_definition']['name'] ?? 'Pending Approval'),
+                'state' => $state !== '' ? $state : 'Pending',
+                'url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/extras/approval-workflows/'.$id.'/' : '',
+            ];
+        }
+
+        return $out;
     }
 
     /** @return array{enabled:bool,installed:bool,hardware:list<array<string,mixed>>,contracts:list<array<string,mixed>>,cves:list<array<string,mixed>>} */
@@ -1832,12 +2030,33 @@ GQL;
         $maintenances = $this->client->listEndpoint('/api/plugins/circuit-maintenance/circuit-maintenance/', ['limit' => 50]);
 
         $nonActiveDevices = [];
+        $filterLocations = [];
+        $filterRoles = [];
+        $filterTags = [];
         foreach ($devicesRes['items'] as $d) {
+            $normD = DeviceMatcher::normalizeDevice($d, $this->client->baseUrl());
+            if ($normD['location'] !== '') {
+                $filterLocations[$normD['location']] = true;
+            }
+            if ($normD['role'] !== '') {
+                $filterRoles[$normD['role']] = true;
+            }
+            foreach ($normD['tags'] as $tg) {
+                if (! empty($tg['name'])) {
+                    $filterTags[$tg['name']] = true;
+                }
+            }
             $st = (string) ($d['status']['name'] ?? $d['status']['label'] ?? '');
             if ($st !== '' && strcasecmp($st, 'Active') !== 0) {
-                $nonActiveDevices[] = DeviceMatcher::normalizeDevice($d, $this->client->baseUrl());
+                $nonActiveDevices[] = $normD;
             }
         }
+        $locList = array_keys($filterLocations);
+        $roleList = array_keys($filterRoles);
+        $tagList = array_keys($filterTags);
+        sort($locList);
+        sort($roleList);
+        sort($tagList);
 
         $hwEnriched = [];
         foreach ($hwNotices['items'] as $hw) {
@@ -1891,6 +2110,11 @@ GQL;
             'cves' => $cvesRes['items'],
             'maintenances' => $maintenances['items'],
             'audit' => $audit,
+            'filterOptions' => [
+                'locations' => $locList,
+                'roles' => $roleList,
+                'tags' => $tagList,
+            ],
             'fetchedAt' => gmdate('Y-m-d H:i:s').' UTC',
         ];
     }

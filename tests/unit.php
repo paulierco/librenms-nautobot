@@ -309,6 +309,21 @@ ok(count($jobHits) === 2 && $jobHits[0]['status'] === 'SUCCESS' && $jobHits[1]['
     && $jobHits[1]['url'] === 'https://nautobot.example.com/extras/job-results/jr-2/',
     'NautobotDataService::filterDeviceJobResults matches active & historical jobs/playbooks for this device');
 
+// Software Validation & Firmware Image Files tests.
+$swEval = NautobotDataService::evaluateSoftwareStatus('8.10.93.R03', 'sw-old', [
+    ['software' => ['id' => 'sw-old', 'version' => '8.10.93.R03'], 'preferred' => false, 'valid' => true, 'start' => '2025-01-01', 'end' => '2028-01-01'],
+    ['software' => ['id' => 'sw-new', 'version' => '8.10.105.R02'], 'preferred' => true, 'valid' => true, 'start' => '2026-06-01', 'end' => '2029-01-01'],
+]);
+ok($swEval['status'] === 'upgrade_available' && $swEval['preferred_version'] === '8.10.105.R02' && $swEval['preferred_version_id'] === 'sw-new',
+    'NautobotDataService::evaluateSoftwareStatus detects Preferred Upgrade availability');
+
+$swImages = NautobotDataService::normalizeSoftwareImages([
+    ['id' => 'img-1', 'image_file_name' => 'Uos.img', 'image_file_size' => 104857600, 'hashing_algorithm' => 'sha256', 'image_file_checksum' => 'abc123', 'default_image' => true, 'download_url' => 'https://repo.example/Uos.img', 'software_version' => ['version' => '8.10.105.R02']],
+], 'https://nautobot.example.com');
+ok(count($swImages) === 1 && $swImages[0]['name'] === 'Uos.img' && $swImages[0]['size'] === '100 MB'
+    && $swImages[0]['checksum'] === 'SHA256: abc123' && $swImages[0]['default_image'] === true,
+    'NautobotDataService::normalizeSoftwareImages formats firmware image filename, size, and checksum');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
