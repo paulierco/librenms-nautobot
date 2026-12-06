@@ -447,6 +447,36 @@ ok($slSame['label_a'] === 'CAB-042' && $slSame['label_b'] === 'CAB-042' && $slSa
     && $slDiff['label_a'] === 'A-101' && $slDiff['label_b'] === 'B-202' && $slDiff['has_distinct'] === true,
     'NautobotDataService::resolveCableSideLabels mirrors single-side labels and distinguishes A/B labels');
 
+// LLDP vs Nautobot cable audit comparison (matched, undocumented, mismatch).
+$lldpCmp = NautobotDataService::compareLldpToCables(
+    [
+        ['local_port' => '1/2/1A', 'remote_device' => 'switch0-1-primarie.bocsig', 'remote_port' => '2/49', 'protocol' => 'LLDP'],
+        ['local_port' => '1/1/9', 'remote_device' => 'ap-01.bocsig', 'remote_port' => 'eth0', 'protocol' => 'LLDP'],
+        ['local_port' => '1/1/5', 'remote_device' => 'switch-new.bocsig', 'remote_port' => 'Gi0/2', 'protocol' => 'CDP'],
+    ],
+    [
+        ['name' => '1/2/1A', 'remote' => 'switch0-1-primarie.bocsig : 2/49'],
+        ['name' => '1/1/5', 'remote' => 'wan-router-01.bocsig : Gi0/1'],
+    ]
+);
+ok($lldpCmp['matched'] === 1
+    && count($lldpCmp['undocumented']) === 1
+    && $lldpCmp['undocumented'][0]['local_port'] === '1/1/9'
+    && count($lldpCmp['mismatches']) === 1
+    && $lldpCmp['mismatches'][0]['local_port'] === '1/1/5',
+    'NautobotDataService::compareLldpToCables classifies matched, undocumented, and mismatched LLDP links');
+
+if (! class_exists(\Illuminate\Console\Command::class)) {
+    eval('namespace Illuminate\Console; class Command { public const SUCCESS = 0; public const FAILURE = 1; }');
+}
+require_once __DIR__.'/../src/Console/SyncStatusCommand.php';
+$muteList = \LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::parseStatusList('Planned,Maintenance,Decommissioning');
+ok(\LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::decideAlertAction('Maintenance', false, $muteList, false) === 'mute'
+    && \LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::decideAlertAction('Maintenance', true, $muteList, false) === 'noop'
+    && \LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::decideAlertAction('Active', true, $muteList, true) === 'unmute'
+    && \LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::decideAlertAction('Active', true, $muteList, false) === 'noop',
+    'SyncStatusCommand::decideAlertAction mutes non-active devices and only unmutes Active when opted in');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

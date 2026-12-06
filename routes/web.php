@@ -33,6 +33,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.cable.create');
 
+    Route::post('/device/{device}/nautobot/lldp-cable', [NautobotDeviceController::class, 'createLldpCable'])
+        ->whereNumber('device')
+        ->name('device.nautobot.lldp_cable.create');
+
+    Route::post('/device/{device}/nautobot/sync-drift', [NautobotDeviceController::class, 'syncDrift'])
+        ->whereNumber('device')
+        ->name('device.nautobot.sync_drift');
+
     Route::get('/device/{device}/nautobot/cable/{cableId}', [NautobotDeviceController::class, 'showCable'])
         ->whereNumber('device')
         ->where('cableId', '[a-f0-9-]{8,64}')

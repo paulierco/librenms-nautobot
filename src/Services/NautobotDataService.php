@@ -522,6 +522,16 @@ final class NautobotDataService
         return null;
     }
 
+    /** Normalize vendor interface prefixes (e.g. GigabitEthernet0/1 -> gi0/1) for resilient matching. */
+    private static function normalizeIfName(string $name): string
+    {
+        $s = strtolower(trim($name));
+        $s = preg_replace('/\b(twentyfivegige|hundredgige|fortygige|tengigabitethernet|gigabitethernet|fastethernet|ethernet)\b/', '', $s) ?? $s;
+        $s = preg_replace('/^(te|gi|fa|et|eth|xe|ge|hu|fo|twe|mgmt)\s*/', '$1', $s) ?? $s;
+
+        return trim($s, " \t-_");
+    }
+
     /**
      * Build a structured Cable + Connections + Lane Mapping model from Nautobot cable & trace data.
      * Supports both standard 1:1 cables and breakout / fanout cables (e.g. 1x4 Breakout).
@@ -986,6 +996,7 @@ final class NautobotDataService
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
+            'lldpAudit' => ! empty($cables['enabled']) ? $this->buildLldpCableAudit($lnmsDevice, $cables['items']) : ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => []],
             'goldenConfig' => $goldenConfig,
             'lifecycle' => $lifecycle,
             'drift' => $drift,
@@ -2392,6 +2403,229 @@ GQL;
         $this->forgetDeviceCache($lnmsDeviceId);
 
         return ['ok' => true, 'message' => 'Cable connected in Nautobot.'];
+    }
+
+    /**
+     * Compare LibreNMS's active LLDP/CDP neighbor table against documented Nautobot cables on this device.
+     *
+     * @param list<array<string, mixed>> $nbCables
+     * @return array{enabled:bool,matched:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>}
+     */
+    public function buildLldpCableAudit(object $lnmsDevice, array $nbCables): array
+    {
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($deviceId <= 0 || ! class_exists(\App\Models\Link::class)) {
+            return ['enabled' => true, 'matched' => 0, 'undocumented' => [], 'mismatches' => []];
+        }
+
+        try {
+            $links = \App\Models\Link::query()
+                ->where('local_device_id', $deviceId)
+                ->where('active', 1)
+                ->with([
+                    'port:port_id,ifName,ifDescr',
+                    'remoteDevice:device_id,hostname,sysName',
+                    'remotePort:port_id,ifName,ifDescr',
+                ])
+                ->get();
+        } catch (Throwable) {
+            return ['enabled' => true, 'matched' => 0, 'undocumented' => [], 'mismatches' => []];
+        }
+
+        $lldpRows = [];
+        $seen = [];
+        foreach ($links as $lnk) {
+            $localPort = trim((string) ($lnk->port?->ifName ?: $lnk->port?->ifDescr ?: ''));
+            $remoteDev = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
+            $remotePort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remotePort?->ifDescr ?: $lnk->remote_port ?: ''));
+            if ($localPort === '' || $remoteDev === '' || $remotePort === '') {
+                continue;
+            }
+            $dedupKey = strtolower($localPort.'|'.$remoteDev.'|'.$remotePort);
+            if (isset($seen[$dedupKey])) {
+                continue;
+            }
+            $seen[$dedupKey] = true;
+
+            $localPortId = (int) ($lnk->local_port_id ?? 0);
+            $remoteDevId = (int) ($lnk->remote_device_id ?? 0);
+            $remotePortId = (int) ($lnk->remote_port_id ?? 0);
+            $lldpRows[] = [
+                'local_port' => $localPort,
+                'local_port_url' => $localPortId > 0 ? '/device/device='.$deviceId.'/tab=port/port='.$localPortId.'/' : '',
+                'remote_device' => $remoteDev,
+                'remote_device_url' => $remoteDevId > 0 ? '/device/device='.$remoteDevId.'/' : '',
+                'remote_port' => $remotePort,
+                'remote_port_url' => ($remoteDevId > 0 && $remotePortId > 0) ? '/device/device='.$remoteDevId.'/tab=port/port='.$remotePortId.'/' : '',
+                'protocol' => strtoupper(trim((string) ($lnk->protocol ?: 'LLDP'))),
+            ];
+        }
+
+        $cmp = self::compareLldpToCables($lldpRows, $nbCables);
+        $cmp['enabled'] = true;
+
+        return $cmp;
+    }
+
+    /**
+     * Pure comparison of LLDP/CDP neighbor rows against documented Nautobot cables.
+     *
+     * @param list<array<string, string>> $lldpRows
+     * @param list<array<string, mixed>>  $nbCables
+     * @return array{matched:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>}
+     */
+    public static function compareLldpToCables(array $lldpRows, array $nbCables): array
+    {
+        $cablesByPort = [];
+        foreach ($nbCables as $cb) {
+            $ifName = trim((string) ($cb['name'] ?? ''));
+            if ($ifName === '') {
+                continue;
+            }
+            $cablesByPort[self::normalizeIfName($ifName)] = $cb;
+        }
+
+        $matched = 0;
+        $undocumented = [];
+        $mismatches = [];
+
+        foreach ($lldpRows as $row) {
+            $localKey = self::normalizeIfName($row['local_port']);
+            $nb = $cablesByPort[$localKey] ?? null;
+            if ($nb === null) {
+                $undocumented[] = $row;
+                continue;
+            }
+
+            $nbRemote = trim((string) ($nb['remote'] ?? ''));
+            $nbDev = '';
+            $nbPort = '';
+            if (str_contains($nbRemote, ' : ')) {
+                [$nbDev, $nbPort] = array_map('trim', explode(' : ', $nbRemote, 2));
+            } elseif ($nbRemote !== '') {
+                $nbDev = $nbRemote;
+            }
+
+            $lldpDevShort = strtolower(explode('.', $row['remote_device'])[0]);
+            $nbDevShort = strtolower(explode('.', $nbDev)[0]);
+            $devMatches = $nbDevShort !== '' && ($nbDevShort === $lldpDevShort || str_contains($nbDevShort, $lldpDevShort) || str_contains($lldpDevShort, $nbDevShort));
+            $portMatches = $nbPort === '' || self::normalizeIfName($nbPort) === self::normalizeIfName($row['remote_port']);
+
+            if ($devMatches && $portMatches) {
+                $matched++;
+            } else {
+                $row['nautobot_remote'] = $nbRemote !== '' ? $nbRemote : 'Documented (unknown peer)';
+                $mismatches[] = $row;
+            }
+        }
+
+        return [
+            'matched' => $matched,
+            'undocumented' => $undocumented,
+            'mismatches' => $mismatches,
+        ];
+    }
+
+    /**
+     * 1-click create a Nautobot Cable from an undocumented LibreNMS LLDP/CDP neighbor.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function createCableFromLldp(
+        object $lnmsDevice,
+        string $localIfName,
+        string $remoteDeviceName,
+        string $remotePortName,
+        string $protocol = 'LLDP'
+    ): array {
+        $localIfName = trim($localIfName);
+        $remoteDeviceName = trim($remoteDeviceName);
+        $remotePortName = trim($remotePortName);
+        if ($localIfName === '' || $remoteDeviceName === '' || $remotePortName === '') {
+            return ['ok' => false, 'message' => 'Missing local interface, remote device, or remote port.'];
+        }
+
+        $localMatch = $this->matcher->find($lnmsDevice);
+        if ($localMatch['device'] === null) {
+            return ['ok' => false, 'message' => 'Local device not found in Nautobot.'];
+        }
+        $localDevUuid = (string) ($localMatch['device']['id'] ?? '');
+        $localDevName = (string) ($localMatch['device']['name'] ?? $lnmsDevice->hostname ?? '');
+
+        $localIfs = $this->listInterfaces($localDevUuid, 300);
+        $localIf = self::matchInterface($localIfs['items'], $localIfName, '');
+        if ($localIf === null || empty($localIf['id'])) {
+            return ['ok' => false, 'message' => "Local interface '{$localIfName}' not found on {$localDevName} in Nautobot."];
+        }
+        if (! empty($localIf['cable'])) {
+            return ['ok' => false, 'message' => "Local interface '{$localIfName}' already has a cable in Nautobot."];
+        }
+
+        // Resolve remote device in Nautobot (exact name, short name before first dot, or case-insensitive search).
+        $remoteStub = (object) ['hostname' => $remoteDeviceName, 'sysName' => $remoteDeviceName, 'ip' => '', 'serial' => ''];
+        $remoteMatch = $this->matcher->find($remoteStub);
+        if ($remoteMatch['device'] === null) {
+            return ['ok' => false, 'message' => "Remote device '{$remoteDeviceName}' not found in Nautobot."];
+        }
+        $remoteDevUuid = (string) ($remoteMatch['device']['id'] ?? '');
+        $remoteNbName = (string) ($remoteMatch['device']['name'] ?? $remoteDeviceName);
+
+        $remoteIfs = $this->listInterfaces($remoteDevUuid, 300);
+        $remoteIf = self::matchInterface($remoteIfs['items'], $remotePortName, '');
+        if ($remoteIf === null || empty($remoteIf['id'])) {
+            return ['ok' => false, 'message' => "Remote interface '{$remotePortName}' not found on {$remoteNbName} in Nautobot."];
+        }
+        if (! empty($remoteIf['cable'])) {
+            return ['ok' => false, 'message' => "Remote interface '{$remotePortName}' on {$remoteNbName} already has a cable in Nautobot."];
+        }
+
+        $protoTag = strtoupper(trim($protocol)) ?: 'LLDP';
+        $label = "{$protoTag}: {$localDevName} {$localIfName} <-> {$remoteNbName} {$remotePortName}";
+
+        return $this->createCable([
+            'termination_a_type' => 'dcim.interface',
+            'termination_a_id' => (string) $localIf['id'],
+            'termination_b_type' => 'dcim.interface',
+            'termination_b_id' => (string) $remoteIf['id'],
+            'label' => $label,
+            'status' => 'Connected',
+        ], (int) ($lnmsDevice->device_id ?? 0));
+    }
+
+    /**
+     * Push a live LibreNMS discovered field (device serial or port description) into Nautobot to reconcile drift.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function syncDriftToNautobot(object $lnmsDevice, string $field, ?string $interfaceId = null, ?string $value = null): array
+    {
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($field === 'serial') {
+            $liveSerial = trim((string) ($value !== null && $value !== '' ? $value : ($lnmsDevice->serial ?? '')));
+            if ($liveSerial === '') {
+                return ['ok' => false, 'message' => 'No live serial number available in LibreNMS.'];
+            }
+
+            return $this->updateDeviceDetails($lnmsDevice, ['serial' => $liveSerial]);
+        }
+
+        if ($field === 'port_description') {
+            $ifUuid = trim((string) $interfaceId);
+            if ($ifUuid === '') {
+                return ['ok' => false, 'message' => 'Missing Nautobot interface ID.'];
+            }
+            $res = $this->client->patch('/api/dcim/interfaces/'.rawurlencode($ifUuid).'/', [
+                'description' => trim((string) $value),
+            ]);
+            if (! $res['ok']) {
+                return ['ok' => false, 'message' => $res['error'] ?? 'Failed to sync port description to Nautobot'];
+            }
+            $this->forgetDeviceCache($deviceId);
+
+            return ['ok' => true, 'message' => 'Port description synced from LibreNMS to Nautobot.'];
+        }
+
+        return ['ok' => false, 'message' => 'Unsupported drift sync field: '.$field];
     }
 
     /**

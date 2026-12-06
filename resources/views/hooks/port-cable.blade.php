@@ -65,8 +65,40 @@
                     <span class="nbp-pill" style="background:{{ $pd['severity'] === 'danger' ? '#dc2626' : '#d97706' }};color:#fff;margin-left:6px">
                         {{ $pd['field'] }}: Nautobot "{{ $pd['nautobot'] }}" vs. Live "{{ $pd['librenms'] }}"
                     </span>
+                    @if($canWriteCable && strcasecmp((string) $pd['field'], 'Description') === 0 && !empty($info['interface']['id']))
+                        <button type="button" class="btn btn-default btn-xs" style="margin-left:6px" id="nbp-sync-desc" data-nbp-if-id="{{ $info['interface']['id'] }}" data-nbp-val="{{ $pd['librenms'] }}"><i class="fa fa-upload"></i> Push to Nautobot</button>
+                    @endif
                 @endforeach
+                <span id="nbp-sync-msg" style="margin-left:8px;font-size:11px" hidden></span>
             </div>
+            @if($canWriteCable && !empty($info['interface']['id']))
+                <script>
+                (function(){
+                    const btn = document.getElementById('nbp-sync-desc');
+                    if (!btn) return;
+                    const ep = @json(url('/device/'.($port->device_id ?? 0).'/nautobot/sync-drift'));
+                    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    btn.addEventListener('click', async () => {
+                        const msg = document.getElementById('nbp-sync-msg');
+                        btn.disabled = true;
+                        if (msg) { msg.hidden = false; msg.textContent = 'Pushing to Nautobot…'; }
+                        try {
+                            const r = await fetch(ep, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+                                body: JSON.stringify({ field: 'port_description', interface_id: btn.dataset.nbpIfId, value: btn.dataset.nbpVal }),
+                            });
+                            const d = await r.json();
+                            if (!r.ok || !d.ok) throw new Error(d.message || 'Sync failed');
+                            window.location.reload();
+                        } catch (e) {
+                            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + String(e.message || 'Error') + '</span>'; }
+                            btn.disabled = false;
+                        }
+                    });
+                })();
+                </script>
+            @endif
         @endif
 
         {{-- WAN / ISP Circuit Context on this Port --}}

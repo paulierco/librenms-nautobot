@@ -88,6 +88,39 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
+    /** 1-click document an undocumented LLDP/CDP neighbor as a Nautobot Cable. */
+    public function createLldpCable(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables');
+
+        $res = $service->createCableFromLldp(
+            $device,
+            (string) $request->input('local_interface', ''),
+            (string) $request->input('remote_device', ''),
+            (string) $request->input('remote_port', ''),
+            (string) $request->input('protocol', 'lldp')
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Push a live LibreNMS discovered field (serial or port description) into Nautobot to reconcile drift. */
+    public function syncDrift(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $field = strtolower(trim((string) $request->input('field', '')));
+        $scope = $field === 'port_description' ? 'cables' : 'device_rack';
+        $this->authorizeWrite($device, $request, $scope);
+
+        $res = $service->syncDriftToNautobot(
+            $device,
+            $field,
+            $request->has('interface_id') ? (string) $request->input('interface_id', '') : null,
+            $request->has('value') ? (string) $request->input('value', '') : null
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
     /** Fetch full cable details including Side A / Side B (and breakout) terminations. */
     public function showCable(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
     {

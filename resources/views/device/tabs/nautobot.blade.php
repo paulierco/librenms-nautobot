@@ -23,6 +23,7 @@
     $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
+    $lldpAudit = $data['lldpAudit'] ?? ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => []];
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
@@ -133,9 +134,15 @@
                             <strong><i class="fa fa-exchange"></i> Source-of-Truth Drift Detected ({{ count($drift) }}):</strong>
                             <ul style="margin:4px 0 0 18px;padding:0;font-size:12px">
                                 @foreach($drift as $d)
-                                    <li><strong>{{ $d['field'] }}:</strong> Nautobot has <code>{{ $d['nautobot'] }}</code> vs LibreNMS <code>{{ $d['librenms'] }}</code></li>
+                                    <li style="margin-bottom:3px">
+                                        <strong>{{ $d['field'] }}:</strong> Nautobot has <code>{{ $d['nautobot'] }}</code> vs LibreNMS <code>{{ $d['librenms'] }}</code>
+                                        @if($wDevice && strcasecmp((string) $d['field'], 'Serial') === 0 && trim((string) $d['librenms']) !== '' && trim((string) $d['librenms']) !== '—')
+                                            <button type="button" class="btn btn-default btn-xs" style="margin-left:6px" data-nb-sync-drift="serial" data-nb-sync-val="{{ $d['librenms'] }}"><i class="fa fa-upload"></i> Push to Nautobot</button>
+                                        @endif
+                                    </li>
                                 @endforeach
                             </ul>
+                            <div id="nb-drift-msg" style="font-size:11px;margin-top:4px" hidden></div>
                         </div>
                     @endif
 
@@ -1139,6 +1146,93 @@
                             @endif
                         </div>
                     @endif
+                    @php
+                        $lldpUndoc = $lldpAudit['undocumented'] ?? [];
+                        $lldpMis = $lldpAudit['mismatches'] ?? [];
+                        $lldpMatched = (int) ($lldpAudit['matched'] ?? 0);
+                        $lldpTotal = $lldpMatched + count($lldpUndoc) + count($lldpMis);
+                    @endphp
+                    @if(!empty($lldpAudit['enabled']) && $lldpTotal > 0)
+                        <div class="nb-card" id="nb-lldp-audit-card">
+                            <h4>
+                                <span><i class="fa fa-code-fork"></i> LLDP / CDP vs. Nautobot Cable Audit</span>
+                                <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                                    <span class="label label-success">{{ $lldpMatched }} matched</span>
+                                    @if(count($lldpUndoc) > 0)<span class="label label-warning">{{ count($lldpUndoc) }} undocumented</span>@endif
+                                    @if(count($lldpMis) > 0)<span class="label label-danger">{{ count($lldpMis) }} mismatched</span>@endif
+                                </span>
+                            </h4>
+                            <div id="nb-lldp-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
+                            @if(count($lldpUndoc) === 0 && count($lldpMis) === 0)
+                                <p class="text-muted" style="font-size:12px;margin:0">All {{ $lldpMatched }} active LLDP/CDP neighbor(s) match documented Nautobot cables.</p>
+                            @else
+                                @if(count($lldpUndoc) > 0)
+                                    <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:4px">Undocumented Live Links (discovered via LLDP/CDP, missing in Nautobot)</div>
+                                    <div class="table-responsive" style="margin-bottom:{{ count($lldpMis) > 0 ? '12px' : '0' }}">
+                                        <table class="nb-table">
+                                            <thead><tr><th>Local Interface</th><th>Protocol</th><th>Discovered Neighbor</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
+                                            <tbody>
+                                                @foreach($lldpUndoc as $ul)
+                                                    <tr>
+                                                        <td>
+                                                            @if(!empty($ul['local_port_url']))
+                                                                <a href="{{ url($ul['local_port_url']) }}"><code>{{ $ul['local_port'] }}</code></a>
+                                                            @else
+                                                                <code>{{ $ul['local_port'] }}</code>
+                                                            @endif
+                                                        </td>
+                                                        <td><span class="label label-default">{{ $ul['protocol'] }}</span></td>
+                                                        <td>
+                                                            @if(!empty($ul['remote_device_url']))
+                                                                <a href="{{ url($ul['remote_device_url']) }}"><strong>{{ $ul['remote_device'] }}</strong></a>
+                                                            @else
+                                                                <strong>{{ $ul['remote_device'] }}</strong>
+                                                            @endif
+                                                            <span class="text-muted"> : </span>
+                                                            @if(!empty($ul['remote_port_url']))
+                                                                <a href="{{ url($ul['remote_port_url']) }}"><code>{{ $ul['remote_port'] }}</code></a>
+                                                            @else
+                                                                <code>{{ $ul['remote_port'] }}</code>
+                                                            @endif
+                                                        </td>
+                                                        @if($wCables)
+                                                            <td class="text-right text-nowrap">
+                                                                <button type="button" class="btn btn-success btn-xs"
+                                                                    data-nb-lldp-doc
+                                                                    data-nb-local-if="{{ $ul['local_port'] }}"
+                                                                    data-nb-remote-dev="{{ $ul['remote_device'] }}"
+                                                                    data-nb-remote-port="{{ $ul['remote_port'] }}"
+                                                                    data-nb-proto="{{ $ul['protocol'] }}">
+                                                                    <i class="fa fa-plus"></i> Document in Nautobot
+                                                                </button>
+                                                            </td>
+                                                        @endif
+                                                    </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                @endif
+                                @if(count($lldpMis) > 0)
+                                    <div style="font-size:11px;font-weight:700;color:#dc2626;text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
+                                    <div class="table-responsive">
+                                        <table class="nb-table">
+                                            <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th></tr></thead>
+                                            <tbody>
+                                                @foreach($lldpMis as $ml)
+                                                    <tr>
+                                                        <td><code>{{ $ml['local_port'] }}</code></td>
+                                                        <td>{{ $ml['nautobot_remote'] ?? '—' }}</td>
+                                                        <td><strong>{{ $ml['remote_device'] }}</strong> : <code>{{ $ml['remote_port'] }}</code> <span class="label label-default" style="font-size:9px">{{ $ml['protocol'] }}</span></td>
+                                                    </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                @endif
+                            @endif
+                        </div>
+                    @endif
                     </div>
 
                     <div class="nb-pane" data-nb-pane="automation" hidden>
@@ -1531,6 +1625,59 @@
     const cableBase = @json(url('/device/'.$device->device_id.'/nautobot/cable'));
     const cableOptionsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/cable-options'));
     const peerPortsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/peer-ports'));
+    const lldpCableEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable'));
+    const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
+
+    // 1-click Document LLDP/CDP link in Nautobot + 1-click Drift Push
+    root.addEventListener('click', async (e) => {
+        const docBtn = e.target.closest ? e.target.closest('[data-nb-lldp-doc]') : null;
+        if (docBtn) {
+            const msg = document.getElementById('nb-lldp-msg');
+            docBtn.disabled = true;
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span>Creating cable in Nautobot…</span>'; }
+            try {
+                const resp = await fetch(lldpCableEndpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({
+                        local_interface: docBtn.dataset.nbLocalIf || '',
+                        remote_device: docBtn.dataset.nbRemoteDev || '',
+                        remote_port: docBtn.dataset.nbRemotePort || '',
+                        protocol: docBtn.dataset.nbProto || 'LLDP',
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Failed to document cable');
+                window.location.reload();
+            } catch (err) {
+                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+                docBtn.disabled = false;
+            }
+            return;
+        }
+        const driftBtn = e.target.closest ? e.target.closest('[data-nb-sync-drift]') : null;
+        if (driftBtn) {
+            const msg = document.getElementById('nb-drift-msg');
+            driftBtn.disabled = true;
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span>Pushing live value to Nautobot…</span>'; }
+            try {
+                const resp = await fetch(syncDriftEndpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({
+                        field: driftBtn.dataset.nbSyncDrift || '',
+                        value: driftBtn.dataset.nbSyncVal || '',
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Sync failed');
+                window.location.reload();
+            } catch (err) {
+                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+                driftBtn.disabled = false;
+            }
+        }
+    });
 
     // Connect New Cable (Nautobot-style Side A <-> Side B form)
     const ccForm = document.getElementById('nb-connect-cable-form');

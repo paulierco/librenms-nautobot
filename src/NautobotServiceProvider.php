@@ -12,6 +12,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Nautobot\Console\SyncLocationsCommand;
 use LibreNMS\Plugins\Nautobot\Console\SyncMaintenanceCommand;
+use LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotDeviceOverview;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotMenu;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotPortTab;
@@ -50,7 +51,7 @@ final class NautobotServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncMaintenanceCommand::class, SyncLocationsCommand::class]);
+            $this->commands([SyncMaintenanceCommand::class, SyncLocationsCommand::class, SyncStatusCommand::class]);
         }
     }
 
