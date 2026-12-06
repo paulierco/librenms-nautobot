@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.1
+
+- **Separate Device & Port LibreNMS Links on Connected Endpoints:**
+  - Clicking the peer **device name** (`switch0-1-primarie.bocsig`) now opens its LibreNMS **Device** page (`/device/device=<id>/`), while clicking the **port** (`2/49`) opens its LibreNMS **Port** page (`/device/device=<id>/tab=port/port=<port_id>/`) across the Cables table, vertical Cable Trace, and Breakout Fan-Out cards.
+
 ## v1.6.0
 
 - **Nautobot-Style `+ Connect Cable` Form Directly in LibreNMS (Write Mode):**

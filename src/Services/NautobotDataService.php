@@ -90,20 +90,28 @@ final class NautobotDataService
                 if (($br['device'] ?? '') === '' && ! empty($br['device_id'])) {
                     $br['device'] = $this->resolveDeviceNameById((string) $br['device_id']);
                 }
-                $br['lnms_url'] = ! empty($br['connected']) ? self::resolveLocalEndpointUrl((string) ($br['device'] ?? ''), (string) ($br['port'] ?? '')) : '';
+                $brLinks = ! empty($br['connected']) ? self::resolveLocalEndpointLinks((string) ($br['device'] ?? ''), (string) ($br['port'] ?? '')) : ['device_url' => '', 'port_url' => ''];
+                $br['device_url'] = $brLinks['device_url'];
+                $br['port_url'] = $brLinks['port_url'];
             }
             unset($br);
-            $hop['near_lnms_url'] = self::resolveLocalEndpointUrl((string) ($hop['near_device'] ?? ''), (string) ($hop['near_port'] ?? ''));
-            $hop['far_lnms_url'] = self::resolveLocalEndpointUrl((string) ($hop['far_device'] ?? ''), (string) ($hop['far_port'] ?? ''));
+            $nearLinks = self::resolveLocalEndpointLinks((string) ($hop['near_device'] ?? ''), (string) ($hop['near_port'] ?? ''));
+            $farLinks = self::resolveLocalEndpointLinks((string) ($hop['far_device'] ?? ''), (string) ($hop['far_port'] ?? ''));
+            $hop['near_device_url'] = $nearLinks['device_url'];
+            $hop['near_port_url'] = $nearLinks['port_url'];
+            $hop['far_device_url'] = $farLinks['device_url'];
+            $hop['far_port_url'] = $farLinks['port_url'];
 
             // Detect Nautobot 3.2 breakout / fan-out cables (1x4, 1x8, etc.) if /trace/ returned only a single branch.
             if (empty($hop['incomplete']) && ! empty($hop['cable_id']) && count($hop['far_branches']) <= 1) {
                 $breakout = $this->fetchBreakoutBranches((string) $hop['cable_id']);
                 if ($breakout !== null && count($breakout['branches']) > 1) {
                     foreach ($breakout['branches'] as &$bBr) {
-                        $bBr['lnms_url'] = ! empty($bBr['connected'])
-                            ? self::resolveLocalEndpointUrl((string) ($bBr['device'] ?? ''), (string) ($bBr['port'] ?? ''))
-                            : '';
+                        $bLinks = ! empty($bBr['connected'])
+                            ? self::resolveLocalEndpointLinks((string) ($bBr['device'] ?? ''), (string) ($bBr['port'] ?? ''))
+                            : ['device_url' => '', 'port_url' => ''];
+                        $bBr['device_url'] = $bLinks['device_url'];
+                        $bBr['port_url'] = $bLinks['port_url'];
                     }
                     unset($bBr);
                     $hop['far_branches'] = $breakout['branches'];
@@ -2830,33 +2838,43 @@ GQL;
     private function enrichCablesWithLocalLinks(array $items): array
     {
         foreach ($items as &$item) {
-            $item['remote_lnms_url'] = '';
+            $item['remote_device_name'] = '';
+            $item['remote_port_name'] = '';
+            $item['remote_device_url'] = '';
+            $item['remote_port_url'] = '';
             $remote = trim((string) ($item['remote'] ?? ''));
             if ($remote === '' || ! str_contains($remote, ' : ')) {
                 continue;
             }
             [$peerDev, $peerPort] = array_map('trim', explode(' : ', $remote, 2));
-            $item['remote_lnms_url'] = self::resolveLocalEndpointUrl($peerDev, $peerPort);
+            $links = self::resolveLocalEndpointLinks($peerDev, $peerPort);
+            $item['remote_device_name'] = $peerDev;
+            $item['remote_port_name'] = $peerPort;
+            $item['remote_device_url'] = $links['device_url'];
+            $item['remote_port_url'] = $links['port_url'];
         }
         unset($item);
 
         return $items;
     }
 
-    private static function resolveLocalEndpointUrl(string $peerDev, string $peerPort = ''): string
+    /** @return array{device_url:string,port_url:string} */
+    private static function resolveLocalEndpointLinks(string $peerDev, string $peerPort = ''): array
     {
         $devId = self::lookupLocalDeviceId($peerDev);
         if ($devId === null) {
-            return '';
+            return ['device_url' => '', 'port_url' => ''];
         }
+        $deviceUrl = '/device/device='.$devId.'/';
+        $portUrl = '';
         if ($peerPort !== '') {
             $portId = self::lookupLocalPortId($devId, $peerPort);
             if ($portId !== null) {
-                return '/device/device='.$devId.'/tab=port/port='.$portId.'/';
+                $portUrl = '/device/device='.$devId.'/tab=port/port='.$portId.'/';
             }
         }
 
-        return '/device/device='.$devId.'/';
+        return ['device_url' => $deviceUrl, 'port_url' => $portUrl];
     }
 
     private static function lookupLocalDeviceUrl(string $nbDeviceName): string

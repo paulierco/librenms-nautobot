@@ -993,8 +993,16 @@
                                                     </td>
                                                     <td>{{ trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : '')) ?: '—' }}</td>
                                                     <td>
-                                                        @if(!empty($cb['remote_lnms_url']))
-                                                            <a href="{{ url($cb['remote_lnms_url']) }}" title="Open peer in LibreNMS"><strong>{{ $cb['remote'] }}</strong></a>
+                                                        @if(!empty($cb['remote_device_url']) && !empty($cb['remote_device_name']))
+                                                            <a href="{{ url($cb['remote_device_url']) }}" title="Open device in LibreNMS"><strong>{{ $cb['remote_device_name'] }}</strong></a>
+                                                            @if(!empty($cb['remote_port_name']))
+                                                                <span class="text-muted"> : </span>
+                                                                @if(!empty($cb['remote_port_url']))
+                                                                    <a href="{{ url($cb['remote_port_url']) }}" title="Open port in LibreNMS"><code>{{ $cb['remote_port_name'] }}</code></a>
+                                                                @else
+                                                                    <code>{{ $cb['remote_port_name'] }}</code>
+                                                                @endif
+                                                            @endif
                                                         @else
                                                             <strong>{{ $cb['remote'] ?: '—' }}</strong>
                                                         @endif
@@ -1935,9 +1943,9 @@
                 traceBox.innerHTML = '<strong>Trace (' + esc(ifName) + '):</strong> No cable path segments returned.';
                 return;
             }
-            const renderNode = (dev, port, sub, isOrigin, lnmsUrl) => {
-                const devHtml = dev ? (lnmsUrl ? `<div class="nb-vt-dev"><a href="${esc(lnmsUrl)}" title="Open in LibreNMS">${esc(dev)}</a></div>` : `<div class="nb-vt-dev">${esc(dev)}</div>`) : '';
-                const portHtml = lnmsUrl && !isOrigin ? `<a href="${esc(lnmsUrl)}" style="color:inherit;text-decoration:underline">${esc(port)}</a>` : esc(port);
+            const renderNode = (dev, port, sub, isOrigin, devUrl, portUrl) => {
+                const devHtml = dev ? (devUrl ? `<div class="nb-vt-dev"><a href="${esc(devUrl)}" title="Open device in LibreNMS">${esc(dev)}</a></div>` : `<div class="nb-vt-dev">${esc(dev)}</div>`) : '';
+                const portHtml = portUrl && !isOrigin ? `<a href="${esc(portUrl)}" title="Open port in LibreNMS" style="color:inherit;text-decoration:underline">${esc(port)}</a>` : esc(port);
                 return `<div class="nb-vt-node">
                     ${devHtml}
                     <div class="nb-vt-port${isOrigin ? ' origin' : ''}">
@@ -1992,8 +2000,8 @@
                                 <div style="padding:10px 8px;border:1px dashed var(--nb-border);border-radius:7px;font-size:11px;font-weight:700;color:#d97706">Unconnected</div>
                             </div>`;
                         }
-                        const brDev = br.device ? (br.lnms_url ? `<div class="nb-vt-dev" style="margin-top:5px"><a href="${esc(br.lnms_url)}" title="Open in LibreNMS">${esc(br.device)}</a></div>` : `<div class="nb-vt-dev" style="margin-top:5px">${esc(br.device)}</div>`) : '';
-                        const brPort = br.lnms_url ? `<a href="${esc(br.lnms_url)}" style="color:inherit;text-decoration:underline">${esc(br.port)}</a>` : esc(br.port);
+                        const brDev = br.device ? (br.device_url ? `<div class="nb-vt-dev" style="margin-top:5px"><a href="${esc(br.device_url)}" title="Open device in LibreNMS">${esc(br.device)}</a></div>` : `<div class="nb-vt-dev" style="margin-top:5px">${esc(br.device)}</div>`) : '';
+                        const brPort = br.port_url ? `<a href="${esc(br.port_url)}" title="Open port in LibreNMS" style="color:inherit;text-decoration:underline">${esc(br.port)}</a>` : esc(br.port);
                         return `<div style="text-align:center;min-width:140px;flex:1">
                             <div style="font-size:10px;font-weight:700;color:var(--nb-muted);margin-bottom:4px">${esc(br.slot)}</div>
                             <div class="nb-vt-node" style="min-width:0;max-width:none;padding:7px 8px">
@@ -2011,7 +2019,7 @@
                         <div style="text-align:center;margin-top:10px;font-size:11px;color:var(--nb-muted);font-weight:600">Breakout fan-out — ${n} branches</div>
                     </div>`;
                 } else {
-                    html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false, h.far_lnms_url || '');
+                    html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false, h.far_device_url || '', h.far_port_url || '');
                 }
             });
             if (hasIncomplete) {
