@@ -139,20 +139,60 @@ final class NautobotDataService
     /**
      * Inspect a Nautobot Cable (and Nautobot 3.2 cable-terminations / breakout lanes) to return all Side B branches.
      *
-     * @return array{cable_kind:string,cable_color:string,cable_status:string,branches:list<array{slot:string,device:string,port:string,sub:string,connected:bool}>}|null
+     * @return array{cable_kind:string,cable_color:string,cable_status:string,branches:list<array{slot:string,connector:int,device:string,device_id:string,port:string,sub:string,termination_type:string,termination_id:string,link_id:string,connected:bool}>}|null
      */
     private function fetchBreakoutBranches(string $cableId): ?array
+    {
+        $detail = $this->loadCableWithTerminations($cableId);
+        if ($detail === null || ! $detail['is_breakout']) {
+            return null;
+        }
+        $kind = $detail['cable_type'] !== '' ? $detail['cable_type'] : $detail['type'];
+
+        return [
+            'cable_kind' => $kind !== '' ? $kind : ('1x'.count($detail['side_b']).' Breakout'),
+            'cable_color' => $detail['color'],
+            'cable_status' => $detail['status'],
+            'branches' => $detail['side_b'],
+        ];
+    }
+
+    /**
+     * Public wrapper returning full cable metadata + Side A / Side B terminations for the inline Edit Cable UI.
+     *
+     * @return array{ok:bool,cable?:array<string,mixed>,message?:string}
+     */
+    public function fetchCableDetail(string $cableId): array
+    {
+        $detail = $this->loadCableWithTerminations($cableId);
+        if ($detail === null) {
+            return ['ok' => false, 'message' => 'Could not load cable details from Nautobot.'];
+        }
+
+        return ['ok' => true, 'cable' => $detail];
+    }
+
+    /**
+     * Load a Nautobot Cable with resolved Side A and Side B terminations (supports standard 1:1 and Nautobot 3.2 breakout cables).
+     *
+     * @return array{id:string,label:string,type:string,cable_type:string,color:string,length:string,length_unit:string,status:string,url:string,is_breakout:bool,side_a:array<string,mixed>,side_b:list<array<string,mixed>>}|null
+     */
+    private function loadCableWithTerminations(string $cableId): ?array
     {
         $cRes = $this->client->get('/api/dcim/cables/'.rawurlencode($cableId).'/', ['depth' => 1]);
         if (! $cRes['ok'] || ! is_array($cRes['data'])) {
             return null;
         }
         $cab = $cRes['data'];
-        $cableKind = self::choiceLabel($cab['cable_type'] ?? $cab['type'] ?? null);
+        $cableTypeLabel = self::choiceLabel($cab['cable_type'] ?? null);
+        $typeLabel = self::choiceLabel($cab['type'] ?? null);
+        $cableKind = $cableTypeLabel !== '' ? $cableTypeLabel : $typeLabel;
         $cableColor = ltrim((string) ($cab['color'] ?? ''), '#');
-        $cableStatus = (string) ($cab['status']['name'] ?? $cab['status']['label'] ?? '');
+        $cableStatus = (string) ($cab['status']['name'] ?? $cab['status']['label'] ?? 'Connected');
+        $lenVal = $cab['length'] ?? null;
+        $lenUnit = self::choiceLabel($cab['length_unit'] ?? null);
 
-        // Determine expected lane count from cable metadata (e.g. lane_count, side_b_lanes, or '1x4 Breakout' label).
+        // Determine expected Side B lane count from cable metadata (e.g. lane_count, side_b_lanes, or '1x4 Breakout').
         $expectedLanes = 0;
         foreach (['side_b_lane_count', 'b_lane_count', 'lane_count', 'lanes'] as $lk) {
             if (isset($cab[$lk]) && is_numeric($cab[$lk]) && (int) $cab[$lk] > 1) {
@@ -164,28 +204,33 @@ final class NautobotDataService
             $expectedLanes = max(2, (int) $m[1]);
         }
 
-        // Collect Side B terminations from cable object or Nautobot 3.2 /api/dcim/cable-terminations/.
-        $bTerms = [];
-        foreach (['b_terminations', 'side_b_terminations', 'termination_b', 'terminations'] as $tk) {
-            if (is_array($cab[$tk] ?? null) && isset($cab[$tk][0])) {
-                foreach ($cab[$tk] as $t) {
-                    if (! is_array($t)) {
-                        continue;
-                    }
-                    $side = strtoupper((string) ($t['cable_end'] ?? $t['side'] ?? 'B'));
-                    if ($tk === 'terminations' && $side !== 'B') {
-                        continue;
-                    }
-                    $bTerms[] = $t;
-                }
-                if (count($bTerms) > 0) {
-                    break;
-                }
+        // 1. Try Nautobot 3.2 structured `terminations: { a: { "1": ... }, b: { "1": ..., "2": ..., "4": null } }` on the cable object.
+        $aBySlot = [];
+        $bBySlot = [];
+        $terms = $cab['terminations'] ?? null;
+        if (is_array($terms) && (isset($terms['a']) || isset($terms['b']) || isset($terms['A']) || isset($terms['B']))) {
+            $rawA = is_array($terms['a'] ?? $terms['A'] ?? null) ? ($terms['a'] ?? $terms['A']) : [];
+            $rawB = is_array($terms['b'] ?? $terms['B'] ?? null) ? ($terms['b'] ?? $terms['B']) : [];
+            foreach ($rawA as $slotKey => $val) {
+                $slotNum = max(1, (int) $slotKey);
+                $aBySlot[$slotNum] = is_array($val)
+                    ? $this->resolveCableTerminationSlot($val, 'A', $slotNum)
+                    : self::emptyTerminationSlot('A', $slotNum);
             }
+            foreach ($rawB as $slotKey => $val) {
+                $slotNum = max(1, (int) $slotKey);
+                $bBySlot[$slotNum] = is_array($val)
+                    ? $this->resolveCableTerminationSlot($val, 'B', $slotNum)
+                    : self::emptyTerminationSlot('B', $slotNum);
+            }
+            $expectedLanes = max($expectedLanes, count($bBySlot));
         }
 
-        if (count($bTerms) <= 1 && ($expectedLanes > 1 || str_contains(strtolower($cableKind), 'breakout'))) {
-            // Nautobot 3.2+ through-model endpoint: /api/dcim/cables-to-cable-terminations/?cable=<uuid>
+        // 2. Also query Nautobot 3.2+ through-model `/api/dcim/cables-to-cable-terminations/?cable=<uuid>&depth=1`
+        //    whenever Side B has <= 1 slot or we need link IDs / breakout lanes.
+        $needThroughModel = (count($bBySlot) === 0 && ($expectedLanes > 1 || str_contains(strtolower($cableKind), 'breakout')))
+            || (count($bBySlot) <= 1 && $expectedLanes > 1);
+        if ($needThroughModel) {
             $ctRes = $this->client->listEndpoint('/api/dcim/cables-to-cable-terminations/', [
                 'cable' => $cableId,
                 'depth' => 1,
@@ -199,66 +244,197 @@ final class NautobotDataService
                 ]);
             }
             if ($ctRes['available'] && count($ctRes['items']) > 0) {
-                $bTerms = [];
+                $seqA = 1;
+                $seqB = 1;
                 foreach ($ctRes['items'] as $ct) {
-                    $side = strtoupper((string) ($ct['cable_end'] ?? $ct['side'] ?? ''));
-                    if ($side === '' || $side === 'B') {
-                        $bTerms[] = $ct;
+                    if (! is_array($ct)) {
+                        continue;
+                    }
+                    $side = strtoupper((string) ($ct['side'] ?? $ct['cable_end'] ?? ''));
+                    if ($side === 'A') {
+                        $slotNum = (int) ($ct['connector'] ?? $ct['lane'] ?? $ct['position'] ?? $seqA);
+                        $slotNum = $slotNum >= 1 ? $slotNum : $seqA;
+                        $seqA++;
+                        $aBySlot[$slotNum] = $this->resolveCableTerminationSlot($ct, 'A', $slotNum);
+                    } else {
+                        $slotNum = (int) ($ct['connector'] ?? $ct['lane'] ?? $ct['position'] ?? $seqB);
+                        $slotNum = $slotNum >= 1 ? $slotNum : $seqB;
+                        $seqB++;
+                        $bBySlot[$slotNum] = $this->resolveCableTerminationSlot($ct, 'B', $slotNum);
                     }
                 }
             }
         }
 
-        $totalSlots = max($expectedLanes, count($bTerms));
-        if ($totalSlots <= 1) {
-            return null;
+        // 3. Fallback to legacy flat termination_a / termination_b fields on the cable object.
+        if ($aBySlot === []) {
+            $aRow = [
+                'termination' => is_array($cab['termination_a'] ?? null) ? $cab['termination_a'] : null,
+                'termination_type' => $cab['termination_a_type'] ?? '',
+                'termination_id' => $cab['termination_a_id'] ?? '',
+            ];
+            $aBySlot[1] = $this->resolveCableTerminationSlot($aRow, 'A', 1);
+        }
+        if ($bBySlot === []) {
+            $bRow = [
+                'termination' => is_array($cab['termination_b'] ?? null) ? $cab['termination_b'] : null,
+                'termination_type' => $cab['termination_b_type'] ?? '',
+                'termination_id' => $cab['termination_b_id'] ?? '',
+            ];
+            $bBySlot[1] = $this->resolveCableTerminationSlot($bRow, 'B', 1);
         }
 
-        $branchesBySlot = [];
-        $seq = 1;
-        foreach ($bTerms as $bt) {
-            $slotNum = (int) ($bt['connector'] ?? $bt['lane'] ?? $bt['position'] ?? $seq);
-            if ($slotNum < 1) {
-                $slotNum = $seq;
-            }
-            $seq++;
-            $ep = is_array($bt['termination'] ?? null) ? $bt['termination'] : null;
-            // If CableToCableTermination returned termination_type + termination_id without an expanded object, fetch it.
-            if ($ep === null && ! empty($bt['termination_id']) && ! empty($bt['termination_type'])) {
-                $ep = $this->fetchTerminationObject((string) $bt['termination_type'], (string) $bt['termination_id']);
-            }
-            $meta = $ep !== null ? self::parseTraceEndpoint($ep) : self::parseTraceEndpoint($bt);
-            $devName = $meta['device'];
-            if ($devName === '' && ! empty($meta['device_id'])) {
-                $devName = $this->resolveDeviceNameById($meta['device_id']);
-            }
-            $connected = $meta['port'] !== '' && $meta['port'] !== '—';
-            $branchesBySlot[$slotNum] = [
-                'slot' => 'B'.$slotNum,
-                'device' => $devName,
-                'port' => $connected ? $meta['port'] : '',
-                'sub' => $meta['sub'],
-                'connected' => $connected,
-            ];
+        $maxB = max($expectedLanes, count($bBySlot) > 0 ? max(array_keys($bBySlot)) : 1);
+        $isBreakout = $maxB > 1 || str_contains(strtolower($cableKind), 'breakout');
+        $sideB = [];
+        for ($i = 1; $i <= max(1, $maxB); $i++) {
+            $sideB[] = $bBySlot[$i] ?? self::emptyTerminationSlot('B', $i);
         }
 
-        $branches = [];
-        for ($i = 1; $i <= $totalSlots; $i++) {
-            $branches[] = $branchesBySlot[$i] ?? [
-                'slot' => 'B'.$i,
-                'device' => '',
-                'port' => '',
-                'sub' => '',
-                'connected' => false,
-            ];
-        }
+        $baseUrl = $this->client->baseUrl();
 
         return [
-            'cable_kind' => $cableKind !== '' ? $cableKind : ('1x'.$totalSlots.' Breakout'),
-            'cable_color' => $cableColor,
-            'cable_status' => $cableStatus,
-            'branches' => $branches,
+            'id' => (string) ($cab['id'] ?? $cableId),
+            'label' => (string) ($cab['label'] ?? ''),
+            'type' => $typeLabel,
+            'cable_type' => $cableTypeLabel,
+            'color' => $cableColor,
+            'length' => $lenVal !== null && $lenVal !== '' ? (string) $lenVal : '',
+            'length_unit' => $lenUnit !== '' ? $lenUnit : 'm',
+            'status' => $cableStatus,
+            'url' => $baseUrl !== '' ? $baseUrl.'/dcim/cables/'.rawurlencode($cableId).'/' : '',
+            'is_breakout' => $isBreakout,
+            'side_a' => $aBySlot[1] ?? self::emptyTerminationSlot('A', 1),
+            'side_b' => $sideB,
         ];
+    }
+
+    /** @return array{slot:string,connector:int,device:string,device_id:string,port:string,sub:string,termination_type:string,termination_id:string,link_id:string,connected:bool} */
+    private static function emptyTerminationSlot(string $side, int $slotNum): array
+    {
+        return [
+            'slot' => strtoupper($side).$slotNum,
+            'connector' => $slotNum,
+            'device' => '',
+            'device_id' => '',
+            'port' => '',
+            'sub' => '',
+            'termination_type' => '',
+            'termination_id' => '',
+            'link_id' => '',
+            'connected' => false,
+        ];
+    }
+
+    /**
+     * Resolve a single cable termination row (from Cable.terminations, CableToCableTermination, or legacy fields).
+     *
+     * @param array<string, mixed> $row
+     * @return array{slot:string,connector:int,device:string,device_id:string,port:string,sub:string,termination_type:string,termination_id:string,link_id:string,connected:bool}
+     */
+    private function resolveCableTerminationSlot(array $row, string $side, int $slotNum): array
+    {
+        $linkId = isset($row['cable']) ? (string) ($row['id'] ?? '') : '';
+        $termType = self::normalizeContentType($row['termination_type'] ?? $row['object_type'] ?? $row['content_type'] ?? '');
+        $termId = (string) ($row['termination_id'] ?? $row['object_id'] ?? '');
+
+        $ep = null;
+        foreach (['termination', 'object'] as $k) {
+            if (is_array($row[$k] ?? null) && (! empty($row[$k]['name']) || ! empty($row[$k]['device']) || ! empty($row[$k]['circuit']))) {
+                $ep = $row[$k];
+                if ($termId === '' && ! empty($ep['id'])) {
+                    $termId = (string) $ep['id'];
+                }
+                break;
+            }
+        }
+        // If the row itself IS the expanded endpoint (not a CableToCableTermination wrapper).
+        if ($ep === null && ! isset($row['cable']) && (! empty($row['name']) || ! empty($row['device']) || ! empty($row['circuit']))) {
+            $ep = $row;
+            if ($termId === '' && ! empty($ep['id'])) {
+                $termId = (string) $ep['id'];
+            }
+        }
+
+        // Fetch full endpoint from Nautobot REST when only type + UUID were returned (standard in Nautobot 3.2).
+        if (($ep === null || (empty($ep['device']['name']) && empty($ep['circuit']['cid']))) && $termType !== '' && $termId !== '') {
+            $fetched = $this->fetchTerminationObject($termType, $termId);
+            if ($fetched !== null) {
+                $ep = $fetched;
+            }
+        }
+
+        if ($ep === null) {
+            $fallbackPort = '';
+            $disp = (string) ($row['display'] ?? '');
+            if ($disp !== '' && preg_match('/(?:A|B)-side:\s*(.+)\z/i', $disp, $m)) {
+                $fallbackPort = trim($m[1]);
+            }
+
+            return [
+                'slot' => strtoupper($side).$slotNum,
+                'connector' => $slotNum,
+                'device' => '',
+                'device_id' => '',
+                'port' => $fallbackPort,
+                'sub' => '',
+                'termination_type' => $termType,
+                'termination_id' => $termId,
+                'link_id' => $linkId,
+                'connected' => $fallbackPort !== '' || $termId !== '',
+            ];
+        }
+
+        $meta = self::parseTraceEndpoint($ep);
+        $devName = $meta['device'];
+        if ($devName === '' && ! empty($meta['device_id'])) {
+            $devName = $this->resolveDeviceNameById($meta['device_id']);
+        }
+        $connected = ($meta['port'] !== '' && $meta['port'] !== '—') || $termId !== '';
+
+        return [
+            'slot' => strtoupper($side).$slotNum,
+            'connector' => $slotNum,
+            'device' => $devName,
+            'device_id' => $meta['device_id'],
+            'port' => $connected ? $meta['port'] : '',
+            'sub' => $meta['sub'],
+            'termination_type' => $termType,
+            'termination_id' => $termId,
+            'link_id' => $linkId,
+            'connected' => $connected,
+        ];
+    }
+
+    /** Normalize a Nautobot content-type string or dict (`['app_label' => 'dcim', 'model' => 'interface']`) to `app.model`. */
+    public static function normalizeContentType(mixed $value): string
+    {
+        if (is_string($value)) {
+            $v = strtolower(trim($value));
+            if (str_contains($v, '.')) {
+                return $v;
+            }
+            if (str_contains($v, ' | ')) {
+                [$app, $model] = array_map('trim', explode(' | ', $v, 2));
+
+                return $app.'.'.str_replace(' ', '', $model);
+            }
+
+            return $v;
+        }
+        if (is_array($value)) {
+            if (! empty($value['app_label']) && ! empty($value['model'])) {
+                return strtolower(trim((string) $value['app_label']).'.'.trim((string) $value['model']));
+            }
+            if (! empty($value['value']) && is_string($value['value'])) {
+                return self::normalizeContentType($value['value']);
+            }
+            if (! empty($value['display']) && is_string($value['display'])) {
+                return self::normalizeContentType($value['display']);
+            }
+        }
+
+        return '';
     }
 
     /**
@@ -1920,6 +2096,93 @@ GQL;
         $this->forgetDeviceCache($lnmsDeviceId);
 
         return ['ok' => true, 'message' => 'Cable disconnected in Nautobot.'];
+    }
+
+    /**
+     * Connect, reassign, or disconnect a single termination slot on a Cable (supports both 1:1 and Nautobot 3.2 breakout lanes).
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function updateCableTermination(
+        string $cableId,
+        string $side,
+        int $connector,
+        ?string $termType,
+        ?string $termId,
+        ?string $linkId = null,
+        int $lnmsDeviceId = 0
+    ): array {
+        $sideLower = strtolower(trim($side)) === 'a' ? 'a' : 'b';
+        $sideUpper = strtoupper($sideLower);
+        $slot = max(1, $connector);
+        $allowedTypes = ['dcim.interface', 'dcim.frontport', 'dcim.rearport', 'circuits.circuittermination'];
+        $cleanType = in_array(strtolower(trim((string) $termType)), $allowedTypes, true)
+            ? strtolower(trim((string) $termType))
+            : 'dcim.interface';
+        $cleanId = trim((string) $termId);
+
+        // 1. Disconnect a breakout branch (set connector to null on Nautobot 3.2, or delete CableToCableTermination row).
+        if ($cleanId === '') {
+            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
+                'terminations' => [
+                    $sideLower => [
+                        (string) $slot => null,
+                    ],
+                ],
+            ]);
+            if (! $res['ok'] && $linkId !== null && trim($linkId) !== '') {
+                $res = $this->client->delete('/api/dcim/cables-to-cable-terminations/'.rawurlencode(trim($linkId)).'/');
+            }
+            if (! $res['ok']) {
+                return ['ok' => false, 'message' => $res['error'] ?? 'Failed to disconnect cable termination'];
+            }
+            $this->forgetDeviceCache($lnmsDeviceId);
+
+            return ['ok' => true, 'message' => 'Disconnected '.$sideUpper.$slot.' in Nautobot.'];
+        }
+
+        // 2. Connect / reassign via Nautobot 3.2 structured `terminations` PATCH first.
+        $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
+            'terminations' => [
+                $sideLower => [
+                    (string) $slot => [
+                        'object_type' => $cleanType,
+                        'object_id' => $cleanId,
+                    ],
+                ],
+            ],
+        ]);
+
+        // 3. Fallback for Nautobot 2.x / 3.0-3.1 (connector 1 flat fields) or explicit CableToCableTermination row.
+        if (! $res['ok'] && $slot === 1) {
+            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
+                'termination_'.$sideLower.'_type' => $cleanType,
+                'termination_'.$sideLower.'_id' => $cleanId,
+            ]);
+        }
+        if (! $res['ok']) {
+            if ($linkId !== null && trim($linkId) !== '') {
+                $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode(trim($linkId)).'/', [
+                    'termination_type' => $cleanType,
+                    'termination_id' => $cleanId,
+                ]);
+            } else {
+                $res = $this->client->post('/api/dcim/cables-to-cable-terminations/', [
+                    'cable' => $cableId,
+                    'side' => $sideUpper,
+                    'connector' => $slot,
+                    'termination_type' => $cleanType,
+                    'termination_id' => $cleanId,
+                ]);
+            }
+        }
+
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update cable termination'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Updated '.$sideUpper.$slot.' termination in Nautobot.'];
     }
 
     /**

@@ -33,6 +33,16 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.cable.create');
 
+    Route::get('/device/{device}/nautobot/cable/{cableId}', [NautobotDeviceController::class, 'showCable'])
+        ->whereNumber('device')
+        ->where('cableId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.cable.show');
+
+    Route::patch('/device/{device}/nautobot/cable/{cableId}/termination', [NautobotDeviceController::class, 'updateCableTermination'])
+        ->whereNumber('device')
+        ->where('cableId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.cable.termination');
+
     Route::patch('/device/{device}/nautobot/cable/{cableId}', [NautobotDeviceController::class, 'updateCable'])
         ->whereNumber('device')
         ->where('cableId', '[a-f0-9-]{8,64}')

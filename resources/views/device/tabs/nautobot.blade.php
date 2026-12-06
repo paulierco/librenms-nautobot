@@ -1039,7 +1039,7 @@
                                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
                                             <strong><i class="fa fa-pencil"></i> Edit Cable on <code id="nb-ed-ifname"></code></strong>
                                             <div style="display:flex;gap:6px">
-                                                <a href="#" id="nb-ed-nb-link" target="_blank" rel="noopener" class="btn btn-default btn-xs">Edit Terminations in Nautobot ↗</a>
+                                                <a href="#" id="nb-ed-nb-link" target="_blank" rel="noopener" class="btn btn-default btn-xs">Open in Nautobot ↗</a>
                                                 <button type="button" class="btn btn-default btn-xs" id="nb-ed-close">Close</button>
                                             </div>
                                         </div>
@@ -1085,7 +1085,44 @@
                                                 <button type="button" class="btn btn-danger btn-sm" id="nb-ed-delete" title="Disconnect / Delete cable in Nautobot"><i class="fa fa-trash"></i></button>
                                             </div>
                                         </div>
-                                        <div id="nb-ed-msg" style="font-size:12px" hidden></div>
+                                        <div id="nb-ed-msg" style="font-size:12px;margin-bottom:6px" hidden></div>
+                                        <div id="nb-ed-terms-wrap" style="border-top:1px solid var(--nb-border);padding-top:10px;margin-top:8px">
+                                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+                                                <div>
+                                                    <strong style="font-size:12px"><i class="fa fa-sitemap"></i> Terminations</strong>
+                                                    <span id="nb-ed-breakout-badge" class="label label-info" style="margin-left:6px;display:none"></span>
+                                                </div>
+                                                <span id="nb-ed-side-a" style="font-size:11px;color:var(--nb-muted)"></span>
+                                            </div>
+                                            <div id="nb-ed-terms-body" style="font-size:12px;color:var(--nb-muted)">Loading terminations…</div>
+                                            <div id="nb-ed-term-picker" style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--nb-border);border-radius:6px;background:var(--nb-surface-alt, rgba(148,163,184,0.06))">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                                                    <strong style="font-size:12px">Assign Peer to <code id="nb-ed-tp-slot"></code></strong>
+                                                    <button type="button" class="btn btn-default btn-xs" id="nb-ed-tp-cancel">Cancel</button>
+                                                </div>
+                                                <div class="row">
+                                                    <div class="col-md-4">
+                                                        <label style="font-size:11px">Peer Device / Patch Panel</label>
+                                                        <select class="form-control input-sm" id="nb-ed-tp-dev"><option value="">Loading devices…</option></select>
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label style="font-size:11px">Port Type</label>
+                                                        <select class="form-control input-sm" id="nb-ed-tp-type">
+                                                            <option value="dcim.interface">Interface</option>
+                                                            <option value="dcim.frontport">Front Port</option>
+                                                            <option value="dcim.rearport">Rear Port</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label style="font-size:11px">Peer Port</label>
+                                                        <select class="form-control input-sm" id="nb-ed-tp-port"><option value="">Select device first…</option></select>
+                                                    </div>
+                                                    <div class="col-md-2" style="padding-top:20px;text-align:right">
+                                                        <button type="button" class="btn btn-success btn-sm" id="nb-ed-tp-apply" style="width:100%"><i class="fa fa-check"></i> Apply</button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
                                 @endif
                                 <div id="nb-trace-result" class="nb-trace-box" hidden></div>
@@ -1838,12 +1875,184 @@
     const editor = document.getElementById('nb-cable-editor');
     let editCableId = '';
     let editIfId = '';
+    let cachedPeerDevices = null;
+    let activeTermSlot = null;
     const colorPick = document.getElementById('nb-ed-color-pick');
     const colorText = document.getElementById('nb-ed-color');
     if (colorPick && colorText) {
         colorPick.addEventListener('input', () => { colorText.value = colorPick.value.replace(/^#/, ''); });
     }
     document.getElementById('nb-ed-close')?.addEventListener('click', () => { if (editor) editor.hidden = true; });
+
+    async function ensurePeerDevices() {
+        if (cachedPeerDevices !== null) return cachedPeerDevices;
+        try {
+            const resp = await fetch(cableOptionsEndpoint, { headers: { 'Accept': 'application/json' } });
+            const data = await resp.json();
+            if (resp.ok && data.ok) {
+                cachedPeerDevices = Array.isArray(data.devices) ? data.devices : [];
+                return cachedPeerDevices;
+            }
+        } catch (_) {}
+        return [];
+    }
+
+    async function loadEditTermPorts() {
+        const devId = document.getElementById('nb-ed-tp-dev')?.value || '';
+        const pType = document.getElementById('nb-ed-tp-type')?.value || 'dcim.interface';
+        const pSel = document.getElementById('nb-ed-tp-port');
+        if (!pSel) return;
+        if (!devId) { pSel.innerHTML = '<option value="">Select device first…</option>'; return; }
+        pSel.innerHTML = '<option value="">Loading uncabled ports…</option>';
+        try {
+            const resp = await fetch(peerPortsEndpoint + '?device=' + encodeURIComponent(devId) + '&type=' + encodeURIComponent(pType), { headers: { 'Accept': 'application/json' } });
+            const data = await resp.json();
+            const list = Array.isArray(data.ports) ? data.ports : [];
+            pSel.innerHTML = list.length
+                ? '<option value="">Select peer port…</option>' + list.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.type ? ' (' + esc(p.type) + ')' : ''}</option>`).join('')
+                : '<option value="">No uncabled ports of this type</option>';
+        } catch (_) {
+            pSel.innerHTML = '<option value="">Failed to load ports</option>';
+        }
+    }
+    document.getElementById('nb-ed-tp-dev')?.addEventListener('change', loadEditTermPorts);
+    document.getElementById('nb-ed-tp-type')?.addEventListener('change', loadEditTermPorts);
+    document.getElementById('nb-ed-tp-cancel')?.addEventListener('click', () => {
+        const picker = document.getElementById('nb-ed-term-picker');
+        if (picker) picker.style.display = 'none';
+        activeTermSlot = null;
+    });
+
+    async function loadCableTerminations(cableId) {
+        const body = document.getElementById('nb-ed-terms-body');
+        const sideAEl = document.getElementById('nb-ed-side-a');
+        const badgeEl = document.getElementById('nb-ed-breakout-badge');
+        const picker = document.getElementById('nb-ed-term-picker');
+        if (picker) picker.style.display = 'none';
+        activeTermSlot = null;
+        if (body) body.innerHTML = '<span style="color:var(--nb-muted)">Loading terminations…</span>';
+        try {
+            const resp = await fetch(cableBase + '/' + encodeURIComponent(cableId), { headers: { 'Accept': 'application/json' } });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok || !data.cable) throw new Error(data.message || 'Unable to load terminations');
+            const cab = data.cable;
+            if (sideAEl) {
+                const sa = cab.side_a || {};
+                const saText = sa.device ? (sa.device + ' : ' + (sa.port || '—')) : (sa.port || '—');
+                sideAEl.textContent = 'Side A: ' + saText;
+            }
+            if (badgeEl) {
+                if (cab.is_breakout) {
+                    badgeEl.textContent = cab.cable_type || ('1x' + (cab.side_b || []).length + ' Breakout');
+                    badgeEl.style.display = 'inline-block';
+                } else {
+                    badgeEl.style.display = 'none';
+                }
+            }
+            const sideB = Array.isArray(cab.side_b) ? cab.side_b : [];
+            if (!sideB.length) {
+                if (body) body.innerHTML = '<span style="color:var(--nb-muted)">No Side B terminations found.</span>';
+                return;
+            }
+            const rowsHtml = sideB.map((b) => {
+                const peerLabel = b.connected
+                    ? ('<strong>' + esc(b.device || '') + '</strong>' + (b.device && b.port ? ' : ' : '') + '<code>' + esc(b.port || '—') + '</code>' + (b.sub ? ' <span style="color:var(--nb-muted);font-size:11px">(' + esc(b.sub) + ')</span>' : ''))
+                    : '<span style="color:#d97706;font-weight:600">Unconnected</span>';
+                const discBtn = (cab.is_breakout && b.connected)
+                    ? ` <button type="button" class="btn btn-danger btn-xs" data-nb-term-disconnect="${esc(b.connector)}" data-nb-term-link="${esc(b.link_id || '')}" title="Disconnect ${esc(b.slot)}"><i class="fa fa-unlink"></i></button>`
+                    : '';
+                return `<tr>
+                    <td style="width:60px"><span class="label label-default">${esc(b.slot)}</span></td>
+                    <td>${peerLabel}</td>
+                    <td class="text-right text-nowrap" style="width:140px">
+                        <button type="button" class="btn btn-default btn-xs" data-nb-term-assign="${esc(b.connector)}" data-nb-term-slot="${esc(b.slot)}" data-nb-term-link="${esc(b.link_id || '')}" data-nb-term-dev="${esc(b.device_id || '')}"><i class="fa fa-plug"></i> ${b.connected ? 'Change' : 'Connect'}</button>${discBtn}
+                    </td>
+                </tr>`;
+            }).join('');
+            if (body) {
+                body.innerHTML = '<table class="nb-table" style="margin:0"><thead><tr><th>Slot</th><th>Side B Peer</th><th class="text-right">Action</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>';
+            }
+        } catch (err) {
+            if (body) body.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error loading terminations') + '</span>';
+        }
+    }
+
+    document.getElementById('nb-ed-terms-wrap')?.addEventListener('click', async (e) => {
+        const assignBtn = e.target.closest ? e.target.closest('[data-nb-term-assign]') : null;
+        if (assignBtn) {
+            const connector = parseInt(assignBtn.dataset.nbTermAssign || '1', 10) || 1;
+            const slot = assignBtn.dataset.nbTermSlot || ('B' + connector);
+            const linkId = assignBtn.dataset.nbTermLink || '';
+            const curDevId = assignBtn.dataset.nbTermDev || '';
+            activeTermSlot = { side: 'b', connector, slot, linkId };
+            const picker = document.getElementById('nb-ed-term-picker');
+            const slotEl = document.getElementById('nb-ed-tp-slot');
+            const devSel = document.getElementById('nb-ed-tp-dev');
+            const portSel = document.getElementById('nb-ed-tp-port');
+            if (slotEl) slotEl.textContent = slot;
+            if (picker) picker.style.display = 'block';
+            if (devSel) devSel.innerHTML = '<option value="">Loading devices…</option>';
+            if (portSel) portSel.innerHTML = '<option value="">Select device first…</option>';
+            const devs = await ensurePeerDevices();
+            if (devSel) {
+                devSel.innerHTML = '<option value="">Select peer device / patch panel…</option>' + devs.map((d) => `<option value="${esc(d.id)}"${d.id === curDevId ? ' selected' : ''}>${esc(d.name)}${d.role ? ' [' + esc(d.role) + ']' : ''}</option>`).join('');
+                if (curDevId) loadEditTermPorts();
+            }
+            return;
+        }
+        const discBtn = e.target.closest ? e.target.closest('[data-nb-term-disconnect]') : null;
+        if (discBtn && editCableId) {
+            const connector = parseInt(discBtn.dataset.nbTermDisconnect || '1', 10) || 1;
+            const linkId = discBtn.dataset.nbTermLink || '';
+            if (!confirm('Disconnect breakout branch B' + connector + ' in Nautobot?')) return;
+            const msg = document.getElementById('nb-ed-msg');
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span>Disconnecting B' + connector + ' in Nautobot…</span>'; }
+            try {
+                const resp = await fetch(cableBase + '/' + encodeURIComponent(editCableId) + '/termination', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ side: 'b', connector, termination_id: '', link_id: linkId }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Disconnect failed');
+                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-success">' + esc(data.message || 'Disconnected.') + '</span>'; }
+                await loadCableTerminations(editCableId);
+            } catch (err) {
+                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+            }
+        }
+    });
+
+    document.getElementById('nb-ed-tp-apply')?.addEventListener('click', async () => {
+        if (!editCableId || !activeTermSlot) return;
+        const termType = document.getElementById('nb-ed-tp-type')?.value || 'dcim.interface';
+        const termId = document.getElementById('nb-ed-tp-port')?.value || '';
+        const msg = document.getElementById('nb-ed-msg');
+        if (!termId) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">Please select a peer port.</span>'; }
+            return;
+        }
+        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Updating ' + esc(activeTermSlot.slot) + ' in Nautobot…</span>'; }
+        try {
+            const resp = await fetch(cableBase + '/' + encodeURIComponent(editCableId) + '/termination', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    side: activeTermSlot.side,
+                    connector: activeTermSlot.connector,
+                    termination_type: termType,
+                    termination_id: termId,
+                    link_id: activeTermSlot.linkId,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Update failed');
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-success">' + esc(data.message || 'Updated.') + '</span>'; }
+            await loadCableTerminations(editCableId);
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
 
     root.addEventListener('click', (e) => {
         const editBtn = e.target.closest ? e.target.closest('[data-nb-edit-cable]') : null;
@@ -1870,6 +2079,9 @@
         if (msg) msg.hidden = true;
         editor.hidden = false;
         editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (editCableId) {
+            loadCableTerminations(editCableId);
+        }
     });
 
     document.getElementById('nb-ed-save')?.addEventListener('click', async () => {

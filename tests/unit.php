@@ -432,6 +432,11 @@ ok(count($fanoutTrace) === 1
     && $fanoutTrace[0]['far_branches'][3]['connected'] === false,
     'NautobotDataService::normalizeTrace preserves all 4 breakout fan-out branches (including unconnected B4)');
 
+ok(NautobotDataService::normalizeContentType('dcim.interface') === 'dcim.interface'
+    && NautobotDataService::normalizeContentType(['app_label' => 'dcim', 'model' => 'frontport']) === 'dcim.frontport'
+    && NautobotDataService::normalizeContentType('dcim | rear port') === 'dcim.rearport',
+    'NautobotDataService::normalizeContentType normalizes string, dict, and display content-types');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

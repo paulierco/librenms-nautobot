@@ -88,6 +88,40 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
+    /** Fetch full cable details including Side A / Side B (and breakout) terminations. */
+    public function showCable(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables');
+
+        $res = $service->fetchCableDetail($cableId);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Connect, reassign, or disconnect a single termination slot (Side A/B, connector 1..N) on a Cable. */
+    public function updateCableTermination(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables');
+
+        $side = (string) $request->input('side', 'b');
+        $connector = (int) $request->input('connector', 1);
+        $termType = $request->input('termination_type');
+        $termId = $request->input('termination_id');
+        $linkId = $request->input('link_id');
+
+        $res = $service->updateCableTermination(
+            $cableId,
+            $side,
+            $connector,
+            is_string($termType) ? $termType : null,
+            is_string($termId) ? $termId : null,
+            is_string($linkId) ? $linkId : null,
+            (int) $device->device_id
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
     /** Update a Nautobot Cable's metadata (and optionally interface description). */
     public function updateCable(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
     {
