@@ -240,6 +240,26 @@ $ctId = $findCt->invoke($svc, [
 ]);
 ok($ctId === 'term-2', 'NautobotDataService::findCircuitTerminationId keeps the Nautobot 2 fallback');
 
+// Nautobot 3 string choice fields (type, length_unit) in cable detail & trace.
+$nb3Detail = NautobotDataService::normalizeCableDetail(
+    ['id' => 'cab-nb3', 'label' => 'WAN-01', 'type' => 'smf-os2', 'length' => 15, 'length_unit' => 'm', 'status' => ['name' => 'Connected']],
+    ['id' => 'if-nb3', 'name' => '1/1/1', 'connected_endpoint' => ['device' => ['name' => 'pe-01'], 'name' => 'xe-0/0/0']],
+    'edge-sw01',
+    'https://nautobot.example.com'
+);
+ok($nb3Detail['type'] === 'smf-os2' && $nb3Detail['length'] === '15 m',
+    'NautobotDataService::normalizeCableDetail handles Nautobot 3 string type and length_unit');
+
+$nb3Trace = NautobotDataService::normalizeTrace([
+    [
+        [['device' => ['name' => 'edge-sw01'], 'name' => '1/1/1']],
+        ['label' => 'WAN-01', 'type' => 'smf-os2'],
+        [['device' => ['name' => 'pe-01'], 'name' => 'xe-0/0/0']],
+    ],
+]);
+ok(count($nb3Trace) === 1 && $nb3Trace[0]['cable'] === 'WAN-01 (smf-os2)',
+    'NautobotDataService::normalizeTrace handles Nautobot 3 string cable type');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

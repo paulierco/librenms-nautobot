@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.5.0
 
-- **Nautobot 3.x compatibility:**
-  - Uses Nautobot 3 REST filter names (`device`, `devices`, `associated_object_type`, `changed_object_type`, `content_type`, `rack`, `virtual_chassis`).
-  - Resolves WAN/ISP circuits from interface cable terminations instead of `connected_endpoint`.
-  - Resolves cabled interfaces and patch-panel peers from cable terminations, with a Nautobot 2.x fallback.
+- **Nautobot 3.x REST compatibility (with Nautobot 2.x fallbacks):**
+  - Uses Nautobot 3 REST filter names (`device`, `devices`, `associated_object_type`, `changed_object_type`, `content_type`, `rack`, `virtual_chassis`) with automatic Nautobot 2.x fallbacks (`device_id`, `rack_id`, `virtual_chassis_id`, `device`).
+  - Resolves WAN/ISP circuits from interface cable terminations when `connected_endpoint` is not populated (Nautobot 3 behavior), while preserving the Nautobot 2.x fallback.
+  - Resolves cabled interfaces and patch-panel peers from cable terminations when `connected_endpoint` is empty (avoiding N+1 API calls on standard switch-to-switch links).
+  - Handles Nautobot 3 plain-string choice fields (`type`, `length_unit`) across device cables, per-port cable details, and cable traces.
+  - Fixes `Tenant` contact scope type (`tenancy.tenant`) in `fetchContacts()`.
   - GraphQL Query Mode remains Nautobot 2.x-only; REST is used automatically when GraphQL is unavailable.
 
 ## v0.4.0

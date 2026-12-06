@@ -183,13 +183,13 @@ final class NautobotDataService
         $localIfName = (string) ($localInterface['name'] ?? '');
         $sideALabel = trim($localDeviceName.' / '.$localIfName, ' /');
 
-        $typeLabel = (string) ($cable['type']['label'] ?? $cable['type']['value'] ?? '');
+        $typeLabel = self::choiceLabel($cable['type'] ?? null);
         $statusLabel = (string) ($cable['status']['name'] ?? $cable['status']['label'] ?? 'Connected');
         $statusColor = (string) ($cable['status']['color'] ?? '22c55e');
         $label = (string) ($cable['label'] ?? $cable['display'] ?? '');
         $color = (string) ($cable['color'] ?? '');
         $len = $cable['length'] ?? null;
-        $lenUnit = (string) ($cable['length_unit']['label'] ?? $cable['length_unit']['value'] ?? '');
+        $lenUnit = self::choiceLabel($cable['length_unit'] ?? null);
         $lengthStr = $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '';
 
         $tags = [];
@@ -747,11 +747,7 @@ GQL;
     /** @return array{enabled:bool,items:list<array<string,mixed>>} */
     private function fetchCabledInterfaces(string $deviceUuid, string $baseUrl): array
     {
-        $res = $this->client->listEndpoint('/api/dcim/interfaces/', [
-            'device' => $deviceUuid,
-            'depth' => 1,
-            'limit' => 200,
-        ]);
+        $res = $this->listInterfaces($deviceUuid, 200);
 
         $items = [];
         foreach ($res['items'] as $iface) {
@@ -760,41 +756,44 @@ GQL;
                 continue;
             }
 
-            $peer = $this->resolveCablePeer($cable, (string) ($iface['id'] ?? ''));
             $ep = is_array($iface['connected_endpoint'] ?? null) ? $iface['connected_endpoint'] : null;
             $epType = (string) ($iface['connected_endpoint_type'] ?? '');
-            $remote = $peer['label'];
-            if ($remote === '' && $ep !== null) {
+            $remote = '';
+            if ($ep !== null) {
                 $rDev = (string) ($ep['device']['name'] ?? $ep['circuit']['cid'] ?? '');
                 $rPort = (string) ($ep['name'] ?? $ep['display'] ?? '');
                 $remote = $rDev !== '' && $rPort !== '' && $rDev !== $rPort
                     ? $rDev.' : '.$rPort
                     : ($rPort !== '' ? $rPort : $rDev);
             }
+            $remoteType = $epType;
+            // Nautobot 3 does not populate connected_endpoint for circuit/patch-panel peers;
+            // only resolve via cable termination GET when connected_endpoint is empty (avoids N+1 on switch links).
+            if ($remote === '') {
+                $peer = $this->resolveCablePeer($cable, (string) ($iface['id'] ?? ''));
+                $remote = $peer['label'];
+                if ($peer['type'] !== '') {
+                    $remoteType = $peer['type'];
+                }
+            }
 
             $len = $cable['length'] ?? null;
-            $lenUnitRaw = $cable['length_unit'] ?? '';
-            $lenUnit = is_array($lenUnitRaw)
-                ? (string) ($lenUnitRaw['label'] ?? $lenUnitRaw['value'] ?? '')
-                : (string) $lenUnitRaw;
-            $cableType = $cable['type'] ?? '';
-            if (is_array($cableType)) {
-                $cableType = (string) ($cableType['label'] ?? $cableType['value'] ?? '');
-            }
+            $lenUnit = self::choiceLabel($cable['length_unit'] ?? null);
+            $cableType = self::choiceLabel($cable['type'] ?? null);
 
             $items[] = [
                 'id' => (string) ($iface['id'] ?? ''),
                 'name' => (string) ($iface['name'] ?? ''),
-                'type' => (string) ($iface['type']['label'] ?? $iface['type']['value'] ?? ''),
+                'type' => self::choiceLabel($iface['type'] ?? null),
                 'description' => (string) ($iface['description'] ?? ''),
                 'cable_id' => (string) ($cable['id'] ?? ''),
                 'cable_label' => (string) ($cable['label'] ?? $cable['display'] ?? ''),
-                'cable_type' => (string) $cableType,
+                'cable_type' => $cableType,
                 'cable_color' => (string) ($cable['color'] ?? ''),
                 'cable_length' => $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '',
                 'cable_status' => (string) ($cable['status']['name'] ?? $cable['status']['label'] ?? ''),
                 'remote' => $remote,
-                'remote_type' => $peer['type'] !== '' ? $peer['type'] : $epType,
+                'remote_type' => $remoteType,
                 'cable_url' => $baseUrl !== '' && ! empty($cable['id']) ? $baseUrl.'/dcim/cables/'.$cable['id'].'/' : '',
             ];
         }
@@ -1198,8 +1197,8 @@ GQL;
         ];
         $scopeTypes = [
             'Device' => 'dcim.device',
-            'Rack' => 'dcim.rack',
             'Location' => 'dcim.location',
+            'Tenant' => 'tenancy.tenant',
         ];
         $seen = [];
         $out = [];
@@ -1254,8 +1253,8 @@ GQL;
         ];
         $scopeTypes = [
             'Device' => 'dcim.device',
-            'Rack' => 'dcim.rack',
             'Location' => 'dcim.location',
+            'Tenant' => 'tenancy.tenant',
         ];
         $out = [];
         foreach ($scopes as $scope => $objId) {
@@ -1300,6 +1299,13 @@ GQL;
             'depth' => 1,
             'limit' => 100,
         ]);
+        if (! $res['available']) {
+            $res = $this->client->listEndpoint('/api/dcim/devices/', [
+                'rack_id' => $rackId,
+                'depth' => 1,
+                'limit' => 100,
+            ]);
+        }
         if (! $res['available']) {
             return null;
         }
@@ -1417,6 +1423,12 @@ GQL;
             'virtual_chassis' => $vcId,
             'limit' => 20,
         ]);
+        if (! $res['available']) {
+            $res = $this->client->listEndpoint('/api/dcim/devices/', [
+                'virtual_chassis_id' => $vcId,
+                'limit' => 20,
+            ]);
+        }
         $out = [];
         foreach ($res['items'] as $d) {
             $name = (string) ($d['name'] ?? '');
@@ -1743,8 +1755,18 @@ GQL;
             return 'direct';
         }
         $label = (string) ($cable['label'] ?? $cable['display'] ?? '');
-        $type = (string) ($cable['type']['label'] ?? $cable['type']['value'] ?? '');
+        $type = self::choiceLabel($cable['type'] ?? null);
 
         return trim($label !== '' ? ($type !== '' ? $label.' ('.$type.')' : $label) : ($type !== '' ? $type : 'Cable'));
+    }
+
+    /** Extract a choice field label whether Nautobot returns a 2.x array (`['label' => ...]`) or a 3.x string. */
+    private static function choiceLabel(mixed $value): string
+    {
+        if (is_array($value)) {
+            return (string) ($value['label'] ?? $value['value'] ?? '');
+        }
+
+        return is_scalar($value) ? (string) $value : '';
     }
 }
