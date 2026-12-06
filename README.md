@@ -13,7 +13,8 @@ A native LibreNMS plugin that pulls **Nautobot 2.x / 3.x Source-of-Truth context
 - **Cables & Interactive Patch Panel Traces:** Lists cabled interfaces with cable label, color, type, length, and remote endpoint, plus an on-demand **Trace** button that renders the full hop-by-hop patch-panel path from Nautobot's `/api/dcim/interfaces/{id}/trace/` API.
 - **In-Browser Settings UI + Test Connection & GraphQL Mode:** Configure Nautobot URL, encrypted API token, module toggles, device map, allowed jobs, and optional single-request **GraphQL Query Mode** from `/plugin/nautobot/settings` (or via `.env`), with a live **Test Connection** button.
 - **Fleet Sync/Drift Audit, 1-Click Add Device, EoL Countdown & Maintenance Calendar:** Identifies **Monitoring Gaps** (Active in Nautobot, missing in LibreNMS — with a 1-click admin **+ Add** button), **Shadow Devices** (in LibreNMS, missing in Nautobot), **Live Drift**, **EoL Countdown** (`≤90d/180d/365d` + CSV export), **Compliance %**, and upcoming **Circuit Maintenances**.
-- **Optional Automation:** Opt-in **Nautobot Job triggers** (`NAUTOBOT_ALLOWED_JOBS`) and `php artisan nautobot:sync-maintenance` to auto-silence LibreNMS alerts for devices in Nautobot `Maintenance` status.
+- **VPN Tunnels (Opt-in, Nautobot 3.x):** Optionally display IPsec/GRE/WireGuard VPN tunnels terminated on a device (disabled by default; enable via Settings UI or `NAUTOBOT_ENABLE_VPN=true`).
+- **Modular Enable/Disable Toggles:** Every major feature (Circuits, Cables, Per-Port Cable Tab, Golden Config, Device Lifecycle, Rack/Photos, Contacts, Power/Console, Notes/Changes, VPN Tunnels) can be toggled on or off in the Settings UI or `.env` — disabled modules make zero API calls.
 
 ## Installation
 
@@ -21,7 +22,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 0.5.2
+./lnms plugin:add community/librenms-nautobot 0.6.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
@@ -48,8 +49,14 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_DEVICE_MAP='{"42":"core-sw01"}'
 # NAUTOBOT_ENABLE_CIRCUITS=true
 # NAUTOBOT_ENABLE_CABLES=true
+# NAUTOBOT_ENABLE_PORT_TAB=true
 # NAUTOBOT_ENABLE_GOLDEN_CONFIG=true
 # NAUTOBOT_ENABLE_LIFECYCLE=true
+# NAUTOBOT_ENABLE_RACK_PHOTOS=true
+# NAUTOBOT_ENABLE_CONTACTS=true
+# NAUTOBOT_ENABLE_POWER_CONSOLE=true
+# NAUTOBOT_ENABLE_NOTES_CHANGES=true
+# NAUTOBOT_ENABLE_VPN=false              # Opt-in Nautobot 3.x VPN Tunnels module
 # NAUTOBOT_ALLOWED_JOBS=                 # Optional comma-separated Nautobot Job UUIDs/names to allow triggering from device tab
 ```
 

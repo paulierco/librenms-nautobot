@@ -59,11 +59,19 @@
                 </div>
 
                 <div class="form-group">
-                    <label>Enabled Modules</label><br>
-                    <label style="margin-right:16px;font-weight:normal"><input type="checkbox" name="enable_circuits" value="1" {{ !empty($settings['enable_circuits']) ? 'checked' : '' }}> WAN / ISP Circuits</label>
-                    <label style="margin-right:16px;font-weight:normal"><input type="checkbox" name="enable_cables" value="1" {{ !empty($settings['enable_cables']) ? 'checked' : '' }}> Cables &amp; Patch Panel Traces</label>
-                    <label style="margin-right:16px;font-weight:normal"><input type="checkbox" name="enable_golden_config" value="1" {{ !empty($settings['enable_golden_config']) ? 'checked' : '' }}> Golden Config Compliance</label>
-                    <label style="font-weight:normal"><input type="checkbox" name="enable_lifecycle" value="1" {{ !empty($settings['enable_lifecycle']) ? 'checked' : '' }}> Device Lifecycle (EoL / Contracts / CVEs)</label>
+                    <label>Enabled Modules <small class="text-muted" style="font-weight:normal">(disabled modules are hidden and make zero Nautobot API calls)</small></label>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:6px 16px;margin-top:6px;padding:10px 12px;border:1px solid rgba(128,128,128,.25);border-radius:6px">
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_circuits" value="1" {{ !empty($settings['enable_circuits']) ? 'checked' : '' }}> WAN / ISP Circuits &amp; Maintenances</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_cables" value="1" {{ !empty($settings['enable_cables']) ? 'checked' : '' }}> Cables &amp; Patch Panel Traces</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_port_tab" value="1" {{ !empty($settings['enable_port_tab']) ? 'checked' : '' }}> Per-Port "Nautobot Cable" Tab</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_golden_config" value="1" {{ !empty($settings['enable_golden_config']) ? 'checked' : '' }}> Golden Config Compliance</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_lifecycle" value="1" {{ !empty($settings['enable_lifecycle']) ? 'checked' : '' }}> Device Lifecycle (EoL / Contracts / CVEs)</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_rack_photos" value="1" {{ !empty($settings['enable_rack_photos']) ? 'checked' : '' }}> Rack Elevation &amp; Photos</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_contacts" value="1" {{ !empty($settings['enable_contacts']) ? 'checked' : '' }}> Responsible &amp; Contacts</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_power_console" value="1" {{ !empty($settings['enable_power_console']) ? 'checked' : '' }}> Power / PDU &amp; OOB Console</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_notes_changes" value="1" {{ !empty($settings['enable_notes_changes']) ? 'checked' : '' }}> Recent Notes &amp; Change Log</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_vpn" value="1" {{ !empty($settings['enable_vpn']) ? 'checked' : '' }}> VPN Tunnels (Nautobot 3.x)</label>
+                    </div>
                 </div>
 
                 <div class="row">

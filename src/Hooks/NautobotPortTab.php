@@ -8,6 +8,7 @@ use App\Models\Port;
 use App\Models\User;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
+use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 
 /**
  * Adds a "Nautobot Cable" tab directly inside every LibreNMS Port page,
@@ -21,7 +22,7 @@ final class NautobotPortTab extends \App\Plugins\Hooks\PortTabHook
     public function authorize(User $user, Port $port): bool
     {
         return NautobotServiceProvider::isEnabled()
-            && config('nautobot.enable_cables', true);
+            && (bool) SettingsStore::get('enable_port_tab', true);
     }
 
     public function data(Port $port): array

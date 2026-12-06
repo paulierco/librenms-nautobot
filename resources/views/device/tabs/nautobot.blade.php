@@ -15,6 +15,7 @@
     $notes = $data['notes'] ?? [];
     $changes = $data['changes'] ?? [];
     $vcPeers = $data['vcPeers'] ?? [];
+    $vpn = $data['vpnTunnels'] ?? ['enabled' => false, 'available' => false, 'items' => []];
     $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
@@ -542,6 +543,49 @@
                                                         @if($c['provider_noc'] !== '')<small class="text-muted">{{ $c['provider_noc'] }}</small>@endif
                                                         @if($c['provider_account'] === '' && $c['provider_noc'] === '')—@endif
                                                     </td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            @endif
+                        </div>
+                    @endif
+
+                    {{-- 4b. VPN Tunnels (Opt-in, Nautobot 3.x) --}}
+                    @if(!empty($vpn['enabled']))
+                        <div class="nb-card">
+                            <h4>
+                                <span>
+                                    <i class="fa fa-shield"></i> VPN Tunnels ({{ count($vpn['items']) }})
+                                    @if(empty($vpn['available']))
+                                        <span class="label label-default" style="margin-left:6px">Not available on this Nautobot version</span>
+                                    @endif
+                                </span>
+                            </h4>
+                            @if(empty($vpn['available']))
+                                <p class="text-muted" style="font-size:12px;margin:0">Nautobot VPN API (<code>/api/vpn/vpn-tunnel-endpoints/</code>) requires Nautobot 3.x.</p>
+                            @elseif(count($vpn['items']) === 0)
+                                <p class="text-muted" style="font-size:12px;margin:0">No VPN tunnels are terminated on this device in Nautobot.</p>
+                            @else
+                                <div class="table-responsive">
+                                    <table class="nb-table">
+                                        <thead><tr><th>Tunnel</th><th>Status</th><th>Encapsulation / Profile</th><th>Source Interface / IP</th><th>Tunnel Interface</th><th>Role</th></tr></thead>
+                                        <tbody>
+                                            @foreach($vpn['items'] as $vt)
+                                                <tr>
+                                                    <td>
+                                                        @if($vt['url'] !== '')
+                                                            <a href="{{ $vt['url'] }}" target="_blank" rel="noopener"><strong>{{ $vt['name'] }}</strong></a>
+                                                        @else
+                                                            <strong>{{ $vt['name'] }}</strong>
+                                                        @endif
+                                                    </td>
+                                                    <td>@if($vt['status'] !== '')<span class="label label-info">{{ $vt['status'] }}</span>@else—@endif</td>
+                                                    <td>{{ trim($vt['encapsulation'].($vt['profile'] !== '' ? ($vt['encapsulation'] !== '' ? ' · ' : '').$vt['profile'] : '')) ?: '—' }}</td>
+                                                    <td><code>{{ $vt['source'] ?: '—' }}</code></td>
+                                                    <td><code>{{ $vt['tunnel_interface'] ?: '—' }}</code></td>
+                                                    <td>{{ $vt['role'] ?: '—' }}</td>
                                                 </tr>
                                             @endforeach
                                         </tbody>

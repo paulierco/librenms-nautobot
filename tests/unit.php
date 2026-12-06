@@ -266,6 +266,29 @@ ok(count($nb3Trace) === 1
     && $nb3Trace[0]['far_port'] === 'Termination A: Bocsig',
     'NautobotDataService::normalizeTrace extracts Nautobot-style vertical trace metadata and cable color');
 
+// VPN Tunnels normalization & default opt-in toggle check.
+SettingsStore::clearMemo();
+ok(SettingsStore::get('enable_vpn') === false && SettingsStore::get('enable_rack_photos') === true,
+    'SettingsStore defaults enable_vpn to false (opt-in) and enable_rack_photos to true');
+$vpns = NautobotDataService::normalizeVpnTunnels([
+    [
+        'vpn_tunnel' => ['id' => 'vpn-1', 'name' => 'HQ-to-AWS-IPsec', 'encapsulation' => 'ipsec-tunnel', 'status' => ['name' => 'Active']],
+        'vpn_profile' => ['name' => 'IKEv2-AES256'],
+        'source_interface' => ['name' => 'GigabitEthernet0/0'],
+        'source_ipaddress' => ['address' => '198.51.100.1/30'],
+        'tunnel_interface' => ['name' => 'Tunnel10'],
+        'role' => ['name' => 'Hub'],
+    ],
+], 'https://nautobot.example.com');
+ok(count($vpns) === 1
+    && $vpns[0]['name'] === 'HQ-to-AWS-IPsec'
+    && $vpns[0]['encapsulation'] === 'ipsec-tunnel'
+    && $vpns[0]['profile'] === 'IKEv2-AES256'
+    && $vpns[0]['source'] === 'GigabitEthernet0/0 · 198.51.100.1/30'
+    && $vpns[0]['tunnel_interface'] === 'Tunnel10'
+    && $vpns[0]['url'] === 'https://nautobot.example.com/vpn/vpn-tunnels/vpn-1/',
+    'NautobotDataService::normalizeVpnTunnels parses Nautobot 3 VPN tunnel endpoints');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

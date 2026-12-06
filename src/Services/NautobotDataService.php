@@ -496,13 +496,20 @@ final class NautobotDataService
         $useGraphql = (bool) SettingsStore::get('use_graphql', false);
         $gqlBundle = $useGraphql ? $this->fetchDeviceBundleViaGraphQl($deviceUuid, $baseUrl) : null;
 
-        $consolePorts = $gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid);
-        $powerPorts = $gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid);
-        $contacts = $this->fetchContacts($nb);
-        $images = $this->fetchImages($nb);
-        $rackElevation = $this->fetchRackElevation($nb, $baseUrl);
-        $notesAndChanges = $this->fetchNotesAndChanges($deviceUuid);
+        $enablePowerConsole = (bool) SettingsStore::get('enable_power_console', true);
+        $enableContacts = (bool) SettingsStore::get('enable_contacts', true);
+        $enableRackPhotos = (bool) SettingsStore::get('enable_rack_photos', true);
+        $enableNotesChanges = (bool) SettingsStore::get('enable_notes_changes', true);
+        $enableVpn = (bool) SettingsStore::get('enable_vpn', false);
+
+        $consolePorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid)) : [];
+        $powerPorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid)) : [];
+        $contacts = $enableContacts ? $this->fetchContacts($nb) : [];
+        $images = $enableRackPhotos ? $this->fetchImages($nb) : [];
+        $rackElevation = $enableRackPhotos ? $this->fetchRackElevation($nb, $baseUrl) : null;
+        $notesAndChanges = $enableNotesChanges ? $this->fetchNotesAndChanges($deviceUuid) : ['notes' => [], 'changes' => []];
         $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
+        $vpnTunnels = $enableVpn ? $this->fetchVpnTunnels($deviceUuid, $baseUrl) : ['enabled' => false, 'available' => false, 'items' => []];
         $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
         if (SettingsStore::get('enable_cables', true)) {
             $cables = $gqlBundle !== null ? ['enabled' => true, 'items' => $gqlBundle['cables']] : $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
@@ -528,6 +535,7 @@ final class NautobotDataService
             'notes' => $notesAndChanges['notes'],
             'changes' => $notesAndChanges['changes'],
             'vcPeers' => $vcPeers,
+            'vpnTunnels' => $vpnTunnels,
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
@@ -687,6 +695,64 @@ GQL;
         }
 
         return $out;
+    }
+
+    /**
+     * Fetch Nautobot 3.x VPN Tunnel Endpoints for a device (gracefully skipped on 404 / Nautobot 2.x).
+     *
+     * @return array{enabled:bool,available:bool,items:list<array<string,string>>}
+     */
+    private function fetchVpnTunnels(string $deviceUuid, string $baseUrl): array
+    {
+        $res = $this->listDeviceEndpoint('/api/vpn/vpn-tunnel-endpoints/', $deviceUuid, 50);
+        if (! $res['available']) {
+            return ['enabled' => true, 'available' => false, 'items' => []];
+        }
+
+        return [
+            'enabled' => true,
+            'available' => true,
+            'items' => self::normalizeVpnTunnels($res['items'], $baseUrl),
+        ];
+    }
+
+    /**
+     * Normalize Nautobot 3.x VPN Tunnel Endpoint payloads into display rows.
+     *
+     * @param list<array<string, mixed>> $endpoints
+     * @return list<array<string, string>>
+     */
+    public static function normalizeVpnTunnels(array $endpoints, string $baseUrl): array
+    {
+        $items = [];
+        foreach ($endpoints as $ep) {
+            if (! is_array($ep)) {
+                continue;
+            }
+            $tunnel = is_array($ep['vpn_tunnel'] ?? null) ? $ep['vpn_tunnel'] : [];
+            $tunnelId = (string) ($tunnel['id'] ?? '');
+            $tunnelName = (string) ($tunnel['name'] ?? $tunnel['display'] ?? $ep['display'] ?? 'VPN Tunnel');
+            $encap = self::choiceLabel($tunnel['encapsulation'] ?? null);
+            $status = (string) ($tunnel['status']['name'] ?? $tunnel['status']['label'] ?? '');
+            $profile = (string) ($ep['vpn_profile']['name'] ?? $tunnel['vpn_profile']['name'] ?? '');
+            $srcIface = (string) ($ep['source_interface']['name'] ?? $ep['source_interface']['display'] ?? '');
+            $srcIp = (string) ($ep['source_ipaddress']['address'] ?? $ep['source_fqdn'] ?? '');
+            $tunIface = (string) ($ep['tunnel_interface']['name'] ?? '');
+            $role = (string) ($ep['role']['name'] ?? $tunnel['role']['name'] ?? '');
+
+            $items[] = [
+                'name' => $tunnelName,
+                'url' => $baseUrl !== '' && $tunnelId !== '' ? $baseUrl.'/vpn/vpn-tunnels/'.$tunnelId.'/' : '',
+                'status' => $status,
+                'encapsulation' => $encap,
+                'profile' => $profile,
+                'source' => trim($srcIface.($srcIp !== '' ? ($srcIface !== '' ? ' · ' : '').$srcIp : '')),
+                'tunnel_interface' => $tunIface,
+                'role' => $role,
+            ];
+        }
+
+        return $items;
     }
 
     /** @return array{enabled:bool,items:list<array<string,mixed>>,maintenances:list<array<string,mixed>>} */

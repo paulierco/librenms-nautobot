@@ -43,6 +43,12 @@ final class SettingsStore
             'enable_cables' => (bool) config('nautobot.enable_cables', true),
             'enable_golden_config' => (bool) config('nautobot.enable_golden_config', true),
             'enable_lifecycle' => (bool) config('nautobot.enable_lifecycle', true),
+            'enable_rack_photos' => (bool) config('nautobot.enable_rack_photos', true),
+            'enable_contacts' => (bool) config('nautobot.enable_contacts', true),
+            'enable_power_console' => (bool) config('nautobot.enable_power_console', true),
+            'enable_notes_changes' => (bool) config('nautobot.enable_notes_changes', true),
+            'enable_vpn' => (bool) config('nautobot.enable_vpn', false),
+            'enable_port_tab' => (bool) config('nautobot.enable_port_tab', true),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
             'has_db_token' => false,
         ];
@@ -63,7 +69,20 @@ final class SettingsStore
             }
         }
 
-        foreach (['verify_ssl', 'use_graphql', 'enable_circuits', 'enable_cables', 'enable_golden_config', 'enable_lifecycle'] as $boolKey) {
+        foreach ([
+            'verify_ssl',
+            'use_graphql',
+            'enable_circuits',
+            'enable_cables',
+            'enable_golden_config',
+            'enable_lifecycle',
+            'enable_rack_photos',
+            'enable_contacts',
+            'enable_power_console',
+            'enable_notes_changes',
+            'enable_vpn',
+            'enable_port_tab',
+        ] as $boolKey) {
             if (array_key_exists($boolKey, $stored)) {
                 $defaults[$boolKey] = (bool) $stored[$boolKey];
             }
@@ -120,6 +139,12 @@ final class SettingsStore
             $next['enable_cables'] = ! empty($input['enable_cables']);
             $next['enable_golden_config'] = ! empty($input['enable_golden_config']);
             $next['enable_lifecycle'] = ! empty($input['enable_lifecycle']);
+            $next['enable_rack_photos'] = ! empty($input['enable_rack_photos']);
+            $next['enable_contacts'] = ! empty($input['enable_contacts']);
+            $next['enable_power_console'] = ! empty($input['enable_power_console']);
+            $next['enable_notes_changes'] = ! empty($input['enable_notes_changes']);
+            $next['enable_vpn'] = ! empty($input['enable_vpn']);
+            $next['enable_port_tab'] = ! empty($input['enable_port_tab']);
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
 

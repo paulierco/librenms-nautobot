@@ -28,11 +28,17 @@ return [
     // '{"42":"core-sw01","192.168.1.1":"edge-rtr01"}'
     'device_map' => (string) env('NAUTOBOT_DEVICE_MAP', '{}'),
 
-    // Feature toggles (all auto-detect Nautobot apps gracefully when enabled).
+    // Feature toggles (all auto-detect Nautobot apps gracefully when enabled; disabled modules make zero API calls).
     'enable_circuits' => filter_var(env('NAUTOBOT_ENABLE_CIRCUITS', true), FILTER_VALIDATE_BOOL),
     'enable_cables' => filter_var(env('NAUTOBOT_ENABLE_CABLES', true), FILTER_VALIDATE_BOOL),
     'enable_golden_config' => filter_var(env('NAUTOBOT_ENABLE_GOLDEN_CONFIG', true), FILTER_VALIDATE_BOOL),
     'enable_lifecycle' => filter_var(env('NAUTOBOT_ENABLE_LIFECYCLE', true), FILTER_VALIDATE_BOOL),
+    'enable_rack_photos' => filter_var(env('NAUTOBOT_ENABLE_RACK_PHOTOS', true), FILTER_VALIDATE_BOOL),
+    'enable_contacts' => filter_var(env('NAUTOBOT_ENABLE_CONTACTS', true), FILTER_VALIDATE_BOOL),
+    'enable_power_console' => filter_var(env('NAUTOBOT_ENABLE_POWER_CONSOLE', true), FILTER_VALIDATE_BOOL),
+    'enable_notes_changes' => filter_var(env('NAUTOBOT_ENABLE_NOTES_CHANGES', true), FILTER_VALIDATE_BOOL),
+    'enable_vpn' => filter_var(env('NAUTOBOT_ENABLE_VPN', false), FILTER_VALIDATE_BOOL),
+    'enable_port_tab' => filter_var(env('NAUTOBOT_ENABLE_PORT_TAB', true), FILTER_VALIDATE_BOOL),
 
     // Optional comma-separated allowlist of Nautobot Job UUIDs or names that users can trigger from the device tab.
     // Leave empty to disable job triggers (read-only mode).

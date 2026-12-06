@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.0
+
+- **VPN Tunnels Module (Opt-in, Nautobot 3.x):**
+  - Added a **VPN Tunnels** card on the Device `Nautobot` tab displaying Tunnel Name (with Nautobot deep link), Status, Encapsulation / VPN Profile, Source Interface / IP, Tunnel Interface, and Role from `/api/vpn/vpn-tunnel-endpoints/`.
+  - Disabled by default (`NAUTOBOT_ENABLE_VPN=false`) so users who don't use Nautobot VPN make zero extra API calls; can be enabled with 1 click in **Settings UI**.
+- **Full Granular Module Enable/Disable Toggles:**
+  - Every major feature can now be individually toggled on or off in **Overview → Plugins → Nautobot — Overview → Settings** (and via `.env`): Circuits, Cables & Patch Panel Traces, Per-Port `Nautobot Cable` Tab, Golden Config Compliance, Device Lifecycle, Rack Elevation & Photos, Responsible & Contacts, Power/PDU & OOB Console, Recent Notes & Change Log, and VPN Tunnels.
+  - Disabled modules are hidden from the UI and skip their Nautobot API requests completely.
+
 ## v0.5.2
 
 - **Fixed Nautobot 3 Image Attachment Viewing (No More Login HTML / Static Media Failure):**
