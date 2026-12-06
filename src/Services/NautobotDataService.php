@@ -77,10 +77,158 @@ final class NautobotDataService
             return ['ok' => false, 'hops' => [], 'error' => $res['error'] ?? 'Trace unavailable'];
         }
 
+        $hops = self::normalizeTrace($res['data']);
+        foreach ($hops as &$hop) {
+            // Fill in missing device names when Nautobot's trace payload only includes device.id.
+            if ($hop['near_device'] === '' && ! empty($hop['near_device_id'])) {
+                $hop['near_device'] = $this->resolveDeviceNameById((string) $hop['near_device_id']);
+            }
+            if ($hop['far_device'] === '' && ! empty($hop['far_device_id'])) {
+                $hop['far_device'] = $this->resolveDeviceNameById((string) $hop['far_device_id']);
+            }
+            foreach ($hop['far_branches'] as &$br) {
+                if (($br['device'] ?? '') === '' && ! empty($br['device_id'])) {
+                    $br['device'] = $this->resolveDeviceNameById((string) $br['device_id']);
+                }
+            }
+            unset($br);
+
+            // Detect Nautobot 3.2 breakout / fan-out cables (1x4, 1x8, etc.) if /trace/ returned only a single branch.
+            if (empty($hop['incomplete']) && ! empty($hop['cable_id']) && count($hop['far_branches']) <= 1) {
+                $breakout = $this->fetchBreakoutBranches((string) $hop['cable_id']);
+                if ($breakout !== null && count($breakout['branches']) > 1) {
+                    $hop['far_branches'] = $breakout['branches'];
+                    if ($breakout['cable_kind'] !== '' && $hop['cable_type'] === '') {
+                        $hop['cable_type'] = $breakout['cable_kind'];
+                    }
+                    if ($breakout['cable_color'] !== '' && $hop['cable_color'] === '') {
+                        $hop['cable_color'] = $breakout['cable_color'];
+                    }
+                    if ($breakout['cable_status'] !== '' && $hop['cable_status'] === '') {
+                        $hop['cable_status'] = $breakout['cable_status'];
+                    }
+                }
+            }
+        }
+        unset($hop);
+
         return [
             'ok' => true,
-            'hops' => self::normalizeTrace($res['data']),
+            'hops' => $hops,
             'error' => null,
+        ];
+    }
+
+    /**
+     * Inspect a Nautobot Cable (and Nautobot 3.2 cable-terminations / breakout lanes) to return all Side B branches.
+     *
+     * @return array{cable_kind:string,cable_color:string,cable_status:string,branches:list<array{slot:string,device:string,port:string,sub:string,connected:bool}>}|null
+     */
+    private function fetchBreakoutBranches(string $cableId): ?array
+    {
+        $cRes = $this->client->get('/api/dcim/cables/'.rawurlencode($cableId).'/', ['depth' => 1]);
+        if (! $cRes['ok'] || ! is_array($cRes['data'])) {
+            return null;
+        }
+        $cab = $cRes['data'];
+        $cableKind = self::choiceLabel($cab['cable_type'] ?? $cab['type'] ?? null);
+        $cableColor = ltrim((string) ($cab['color'] ?? ''), '#');
+        $cableStatus = (string) ($cab['status']['name'] ?? $cab['status']['label'] ?? '');
+
+        // Determine expected lane count from cable metadata (e.g. lane_count, side_b_lanes, or '1x4 Breakout' label).
+        $expectedLanes = 0;
+        foreach (['side_b_lane_count', 'b_lane_count', 'lane_count', 'lanes'] as $lk) {
+            if (isset($cab[$lk]) && is_numeric($cab[$lk]) && (int) $cab[$lk] > 1) {
+                $expectedLanes = (int) $cab[$lk];
+                break;
+            }
+        }
+        if ($expectedLanes === 0 && preg_match('/1\s*[x×]\s*(\d+)/i', $cableKind.' '.((string) ($cab['label'] ?? '')), $m)) {
+            $expectedLanes = max(2, (int) $m[1]);
+        }
+
+        // Collect Side B terminations from cable object or Nautobot 3.2 /api/dcim/cable-terminations/.
+        $bTerms = [];
+        foreach (['b_terminations', 'side_b_terminations', 'termination_b', 'terminations'] as $tk) {
+            if (is_array($cab[$tk] ?? null) && isset($cab[$tk][0])) {
+                foreach ($cab[$tk] as $t) {
+                    if (! is_array($t)) {
+                        continue;
+                    }
+                    $side = strtoupper((string) ($t['cable_end'] ?? $t['side'] ?? 'B'));
+                    if ($tk === 'terminations' && $side !== 'B') {
+                        continue;
+                    }
+                    $bTerms[] = $t;
+                }
+                if (count($bTerms) > 0) {
+                    break;
+                }
+            }
+        }
+
+        if (count($bTerms) <= 1 && ($expectedLanes > 1 || str_contains(strtolower($cableKind), 'breakout'))) {
+            $ctRes = $this->client->listEndpoint('/api/dcim/cable-terminations/', [
+                'cable' => $cableId,
+                'depth' => 1,
+                'limit' => 32,
+            ]);
+            if ($ctRes['available'] && count($ctRes['items']) > 0) {
+                $bTerms = [];
+                foreach ($ctRes['items'] as $ct) {
+                    $side = strtoupper((string) ($ct['cable_end'] ?? $ct['side'] ?? ''));
+                    if ($side === '' || $side === 'B') {
+                        $bTerms[] = $ct;
+                    }
+                }
+            }
+        }
+
+        $totalSlots = max($expectedLanes, count($bTerms));
+        if ($totalSlots <= 1) {
+            return null;
+        }
+
+        $branchesBySlot = [];
+        $seq = 1;
+        foreach ($bTerms as $bt) {
+            $slotNum = (int) ($bt['lane'] ?? $bt['position'] ?? $bt['connector'] ?? $seq);
+            if ($slotNum < 1) {
+                $slotNum = $seq;
+            }
+            $seq++;
+            $ep = is_array($bt['termination'] ?? null) ? $bt['termination'] : $bt;
+            $meta = self::parseTraceEndpoint($ep);
+            $devName = $meta['device'];
+            if ($devName === '' && ! empty($meta['device_id'])) {
+                $devName = $this->resolveDeviceNameById($meta['device_id']);
+            }
+            $connected = $meta['port'] !== '' && $meta['port'] !== '—';
+            $branchesBySlot[$slotNum] = [
+                'slot' => 'B'.$slotNum,
+                'device' => $devName,
+                'port' => $connected ? $meta['port'] : '',
+                'sub' => $meta['sub'],
+                'connected' => $connected,
+            ];
+        }
+
+        $branches = [];
+        for ($i = 1; $i <= $totalSlots; $i++) {
+            $branches[] = $branchesBySlot[$i] ?? [
+                'slot' => 'B'.$i,
+                'device' => '',
+                'port' => '',
+                'sub' => '',
+                'connected' => false,
+            ];
+        }
+
+        return [
+            'cable_kind' => $cableKind !== '' ? $cableKind : ('1x'.$totalSlots.' Breakout'),
+            'cable_color' => $cableColor,
+            'cable_status' => $cableStatus,
+            'branches' => $branches,
         ];
     }
 
@@ -419,9 +567,10 @@ final class NautobotDataService
             }
             $nearMeta = self::parseTraceEndpoint($segment[0]);
             $isDanglingEnd = $segment[1] === null && $segment[2] === null;
-            $farMeta = $isDanglingEnd ? ['device' => '', 'port' => '', 'sub' => ''] : self::parseTraceEndpoint($segment[2]);
+            $farMeta = $isDanglingEnd ? ['device' => '', 'device_id' => '', 'port' => '', 'sub' => ''] : self::parseTraceEndpoint($segment[2]);
+            $farBranches = $isDanglingEnd ? [] : self::parseTraceEndpointBranches($segment[2]);
             $cabMeta = $isDanglingEnd
-                ? ['label' => '', 'type' => '', 'color' => '', 'status' => '', 'length' => '']
+                ? ['id' => '', 'label' => '', 'type' => '', 'color' => '', 'status' => '', 'length' => '']
                 : self::parseTraceCable($segment[1]);
 
             $hops[] = [
@@ -429,11 +578,15 @@ final class NautobotDataService
                 'cable' => $isDanglingEnd ? '' : self::formatTraceCable($segment[1]),
                 'far' => $isDanglingEnd ? '' : self::formatTraceEndpoint($segment[2]),
                 'near_device' => $nearMeta['device'],
+                'near_device_id' => $nearMeta['device_id'],
                 'near_port' => $nearMeta['port'],
                 'near_sub' => $nearMeta['sub'],
                 'far_device' => $farMeta['device'],
+                'far_device_id' => $farMeta['device_id'],
                 'far_port' => $farMeta['port'],
                 'far_sub' => $farMeta['sub'],
+                'far_branches' => $farBranches,
+                'cable_id' => $cabMeta['id'],
                 'cable_label' => $cabMeta['label'],
                 'cable_type' => $cabMeta['type'],
                 'cable_color' => $cabMeta['color'],
@@ -736,6 +889,7 @@ GQL;
                 'id' => (string) ($if['id'] ?? ''),
                 'name' => (string) ($if['name'] ?? ''),
                 'description' => (string) ($if['description'] ?? ''),
+                'cable_id' => $cabId,
                 'cable_label' => (string) ($cab['label'] ?? ''),
                 'cable_type' => (string) ($cab['type'] ?? ''),
                 'cable_color' => (string) ($cab['color'] ?? ''),
@@ -2855,11 +3009,11 @@ GQL;
         return $this->deviceNameCache[$deviceId] = $name;
     }
 
-    /** @return array{device:string,port:string,sub:string} */
+    /** @return array{device:string,device_id:string,port:string,sub:string} */
     private static function parseTraceEndpoint(mixed $ep): array
     {
         if (! is_array($ep)) {
-            return ['device' => '', 'port' => '—', 'sub' => ''];
+            return ['device' => '', 'device_id' => '', 'port' => '—', 'sub' => ''];
         }
         if (isset($ep[0]) && is_array($ep[0])) {
             $ep = $ep[0];
@@ -2872,32 +3026,80 @@ GQL;
 
             return [
                 'device' => (string) $ep['circuit']['cid'],
+                'device_id' => '',
                 'port' => trim($portLabel) !== 'Termination' ? trim($portLabel) : 'Circuit Termination',
                 'sub' => $prov !== '' ? 'Circuit · '.$prov : 'Circuit Termination',
             ];
         }
         $dev = (string) ($ep['device']['name'] ?? $ep['device']['display'] ?? '');
+        $devId = (string) ($ep['device']['id'] ?? '');
         $port = (string) ($ep['name'] ?? $ep['display'] ?? '');
         $sub = self::choiceLabel($ep['type'] ?? null);
 
         return [
             'device' => $dev,
+            'device_id' => $devId,
             'port' => $port !== '' ? $port : ($dev !== '' ? $dev : '—'),
             'sub' => $sub,
         ];
     }
 
-    /** @return array{label:string,type:string,color:string,status:string,length:string} */
+    /**
+     * Parse all branches when a trace far-end is a list of breakout endpoints (`[ep1, ep2, ep3, null]`).
+     *
+     * @return list<array{slot:string,device:string,device_id:string,port:string,sub:string,connected:bool}>
+     */
+    private static function parseTraceEndpointBranches(mixed $ep): array
+    {
+        if (! is_array($ep)) {
+            return [];
+        }
+        // Only treat as multi-branch list if numerically indexed.
+        if (! array_is_list($ep)) {
+            $one = self::parseTraceEndpoint($ep);
+
+            return [[
+                'slot' => 'B1',
+                'device' => $one['device'],
+                'device_id' => $one['device_id'],
+                'port' => $one['port'],
+                'sub' => $one['sub'],
+                'connected' => $one['port'] !== '' && $one['port'] !== '—',
+            ]];
+        }
+        $branches = [];
+        foreach ($ep as $idx => $item) {
+            $slot = 'B'.($idx + 1);
+            if (! is_array($item)) {
+                $branches[] = ['slot' => $slot, 'device' => '', 'device_id' => '', 'port' => '', 'sub' => '', 'connected' => false];
+                continue;
+            }
+            $meta = self::parseTraceEndpoint($item);
+            $branches[] = [
+                'slot' => $slot,
+                'device' => $meta['device'],
+                'device_id' => $meta['device_id'],
+                'port' => $meta['port'],
+                'sub' => $meta['sub'],
+                'connected' => $meta['port'] !== '' && $meta['port'] !== '—',
+            ];
+        }
+
+        return $branches;
+    }
+
+    /** @return array{id:string,label:string,type:string,color:string,status:string,length:string} */
     private static function parseTraceCable(mixed $cable): array
     {
         if (! is_array($cable)) {
-            return ['label' => 'Pass-through', 'type' => '', 'color' => '', 'status' => '', 'length' => ''];
+            return ['id' => '', 'label' => 'Pass-through', 'type' => '', 'color' => '', 'status' => '', 'length' => ''];
         }
         $len = $cable['length'] ?? null;
         $lenUnit = self::choiceLabel($cable['length_unit'] ?? null);
         $lengthStr = $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '';
 
         return [
+            'id' => (string) ($cable['id'] ?? ''),
             'label' => (string) ($cable['label'] ?? $cable['display'] ?? 'Cable'),
             'type' => self::choiceLabel($cable['type'] ?? null),
             'color' => ltrim((string) ($cable['color'] ?? ''), '#'),

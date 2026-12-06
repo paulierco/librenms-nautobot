@@ -382,6 +382,27 @@ $conPatch = NautobotDataService::buildContractPatchPayload(['number' => 'ALE-202
 ok($conPatch['number'] === 'ALE-2026-002' && $conPatch['end'] === '2028-12-31',
     'NautobotDataService::buildContractPatchPayload sanitizes support contract PATCH payload');
 
+// Breakout fan-out trace parsing (multiple Side B endpoints + unconnected branch).
+$fanoutTrace = NautobotDataService::normalizeTrace([
+    [
+        [['device' => ['name' => 'switch0-7.bocsig'], 'name' => '1/1/7', 'type' => '40gbase-x-qsfpp']],
+        ['id' => 'cab-fan-1', 'label' => 'switch0-7 1/1/7 1x4 breakout', 'type' => '1x4 Breakout', 'status' => ['name' => 'Connected']],
+        [
+            ['device' => ['name' => 'srv-01.bocsig'], 'name' => 'enp94s0f1', 'type' => '10gbase-x-sfpp'],
+            ['device' => ['name' => 'srv-02.bocsig'], 'name' => 'enp94s0f1', 'type' => '10gbase-x-sfpp'],
+            ['device' => ['name' => 'srv-03.bocsig'], 'name' => 'enp94s0f1', 'type' => '10gbase-x-sfpp'],
+            null,
+        ],
+    ],
+]);
+ok(count($fanoutTrace) === 1
+    && count($fanoutTrace[0]['far_branches']) === 4
+    && $fanoutTrace[0]['far_branches'][0]['slot'] === 'B1'
+    && $fanoutTrace[0]['far_branches'][0]['device'] === 'srv-01.bocsig'
+    && $fanoutTrace[0]['far_branches'][2]['device'] === 'srv-03.bocsig'
+    && $fanoutTrace[0]['far_branches'][3]['connected'] === false,
+    'NautobotDataService::normalizeTrace preserves all 4 breakout fan-out branches (including unconnected B4)');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

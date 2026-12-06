@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.1
+
+- **Nautobot 3.2 Breakout Fan-Out Cable Trace Diagram:**
+  - `normalizeTrace()` and `traceInterface()` now preserve and resolve **all** Side B breakout branches (`B1..Bn`, including `Unconnected` slots) from Nautobot 3.2's `/trace/` and `/api/dcim/cables/` / `/api/dcim/cable-terminations/` responses, resolving missing peer device names automatically.
+  - Renders Nautobot's visual **Breakout Fan-Out** diagram (trunk cable → angled SVG fan-out branches → side-by-side `B1..Bn` peer device cards + orange `Unconnected` slots + `Breakout fan-out — N branches` footer).
+- **Fixed Missing `Edit` Button on Cable Rows in GraphQL Mode:**
+  - Included `cable_id` in `normalizeGraphQlDeviceBundle()` so inline **Edit** buttons appear on cable rows when GraphQL Query Mode is enabled.
+
 ## v1.5.0
 
 - **Per-Module Admin Write Controls (`Settings UI` & `.env`, always read-only for non-admin users):**

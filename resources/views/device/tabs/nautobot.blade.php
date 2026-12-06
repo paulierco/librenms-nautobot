@@ -1822,7 +1822,43 @@
                         ${stBadge}
                     </div>
                 </div>`;
-                html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false);
+                const branches = Array.isArray(h.far_branches) ? h.far_branches : [];
+                if (branches.length > 1) {
+                    const n = branches.length;
+                    const svgW = Math.max(600, n * 170);
+                    const step = svgW / n;
+                    const fanLines = branches.map((br, bi) => {
+                        const tx = Math.round((bi + 0.5) * step);
+                        const stroke = br.connected ? lineBg : '#94a3b8';
+                        const dash = br.connected ? '' : ' stroke-dasharray="6 4"';
+                        return `<line x1="${Math.round(svgW / 2)}" y1="2" x2="${tx}" y2="54" stroke="${stroke}" stroke-width="5" stroke-linecap="round"${dash} />`;
+                    }).join('');
+                    const cards = branches.map((br) => {
+                        if (!br.connected) {
+                            return `<div style="text-align:center;min-width:140px;flex:1">
+                                <div style="font-size:10px;font-weight:700;color:var(--nb-muted);margin-bottom:4px">${esc(br.slot)}</div>
+                                <div style="padding:10px 8px;border:1px dashed var(--nb-border);border-radius:7px;font-size:11px;font-weight:700;color:#d97706">Unconnected</div>
+                            </div>`;
+                        }
+                        return `<div style="text-align:center;min-width:140px;flex:1">
+                            <div style="font-size:10px;font-weight:700;color:var(--nb-muted);margin-bottom:4px">${esc(br.slot)}</div>
+                            <div class="nb-vt-node" style="min-width:0;max-width:none;padding:7px 8px">
+                                <div class="nb-vt-port" style="margin-top:0">
+                                    <div>${esc(br.port)}</div>
+                                    ${br.sub ? `<div class="nb-vt-sub">${esc(br.sub)}</div>` : ''}
+                                </div>
+                                ${br.device ? `<div class="nb-vt-dev" style="margin-top:5px">${esc(br.device)}</div>` : ''}
+                            </div>
+                        </div>`;
+                    }).join('');
+                    html += `<div style="width:100%;max-width:${svgW}px">
+                        <svg viewBox="0 0 ${svgW} 58" width="100%" height="58" style="display:block">${fanLines}</svg>
+                        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:2px">${cards}</div>
+                        <div style="text-align:center;margin-top:10px;font-size:11px;color:var(--nb-muted);font-weight:600">Breakout fan-out — ${n} branches</div>
+                    </div>`;
+                } else {
+                    html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false);
+                }
             });
             if (hasIncomplete) {
                 html += '<div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>';
