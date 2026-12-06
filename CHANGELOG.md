@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.0
+
+- **Filtered Patch List Export (`CSV`, `PNG`, `PDF / Print`) on Cables & Patch Panel Traces:**
+  - Export either the full cable list or your **currently filtered view** with 1 click right next to the search box — built for sharing patch sheets with on-site / local hands.
+  - **CSV:** Downloads `<device>-patch-list.csv` with Device, Location, Rack/U, Interface, Description, Cable, Color, Type/Length, and Connected Endpoint.
+  - **PNG:** Renders a high-DPI patch sheet image (`<device>-patch-list.png`, 100% client-side via Canvas, zero external dependencies) with color dots and rack metadata — ready to paste into Teams/Slack/Email.
+  - **PDF / Print:** Opens a clean printer-ready Patch Sheet (including any currently open Cable Trace diagram) and triggers Print / Save as PDF.
+
 ## v1.1.1
 
 - **Fixed Sub-Tab URL Hash Under LibreNMS `<base href>`:**

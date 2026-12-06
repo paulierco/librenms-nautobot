@@ -741,7 +741,12 @@
                             <h4>
                                 <span><i class="fa fa-plug"></i> Cables &amp; Patch Panel Traces ({{ count($cables['items']) }})</span>
                                 @if(count($cables['items']) > 0)
-                                    <input type="search" class="nb-search" id="nb-cable-filter" placeholder="Filter interface, cable, or peer…" aria-label="Filter cables">
+                                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                                        <input type="search" class="nb-search" id="nb-cable-filter" placeholder="Filter interface, cable, or peer…" aria-label="Filter cables">
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-export-csv" title="Download filtered patch list as CSV"><i class="fa fa-file-excel-o"></i> CSV</button>
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-export-png" title="Download filtered patch list as PNG image"><i class="fa fa-picture-o"></i> PNG</button>
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-export-pdf" title="Print or Save filtered patch list as PDF"><i class="fa fa-file-pdf-o"></i> PDF / Print</button>
+                                    </div>
                                 @endif
                             </h4>
                             @if(count($cables['items']) === 0)
@@ -752,7 +757,17 @@
                                         <thead><tr><th>Interface</th><th>Cable</th><th>Type / Length</th><th>Connected Endpoint</th><th class="text-right">Path Trace</th></tr></thead>
                                         <tbody>
                                             @foreach($cables['items'] as $cb)
-                                                <tr data-nb-cable-row>
+                                                @php
+                                                    $cbTypeLen = trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : ''));
+                                                    $cbColorHex = ltrim((string) $cb['cable_color'], '#');
+                                                @endphp
+                                                <tr data-nb-cable-row
+                                                    data-nb-if="{{ $cb['name'] }}"
+                                                    data-nb-desc="{{ $cb['description'] }}"
+                                                    data-nb-cable="{{ $cb['cable_label'] ?: 'Cable' }}"
+                                                    data-nb-color="{{ $cbColorHex }}"
+                                                    data-nb-type="{{ $cbTypeLen }}"
+                                                    data-nb-peer="{{ $cb['remote'] }}">
                                                     <td><code>{{ $cb['name'] }}</code>@if($cb['description'] !== '')<br><small class="text-muted">{{ $cb['description'] }}</small>@endif</td>
                                                     <td>
                                                         @if($cb['cable_color'] !== '')<span class="nb-cable-dot" style="background:#{{ ltrim($cb['cable_color'], '#') }}"></span>@endif
@@ -934,6 +949,214 @@
             root.querySelectorAll('[data-nb-cable-row]').forEach((row) => {
                 row.style.display = q === '' || row.textContent.toLowerCase().includes(q) ? '' : 'none';
             });
+        });
+    }
+
+    // Filtered Patch List Exporters (CSV, PNG, PDF/Print) for on-site / local hands.
+    @php
+        $patchMetaData = [
+            'device' => $nb['name'] ?? ($device->hostname ?? 'device'),
+            'location' => $nb['location'] ?? '',
+            'rack' => trim(($nb['rack'] ?? '').(!empty($nb['position']) ? ' · '.$nb['position'] : '').(!empty($nb['face']) ? ' ('.$nb['face'].')' : '')),
+        ];
+    @endphp
+    const patchMeta = @json($patchMetaData);
+
+    function getVisibleCableRows() {
+        return Array.from(root.querySelectorAll('[data-nb-cable-row]'))
+            .filter((r) => r.style.display !== 'none')
+            .map((r) => ({
+                iface: r.dataset.nbIf || '',
+                desc: r.dataset.nbDesc || '',
+                cable: r.dataset.nbCable || '',
+                color: r.dataset.nbColor || '',
+                type: r.dataset.nbType || '',
+                peer: r.dataset.nbPeer || '',
+            }));
+    }
+
+    function safeFileBase() {
+        const base = String(patchMeta.device || 'device').replace(/[^A-Za-z0-9._-]+/g, '_');
+        const q = (cableFilter?.value || '').trim().replace(/[^A-Za-z0-9._-]+/g, '_');
+        return base + '-patch-list' + (q ? '-' + q.slice(0, 24) : '');
+    }
+
+    const csvBtn = document.getElementById('nb-export-csv');
+    if (csvBtn) {
+        csvBtn.addEventListener('click', () => {
+            const rows = getVisibleCableRows();
+            const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+            const lines = [['Device', 'Location', 'Rack', 'Interface', 'Description', 'Cable', 'Color', 'Type / Length', 'Connected Endpoint'].map(q).join(',')];
+            rows.forEach((r) => {
+                lines.push([patchMeta.device, patchMeta.location, patchMeta.rack, r.iface, r.desc, r.cable, r.color ? '#' + r.color : '', r.type, r.peer].map(q).join(','));
+            });
+            const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = safeFileBase() + '.csv';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        });
+    }
+
+    const pngBtn = document.getElementById('nb-export-png');
+    if (pngBtn) {
+        pngBtn.addEventListener('click', () => {
+            const rows = getVisibleCableRows();
+            const filterTxt = (cableFilter?.value || '').trim();
+            const scale = 2;
+            const W = 1120;
+            const pad = 28;
+            const headerH = 86;
+            const thH = 34;
+            const rowH = 36;
+            const H = headerH + thH + Math.max(1, rows.length) * rowH + pad + 26;
+            const canvas = document.createElement('canvas');
+            canvas.width = W * scale;
+            canvas.height = H * scale;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            ctx.scale(scale, scale);
+
+            // Background
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, W, H);
+
+            // Header bar
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(0, 0, W, headerH);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 18px sans-serif';
+            ctx.fillText('Patch List — ' + patchMeta.device, pad, 34);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = '12px sans-serif';
+            const sub = [
+                patchMeta.location ? 'Location: ' + patchMeta.location : '',
+                patchMeta.rack ? 'Rack: ' + patchMeta.rack : '',
+                filterTxt ? 'Filter: "' + filterTxt + '"' : '',
+                'Rows: ' + rows.length,
+                new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+            ].filter(Boolean).join('   |   ');
+            ctx.fillText(sub, pad, 60);
+
+            // Table header
+            const cols = [
+                { x: pad, w: 190, label: 'Interface' },
+                { x: pad + 195, w: 265, label: 'Cable' },
+                { x: pad + 465, w: 195, label: 'Type / Length' },
+                { x: pad + 665, w: 395, label: 'Connected Endpoint' },
+            ];
+            let y = headerH;
+            ctx.fillStyle = '#f1f5f9';
+            ctx.fillRect(0, y, W, thH);
+            ctx.fillStyle = '#475569';
+            ctx.font = 'bold 11px sans-serif';
+            cols.forEach((c) => ctx.fillText(c.label.toUpperCase(), c.x, y + 21));
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.beginPath(); ctx.moveTo(0, y + thH); ctx.lineTo(W, y + thH); ctx.stroke();
+            y += thH;
+
+            function clip(text, maxChars) {
+                const s = String(text || '—');
+                return s.length > maxChars ? s.slice(0, maxChars - 1) + '…' : s;
+            }
+
+            rows.forEach((r, idx) => {
+                if (idx % 2 === 1) {
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.fillRect(0, y, W, rowH);
+                }
+                ctx.fillStyle = '#0f172a';
+                ctx.font = 'bold 12px monospace';
+                ctx.fillText(clip(r.iface, 24), cols[0].x, y + (r.desc ? 15 : 22));
+                if (r.desc) {
+                    ctx.fillStyle = '#64748b';
+                    ctx.font = '10px sans-serif';
+                    ctx.fillText(clip(r.desc, 28), cols[0].x, y + 29);
+                }
+
+                let cabX = cols[1].x;
+                if (r.color && /^[0-9a-fA-F]{3,6}$/.test(r.color)) {
+                    ctx.fillStyle = '#' + r.color;
+                    ctx.beginPath();
+                    ctx.arc(cabX + 5, y + 18, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+                    ctx.stroke();
+                    cabX += 16;
+                }
+                ctx.fillStyle = '#1d4ed8';
+                ctx.font = '12px sans-serif';
+                ctx.fillText(clip(r.cable, 34), cabX, y + 22);
+
+                ctx.fillStyle = '#334155';
+                ctx.font = '12px sans-serif';
+                ctx.fillText(clip(r.type, 26), cols[2].x, y + 22);
+
+                ctx.fillStyle = '#0f172a';
+                ctx.font = 'bold 12px sans-serif';
+                ctx.fillText(clip(r.peer, 52), cols[3].x, y + 22);
+
+                ctx.strokeStyle = '#e2e8f0';
+                ctx.beginPath(); ctx.moveTo(0, y + rowH); ctx.lineTo(W, y + rowH); ctx.stroke();
+                y += rowH;
+            });
+
+            const a = document.createElement('a');
+            a.href = canvas.toDataURL('image/png');
+            a.download = safeFileBase() + '.png';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        });
+    }
+
+    const pdfBtn = document.getElementById('nb-export-pdf');
+    if (pdfBtn) {
+        pdfBtn.addEventListener('click', () => {
+            const rows = getVisibleCableRows();
+            const filterTxt = (cableFilter?.value || '').trim();
+            const traceHtml = (traceBox && !traceBox.hidden) ? '<div style="margin-top:18px;page-break-inside:avoid">' + traceBox.innerHTML + '</div>' : '';
+            const trHtml = rows.map((r) => {
+                const dot = r.color && /^[0-9a-fA-F]{3,6}$/.test(r.color)
+                    ? `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#${esc(r.color)};border:1px solid #999;margin-right:6px;vertical-align:middle"></span>`
+                    : '';
+                return `<tr>
+                    <td><code><strong>${esc(r.iface)}</strong></code>${r.desc ? '<br><small style="color:#555">' + esc(r.desc) + '</small>' : ''}</td>
+                    <td>${dot}${esc(r.cable)}</td>
+                    <td>${esc(r.type || '—')}</td>
+                    <td><strong>${esc(r.peer || '—')}</strong></td>
+                </tr>`;
+            }).join('');
+            const metaLine = [
+                patchMeta.location ? 'Location: <strong>' + esc(patchMeta.location) + '</strong>' : '',
+                patchMeta.rack ? 'Rack: <strong>' + esc(patchMeta.rack) + '</strong>' : '',
+                filterTxt ? 'Filter: <code>' + esc(filterTxt) + '</code>' : '',
+                'Entries: <strong>' + rows.length + '</strong>',
+            ].filter(Boolean).join(' &nbsp;|&nbsp; ');
+            const win = window.open('', '_blank', 'width=980,height=720');
+            if (!win) return;
+            win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Patch List — ${esc(patchMeta.device)}</title>
+                <style>
+                    body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#111;margin:24px;}
+                    h1{margin:0 0 6px;font-size:20px;}
+                    .meta{font-size:12px;color:#444;margin-bottom:16px;}
+                    table{width:100%;border-collapse:collapse;font-size:12px;}
+                    th,td{border:1px solid #cbd5e1;padding:7px 10px;text-align:left;vertical-align:top;}
+                    th{background:#f1f5f9;font-size:11px;text-transform:uppercase;}
+                    tr:nth-child(even) td{background:#f8fafc;}
+                    code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}
+                    @media print{body{margin:12px;}}
+                </style></head><body>
+                <h1>Patch List — ${esc(patchMeta.device)}</h1>
+                <div class="meta">${metaLine} &nbsp;|&nbsp; Generated: ${esc(new Date().toISOString().slice(0, 16).replace('T', ' '))} UTC</div>
+                <table><thead><tr><th>Interface</th><th>Cable</th><th>Type / Length</th><th>Connected Endpoint</th></tr></thead><tbody>${trHtml}</tbody></table>
+                ${traceHtml}
+                <script>window.onload=function(){window.print();};<\/script>
+                </body></html>`);
+            win.document.close();
         });
     }
     const traceBase = @json(url('/device/'.$device->device_id.'/nautobot/trace'));
