@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.1
+
+- **Fixed Settings UI & 1-Click Add Device Admin Check on LibreNMS 26.x:**
+  - Replaced legacy `$user->isAdmin()` (removed in LibreNMS 26.x) with `SettingsStore::isAdmin()` supporting Spatie `$user->hasRole('admin')`, `$user->can('plugin.admin')`, and legacy `$user->level >= 10`.
+  - Added a direct **Settings** button right on the Device `Nautobot` tab header (next to **Fleet Overview**) in addition to the **Settings** button on **Overview → Plugins → Nautobot — Overview**.
+
 ## v1.0.0
 
 - **Dynamic Groups & Config Context Viewer (`enable_config_context`, toggleable in Settings UI & `.env`):**

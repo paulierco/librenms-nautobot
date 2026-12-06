@@ -73,7 +73,7 @@
                     @endif
                 @endif
                 <a href="{{ route('nautobot.overview', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
-                @if(auth()->user() && method_exists(auth()->user(), 'isAdmin') && auth()->user()->isAdmin())
+                @if(!empty($isAdmin))
                     <a href="{{ route('nautobot.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog"></i> Settings</a>
                 @endif
             </div>
@@ -151,7 +151,7 @@
                                                     <td>{{ $mg['location'] ?: '—' }}</td>
                                                     <td><code>{{ $mg['primary_ip'] ?: '—' }}</code></td>
                                                     <td class="text-right text-nowrap">
-                                                        @if(auth()->user() && method_exists(auth()->user(), 'isAdmin') && auth()->user()->isAdmin())
+                                                        @if(!empty($isAdmin))
                                                             <button type="button" class="btn btn-success btn-xs" data-nb-add-device="{{ $mg['name'] }}" data-nb-add-ip="{{ $mg['primary_ip'] }}"><i class="fa fa-plus"></i> Add</button>
                                                         @else
                                                             <span class="text-muted">—</span>

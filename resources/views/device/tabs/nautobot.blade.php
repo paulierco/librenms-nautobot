@@ -78,6 +78,9 @@
                     @endif
                     <a href="{{ route('device.nautobot', ['device' => $device->device_id, 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
                     <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-dashboard"></i> Fleet Overview</a>
+                    @if(\LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin(auth()->user()))
+                        <a href="{{ route('nautobot.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog"></i> Settings</a>
+                    @endif
                 </div>
             </div>
 

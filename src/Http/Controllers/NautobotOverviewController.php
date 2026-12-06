@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
+use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 
 final class NautobotOverviewController
 {
@@ -25,6 +26,7 @@ final class NautobotOverviewController
             'filterLocation' => trim((string) $request->query('location', '')),
             'filterRole' => trim((string) $request->query('role', '')),
             'filterTag' => trim((string) $request->query('tag', '')),
+            'isAdmin' => SettingsStore::isAdmin($request->user()),
         ]);
     }
 
@@ -75,9 +77,8 @@ final class NautobotOverviewController
     /** 1-click admin action to add a Nautobot Monitoring Gap device directly into LibreNMS. */
     public function addDevice(Request $request): JsonResponse
     {
-        $user = $request->user();
         abort_unless(
-            NautobotServiceProvider::isEnabled() && $user !== null && method_exists($user, 'isAdmin') && $user->isAdmin(),
+            NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()),
             403
         );
 

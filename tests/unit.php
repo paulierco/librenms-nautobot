@@ -324,6 +324,16 @@ ok(count($swImages) === 1 && $swImages[0]['name'] === 'Uos.img' && $swImages[0][
     && $swImages[0]['checksum'] === 'SHA256: abc123' && $swImages[0]['default_image'] === true,
     'NautobotDataService::normalizeSoftwareImages formats firmware image filename, size, and checksum');
 
+// Admin check compatibility (LibreNMS 26.x Spatie hasRole/can + legacy level).
+$spatieAdmin = new class {
+    public function hasRole(string $r): bool { return $r === 'admin'; }
+};
+$normalUser = new class {
+    public function hasRole(string $r): bool { return false; }
+};
+ok(SettingsStore::isAdmin($spatieAdmin) === true && SettingsStore::isAdmin($normalUser) === false && SettingsStore::isAdmin(null) === false,
+    'SettingsStore::isAdmin supports LibreNMS 26.x Spatie admin role');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

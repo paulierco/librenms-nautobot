@@ -63,9 +63,8 @@ final class NautobotSettingsController
 
     private function authorizeAdmin(Request $request): void
     {
-        $user = $request->user();
         abort_unless(
-            NautobotServiceProvider::isEnabled() && $user !== null && method_exists($user, 'isAdmin') && $user->isAdmin(),
+            NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()),
             403
         );
     }

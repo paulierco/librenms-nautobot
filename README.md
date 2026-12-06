@@ -30,7 +30,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.0.0
+./lnms plugin:add community/librenms-nautobot 1.0.1
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.

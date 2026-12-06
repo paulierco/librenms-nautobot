@@ -184,6 +184,28 @@ final class SettingsStore
         self::$memo = null;
     }
 
+    /**
+     * Check whether a LibreNMS User is an administrator across LibreNMS 24.x–26.x
+     * (Spatie roles/permissions + legacy level/isAdmin fallback).
+     */
+    public static function isAdmin(?object $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+        if (method_exists($user, 'hasRole') && $user->hasRole('admin')) {
+            return true;
+        }
+        if (method_exists($user, 'can') && ($user->can('plugin.admin') || $user->can('admin'))) {
+            return true;
+        }
+        if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
+            return true;
+        }
+
+        return isset($user->level) && is_numeric($user->level) && (int) $user->level >= 10;
+    }
+
     /** @return array<string, mixed> */
     private static function readRawDbSettings(): array
     {
