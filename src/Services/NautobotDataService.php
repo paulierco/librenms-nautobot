@@ -286,11 +286,7 @@ final class NautobotDataService
 
         $baseUrl = $this->client->baseUrl();
         $nbDev = DeviceMatcher::normalizeDevice($match['device'], $baseUrl);
-        $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', [
-            'device' => $nbDev['id'],
-            'depth' => 1,
-            'limit' => 300,
-        ]);
+        $ifRes = $this->listInterfaces($nbDev['id'], 300);
 
         $ifName = (string) ($lnmsPort->ifName ?? '');
         $ifDescr = (string) ($lnmsPort->ifDescr ?? '');
@@ -645,11 +641,7 @@ GQL;
     /** @return list<array{name:string,peer:string,cable:string}> */
     private function fetchConsolePorts(string $deviceUuid): array
     {
-        $res = $this->client->listEndpoint('/api/dcim/console-ports/', [
-            'device' => $deviceUuid,
-            'depth' => 1,
-            'limit' => 20,
-        ]);
+        $res = $this->listDeviceEndpoint('/api/dcim/console-ports/', $deviceUuid, 20);
         $out = [];
         foreach ($res['items'] as $cp) {
             $peer = is_array($cp['connected_endpoint'] ?? null) ? $cp['connected_endpoint'] : null;
@@ -674,11 +666,7 @@ GQL;
     {
         // Nautobot 3 does not populate Interface.connected_endpoint for circuit terminations,
         // so resolve the termination from the interface cable instead.
-        $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', [
-            'device' => $deviceUuid,
-            'depth' => 1,
-            'limit' => 200,
-        ]);
+        $ifRes = $this->listInterfaces($deviceUuid);
 
         $circuits = [];
         $circuitIds = [];
@@ -889,6 +877,44 @@ GQL;
         return '';
     }
 
+    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null} */
+    private function listInterfaces(string $deviceUuid, int $limit = 200): array
+    {
+        $res = $this->client->listEndpoint('/api/dcim/interfaces/', [
+            'device' => $deviceUuid,
+            'depth' => 1,
+            'limit' => $limit,
+        ]);
+        if (! $res['available']) {
+            $res = $this->client->listEndpoint('/api/dcim/interfaces/', [
+                'device_id' => $deviceUuid,
+                'depth' => 1,
+                'limit' => $limit,
+            ]);
+        }
+
+        return $res;
+    }
+
+    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null} */
+    private function listDeviceEndpoint(string $path, string $deviceUuid, int $limit = 20): array
+    {
+        $res = $this->client->listEndpoint($path, [
+            'device' => $deviceUuid,
+            'depth' => 1,
+            'limit' => $limit,
+        ]);
+        if (! $res['available']) {
+            $res = $this->client->listEndpoint($path, [
+                'device_id' => $deviceUuid,
+                'depth' => 1,
+                'limit' => $limit,
+            ]);
+        }
+
+        return $res;
+    }
+
     /** @return array{enabled:bool,installed:bool,compliant:bool|null,summary:array{total:int,compliant:int,non_compliant:int},items:list<array<string,mixed>>,ui_url:string} */
     private function fetchGoldenConfig(string $deviceUuid, string $baseUrl): array
     {
@@ -897,6 +923,13 @@ GQL;
             'depth' => 1,
             'limit' => 100,
         ]);
+        if (! $res['available']) {
+            $res = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', [
+                'device_id' => $deviceUuid,
+                'depth' => 1,
+                'limit' => 100,
+            ]);
+        }
 
         if (! $res['available']) {
             return [
@@ -978,6 +1011,13 @@ GQL;
             'depth' => 1,
             'limit' => 10,
         ]);
+        if (! $cRes['available']) {
+            $cRes = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/contract/', [
+                'device' => $nbDevice['id'],
+                'depth' => 1,
+                'limit' => 10,
+            ]);
+        }
         if ($cRes['available']) {
             $installed = true;
             foreach ($cRes['items'] as $c) {
@@ -1304,11 +1344,7 @@ GQL;
     /** @return list<array{name:string,peer:string,cable:string,draw:string}> */
     private function fetchPowerPorts(string $deviceUuid): array
     {
-        $res = $this->client->listEndpoint('/api/dcim/power-ports/', [
-            'device' => $deviceUuid,
-            'depth' => 1,
-            'limit' => 20,
-        ]);
+        $res = $this->listDeviceEndpoint('/api/dcim/power-ports/', $deviceUuid, 20);
         $out = [];
         foreach ($res['items'] as $pp) {
             $ep = $pp['connected_endpoint'] ?? null;
