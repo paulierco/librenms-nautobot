@@ -90,13 +90,22 @@ final class NautobotDataService
                 if (($br['device'] ?? '') === '' && ! empty($br['device_id'])) {
                     $br['device'] = $this->resolveDeviceNameById((string) $br['device_id']);
                 }
+                $br['lnms_url'] = ! empty($br['connected']) ? self::resolveLocalEndpointUrl((string) ($br['device'] ?? ''), (string) ($br['port'] ?? '')) : '';
             }
             unset($br);
+            $hop['near_lnms_url'] = self::resolveLocalEndpointUrl((string) ($hop['near_device'] ?? ''), (string) ($hop['near_port'] ?? ''));
+            $hop['far_lnms_url'] = self::resolveLocalEndpointUrl((string) ($hop['far_device'] ?? ''), (string) ($hop['far_port'] ?? ''));
 
             // Detect Nautobot 3.2 breakout / fan-out cables (1x4, 1x8, etc.) if /trace/ returned only a single branch.
             if (empty($hop['incomplete']) && ! empty($hop['cable_id']) && count($hop['far_branches']) <= 1) {
                 $breakout = $this->fetchBreakoutBranches((string) $hop['cable_id']);
                 if ($breakout !== null && count($breakout['branches']) > 1) {
+                    foreach ($breakout['branches'] as &$bBr) {
+                        $bBr['lnms_url'] = ! empty($bBr['connected'])
+                            ? self::resolveLocalEndpointUrl((string) ($bBr['device'] ?? ''), (string) ($bBr['port'] ?? ''))
+                            : '';
+                    }
+                    unset($bBr);
                     $hop['far_branches'] = $breakout['branches'];
                     if ($breakout['cable_kind'] !== '' && $hop['cable_type'] === '') {
                         $hop['cable_type'] = $breakout['cable_kind'];
@@ -697,9 +706,11 @@ final class NautobotDataService
                     }
                 }
                 unset($gcItem);
-                $cables = ['enabled' => true, 'items' => $gqlCables];
+                $cables = ['enabled' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables)];
             } else {
-                $cables = $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
+                $restCables = $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
+                $restCables['items'] = $this->enrichCablesWithLocalLinks($restCables['items']);
+                $cables = $restCables;
             }
         } else {
             $cables = ['enabled' => false, 'items' => []];
@@ -2693,6 +2704,44 @@ GQL;
         unset($lane);
 
         return $lanes;
+    }
+
+    /**
+     * Attach local LibreNMS device/port URLs to Device-tab cabled interfaces when the remote peer exists in LibreNMS.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private function enrichCablesWithLocalLinks(array $items): array
+    {
+        foreach ($items as &$item) {
+            $item['remote_lnms_url'] = '';
+            $remote = trim((string) ($item['remote'] ?? ''));
+            if ($remote === '' || ! str_contains($remote, ' : ')) {
+                continue;
+            }
+            [$peerDev, $peerPort] = array_map('trim', explode(' : ', $remote, 2));
+            $item['remote_lnms_url'] = self::resolveLocalEndpointUrl($peerDev, $peerPort);
+        }
+        unset($item);
+
+        return $items;
+    }
+
+    private static function resolveLocalEndpointUrl(string $peerDev, string $peerPort = ''): string
+    {
+        $devId = self::lookupLocalDeviceId($peerDev);
+        if ($devId === null) {
+            return '';
+        }
+        if ($peerPort !== '') {
+            $portId = self::lookupLocalPortId($devId, $peerPort);
+            if ($portId !== null) {
+                return '/device/device='.$devId.'/tab=port/port='.$portId.'/';
+            }
+        }
+
+        return '/device/device='.$devId.'/';
     }
 
     private static function lookupLocalDeviceUrl(string $nbDeviceName): string

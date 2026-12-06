@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.5.2
+
+- **Clickable Local LibreNMS Peer Links in Cables Table & Cable Traces:**
+  - Whenever a connected peer device/port exists in LibreNMS (e.g., `switch0-1-primarie.bocsig : 2/49`), it is now a direct clickable link straight to that peer's LibreNMS port (or device) page in **Cables & Patch Panel Traces**, in the vertical **Cable Trace** diagram, and in **Breakout Fan-Out** branch cards.
+
 ## v1.5.1
 
 - **Nautobot 3.2 Breakout Fan-Out Cable Trace Diagram:**

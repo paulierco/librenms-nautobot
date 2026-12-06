@@ -925,7 +925,13 @@
                                                         @endif
                                                     </td>
                                                     <td>{{ trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : '')) ?: '—' }}</td>
-                                                    <td><strong>{{ $cb['remote'] ?: '—' }}</strong></td>
+                                                    <td>
+                                                        @if(!empty($cb['remote_lnms_url']))
+                                                            <a href="{{ url($cb['remote_lnms_url']) }}" title="Open peer in LibreNMS"><strong>{{ $cb['remote'] }}</strong></a>
+                                                        @else
+                                                            <strong>{{ $cb['remote'] ?: '—' }}</strong>
+                                                        @endif
+                                                    </td>
                                                     <td class="text-right text-nowrap">
                                                         @if($wCables && !empty($cb['cable_id']))
                                                             <button type="button" class="btn btn-default btn-xs" data-nb-edit-cable="{{ $cb['cable_id'] }}"><i class="fa fa-pencil"></i> Edit</button>
@@ -1786,14 +1792,17 @@
                 traceBox.innerHTML = '<strong>Trace (' + esc(ifName) + '):</strong> No cable path segments returned.';
                 return;
             }
-            const renderNode = (dev, port, sub, isOrigin) => `
-                <div class="nb-vt-node">
-                    ${dev ? `<div class="nb-vt-dev">${esc(dev)}</div>` : ''}
+            const renderNode = (dev, port, sub, isOrigin, lnmsUrl) => {
+                const devHtml = dev ? (lnmsUrl ? `<div class="nb-vt-dev"><a href="${esc(lnmsUrl)}" title="Open in LibreNMS">${esc(dev)}</a></div>` : `<div class="nb-vt-dev">${esc(dev)}</div>`) : '';
+                const portHtml = lnmsUrl && !isOrigin ? `<a href="${esc(lnmsUrl)}" style="color:inherit;text-decoration:underline">${esc(port)}</a>` : esc(port);
+                return `<div class="nb-vt-node">
+                    ${devHtml}
                     <div class="nb-vt-port${isOrigin ? ' origin' : ''}">
-                        <div>${esc(port)}</div>
+                        <div>${portHtml}</div>
                         ${sub ? `<div class="nb-vt-sub">${esc(sub)}</div>` : ''}
                     </div>
                 </div>`;
+            };
             let html = '<div style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center"><strong>Cable Trace for <code>' + esc(ifName) + '</code></strong><span class="text-muted" style="font-size:11px">Total segments: ' + hops.length + '</span></div><div class="nb-vtrace">';
             let hasIncomplete = false;
             hops.forEach((h, i) => {
@@ -1840,14 +1849,16 @@
                                 <div style="padding:10px 8px;border:1px dashed var(--nb-border);border-radius:7px;font-size:11px;font-weight:700;color:#d97706">Unconnected</div>
                             </div>`;
                         }
+                        const brDev = br.device ? (br.lnms_url ? `<div class="nb-vt-dev" style="margin-top:5px"><a href="${esc(br.lnms_url)}" title="Open in LibreNMS">${esc(br.device)}</a></div>` : `<div class="nb-vt-dev" style="margin-top:5px">${esc(br.device)}</div>`) : '';
+                        const brPort = br.lnms_url ? `<a href="${esc(br.lnms_url)}" style="color:inherit;text-decoration:underline">${esc(br.port)}</a>` : esc(br.port);
                         return `<div style="text-align:center;min-width:140px;flex:1">
                             <div style="font-size:10px;font-weight:700;color:var(--nb-muted);margin-bottom:4px">${esc(br.slot)}</div>
                             <div class="nb-vt-node" style="min-width:0;max-width:none;padding:7px 8px">
                                 <div class="nb-vt-port" style="margin-top:0">
-                                    <div>${esc(br.port)}</div>
+                                    <div>${brPort}</div>
                                     ${br.sub ? `<div class="nb-vt-sub">${esc(br.sub)}</div>` : ''}
                                 </div>
-                                ${br.device ? `<div class="nb-vt-dev" style="margin-top:5px">${esc(br.device)}</div>` : ''}
+                                ${brDev}
                             </div>
                         </div>`;
                     }).join('');
@@ -1857,7 +1868,7 @@
                         <div style="text-align:center;margin-top:10px;font-size:11px;color:var(--nb-muted);font-weight:600">Breakout fan-out — ${n} branches</div>
                     </div>`;
                 } else {
-                    html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false);
+                    html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false, h.far_lnms_url || '');
                 }
             });
             if (hasIncomplete) {
