@@ -19,6 +19,9 @@ A native LibreNMS plugin that pulls **Nautobot 2.x / 3.x Source-of-Truth context
 ### Nautobot Jobs, Dynamic Groups, Config Context & Activity
 ![LibreNMS Nautobot Automation & Activity](docs/screenshots/automation-activity.jpg)
 
+### Fleet Overview (Sync & Drift Audit, EoL Countdown & Circuits)
+![LibreNMS Nautobot Fleet Overview](docs/screenshots/fleet-overview.jpg)
+
 ## Features
 
 - **Native LibreNMS Device Tab (`Nautobot`) & Fleet Overview (`Overview → Plugins → Nautobot — Overview`):** Matches LibreNMS light & dark themes, with short configurable caching (`NAUTOBOT_CACHE_TTL`) and 1-click **Refresh** / **Open in Nautobot ↗** deep links.
