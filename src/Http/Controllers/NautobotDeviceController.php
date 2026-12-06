@@ -53,6 +53,41 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 400);
     }
 
+    /** Load uncabled local interfaces + Nautobot devices for the Connect Cable form. */
+    public function cableOptions(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables');
+
+        return response()->json($service->fetchCableFormOptions($device));
+    }
+
+    /** Load uncabled ports (interface / frontport / rearport) on a selected remote peer device. */
+    public function peerPorts(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables');
+
+        $peerId = trim((string) $request->query('device', ''));
+        $termType = trim((string) $request->query('type', 'dcim.interface'));
+        if ($peerId === '') {
+            return response()->json(['ok' => true, 'ports' => []]);
+        }
+
+        return response()->json($service->fetchPeerPorts($peerId, $termType));
+    }
+
+    /** Connect a new Cable in Nautobot (Side A local interface <-> Side B remote port). */
+    public function createCable(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables');
+
+        $res = $service->createCable(
+            $request->only(['termination_a_type', 'termination_a_id', 'termination_b_type', 'termination_b_id', 'label', 'type', 'color', 'length', 'length_unit', 'status']),
+            (int) $device->device_id
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
     /** Update a Nautobot Cable's metadata (and optionally interface description). */
     public function updateCable(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
     {

@@ -1845,6 +1845,121 @@ GQL;
     }
 
     /**
+     * Load uncabled interfaces on this device + Nautobot devices list for the Connect Cable form.
+     *
+     * @return array{ok:bool,local_interfaces:list<array{id:string,name:string,type:string}>,devices:list<array{id:string,name:string,role:string}>}
+     */
+    public function fetchCableFormOptions(object $lnmsDevice): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'local_interfaces' => [], 'devices' => []];
+        }
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $ifRes = $this->listInterfaces($deviceUuid, 300);
+        $localIfs = [];
+        foreach ($ifRes['items'] as $if) {
+            if (! empty($if['cable'])) {
+                continue;
+            }
+            $localIfs[] = [
+                'id' => (string) ($if['id'] ?? ''),
+                'name' => (string) ($if['name'] ?? ''),
+                'type' => self::choiceLabel($if['type'] ?? null),
+            ];
+        }
+
+        $devRes = $this->client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 250]);
+        $devices = [];
+        foreach ($devRes['items'] as $d) {
+            if (! empty($d['id']) && ! empty($d['name'])) {
+                $devices[] = [
+                    'id' => (string) $d['id'],
+                    'name' => (string) $d['name'],
+                    'role' => (string) ($d['role']['name'] ?? ''),
+                ];
+            }
+        }
+        usort($devices, static fn (array $a, array $b): int => strcasecmp($a['name'], $b['name']));
+
+        return ['ok' => true, 'local_interfaces' => $localIfs, 'devices' => $devices];
+    }
+
+    /**
+     * Load uncabled ports (interfaces, front-ports, or rear-ports) on a remote Nautobot device.
+     *
+     * @return array{ok:bool,ports:list<array{id:string,name:string,type:string}>}
+     */
+    public function fetchPeerPorts(string $peerDeviceUuid, string $termType = 'dcim.interface'): array
+    {
+        $endpointMap = [
+            'dcim.interface' => '/api/dcim/interfaces/',
+            'dcim.frontport' => '/api/dcim/front-ports/',
+            'dcim.rearport' => '/api/dcim/rear-ports/',
+        ];
+        $path = $endpointMap[strtolower($termType)] ?? '/api/dcim/interfaces/';
+        $res = $this->listDeviceEndpoint($path, $peerDeviceUuid, 300);
+        $ports = [];
+        foreach ($res['items'] as $p) {
+            if (! empty($p['cable'])) {
+                continue;
+            }
+            $ports[] = [
+                'id' => (string) ($p['id'] ?? ''),
+                'name' => (string) ($p['name'] ?? ''),
+                'type' => self::choiceLabel($p['type'] ?? null),
+            ];
+        }
+
+        return ['ok' => true, 'ports' => $ports];
+    }
+
+    /**
+     * Create a new Cable in Nautobot connecting Side A (local interface) to Side B (peer port).
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,message:string}
+     */
+    public function createCable(array $input, int $lnmsDeviceId = 0): array
+    {
+        $payload = self::buildCableCreatePayload($input);
+        if (empty($payload['termination_a_id']) || empty($payload['termination_b_id'])) {
+            return ['ok' => false, 'message' => 'Select both a Side A interface and a Side B peer port.'];
+        }
+
+        $res = $this->client->post('/api/dcim/cables/', $payload);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to create cable in Nautobot'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Cable connected in Nautobot.'];
+    }
+
+    /**
+     * Build a clean Nautobot POST payload for creating a new Cable.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function buildCableCreatePayload(array $input): array
+    {
+        $allowedTypes = ['dcim.interface', 'dcim.frontport', 'dcim.rearport', 'circuits.circuittermination'];
+        $aType = strtolower(trim((string) ($input['termination_a_type'] ?? 'dcim.interface')));
+        $bType = strtolower(trim((string) ($input['termination_b_type'] ?? 'dcim.interface')));
+
+        $payload = array_merge([
+            'termination_a_type' => in_array($aType, $allowedTypes, true) ? $aType : 'dcim.interface',
+            'termination_a_id' => trim((string) ($input['termination_a_id'] ?? '')),
+            'termination_b_type' => in_array($bType, $allowedTypes, true) ? $bType : 'dcim.interface',
+            'termination_b_id' => trim((string) ($input['termination_b_id'] ?? '')),
+            'status' => trim((string) ($input['status'] ?? 'Connected')) ?: 'Connected',
+        ], self::buildCablePatchPayload($input));
+
+        return $payload;
+    }
+
+    /**
      * Update a Device's operational status in Nautobot (e.g. Active, Maintenance, Staged, Decommissioning).
      *
      * @return array{ok:bool,message:string}

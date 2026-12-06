@@ -350,6 +350,25 @@ ok($patchPayload['label'] === 'PATCH-01' && $patchPayload['type'] === 'cat6a' &&
     && $patchPayload['length'] === 10 && $patchPayload['length_unit'] === 'm' && $patchPayload['status'] === 'Connected',
     'NautobotDataService::buildCablePatchPayload sanitizes cable PATCH payload cleanly');
 
+$createPayload = NautobotDataService::buildCableCreatePayload([
+    'termination_a_type' => 'dcim.interface',
+    'termination_a_id' => 'if-a-1',
+    'termination_b_type' => 'dcim.frontport',
+    'termination_b_id' => 'fp-b-1',
+    'label' => 'SW -> PP-01 FP-4',
+    'type' => 'cat6a',
+    'color' => '#22c55e',
+    'length' => '3',
+    'length_unit' => 'm',
+]);
+ok($createPayload['termination_a_type'] === 'dcim.interface'
+    && $createPayload['termination_a_id'] === 'if-a-1'
+    && $createPayload['termination_b_type'] === 'dcim.frontport'
+    && $createPayload['termination_b_id'] === 'fp-b-1'
+    && $createPayload['color'] === '22c55e'
+    && $createPayload['status'] === 'Connected',
+    'NautobotDataService::buildCableCreatePayload builds clean Side A <-> Side B cable POST payload');
+
 $devPatch = NautobotDataService::buildDevicePatchPayload([
     'rack' => 'rack-uuid-1',
     'position' => '20',

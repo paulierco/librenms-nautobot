@@ -21,6 +21,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.job');
 
+    Route::get('/device/{device}/nautobot/cable-options', [NautobotDeviceController::class, 'cableOptions'])
+        ->whereNumber('device')
+        ->name('device.nautobot.cable.options');
+
+    Route::get('/device/{device}/nautobot/peer-ports', [NautobotDeviceController::class, 'peerPorts'])
+        ->whereNumber('device')
+        ->name('device.nautobot.cable.peer_ports');
+
+    Route::post('/device/{device}/nautobot/cable', [NautobotDeviceController::class, 'createCable'])
+        ->whereNumber('device')
+        ->name('device.nautobot.cable.create');
+
     Route::patch('/device/{device}/nautobot/cable/{cableId}', [NautobotDeviceController::class, 'updateCable'])
         ->whereNumber('device')
         ->where('cableId', '[a-f0-9-]{8,64}')

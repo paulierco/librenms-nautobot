@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.0
+
+- **Nautobot-Style `+ Connect Cable` Form Directly in LibreNMS (Write Mode):**
+  - Click **`+ Connect Cable`** in the **Cables & Patch Panel Traces** header to connect any uncabled local interface (Side A) to any remote Nautobot Device or Patch Panel (`Interface`, `Front Port`, or `Rear Port`, Side B), with Label, Cable Type, Color picker, Length/Unit, and Status — matching Nautobot's native Cable Connect workflow.
+- **Resilient Cable `Edit` Button:**
+  - Automatically falls back to extracting the Cable UUID from `cable_url` even if a cached device payload predates `cable_id`, ensuring the inline **Edit** button is always available on every cable row when Write Mode is enabled.
+
 ## v1.5.2
 
 - **Clickable Local LibreNMS Peer Links in Cables Table & Cable Traces:**

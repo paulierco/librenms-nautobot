@@ -881,15 +881,78 @@
                         <div class="nb-card">
                             <h4>
                                 <span><i class="fa fa-plug"></i> Cables &amp; Patch Panel Traces ({{ count($cables['items']) }})</span>
-                                @if(count($cables['items']) > 0)
-                                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                                    @if($wCables)
+                                        <button type="button" class="btn btn-primary btn-xs" id="nb-open-connect-cable"><i class="fa fa-plus"></i> Connect Cable</button>
+                                    @endif
+                                    @if(count($cables['items']) > 0)
                                         <input type="search" class="nb-search" id="nb-cable-filter" placeholder="Filter interface, cable, or peer…" aria-label="Filter cables">
                                         <button type="button" class="btn btn-default btn-xs" id="nb-export-csv" title="Download filtered patch list as CSV"><i class="fa fa-file-excel-o"></i> CSV</button>
                                         <button type="button" class="btn btn-default btn-xs" id="nb-export-png" title="Download filtered patch list as PNG image"><i class="fa fa-picture-o"></i> PNG</button>
                                         <button type="button" class="btn btn-default btn-xs" id="nb-export-pdf" title="Print or Save filtered patch list as PDF"><i class="fa fa-file-pdf-o"></i> PDF / Print</button>
-                                    </div>
-                                @endif
+                                    @endif
+                                </div>
                             </h4>
+                            @if($wCables)
+                                <div id="nb-connect-cable-form" class="nb-trace-box" hidden style="margin:0 0 12px">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                                        <strong><i class="fa fa-plus-circle"></i> Connect New Cable in Nautobot (Side A ↔ Side B)</strong>
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-cc-close">Close</button>
+                                    </div>
+                                    <div class="row" style="margin-bottom:8px">
+                                        <div class="col-md-4">
+                                            <label style="font-size:11px">Side A — Local Interface ({{ $nb['name'] ?? '' }})</label>
+                                            <select class="form-control input-sm" id="nb-cc-a-port"><option value="">Loading uncabled interfaces…</option></select>
+                                        </div>
+                                        <div class="col-md-3">
+                                            <label style="font-size:11px">Side B — Peer Device / Patch Panel</label>
+                                            <select class="form-control input-sm" id="nb-cc-b-dev"><option value="">Loading devices…</option></select>
+                                        </div>
+                                        <div class="col-md-2">
+                                            <label style="font-size:11px">Side B — Port Type</label>
+                                            <select class="form-control input-sm" id="nb-cc-b-type">
+                                                <option value="dcim.interface">Interface</option>
+                                                <option value="dcim.frontport">Front Port (Patch Panel)</option>
+                                                <option value="dcim.rearport">Rear Port (Patch Panel)</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-md-3">
+                                            <label style="font-size:11px">Side B — Peer Port</label>
+                                            <select class="form-control input-sm" id="nb-cc-b-port"><option value="">Select peer device first…</option></select>
+                                        </div>
+                                    </div>
+                                    <div class="row" style="margin-bottom:8px">
+                                        <div class="col-md-3"><label style="font-size:11px">Cable Label</label><input type="text" class="form-control input-sm" id="nb-cc-label" placeholder="e.g. SW-1/1/9 -> PP-01 FP-4"></div>
+                                        <div class="col-md-2"><label style="font-size:11px">Cable Type</label><input type="text" class="form-control input-sm" id="nb-cc-type" list="nb-cable-type-list" placeholder="cat6a, smf-os2"></div>
+                                        <div class="col-md-2">
+                                            <label style="font-size:11px">Color (Hex)</label>
+                                            <div style="display:flex;gap:4px">
+                                                <input type="color" id="nb-cc-color-pick" value="#3b82f6" style="width:30px;height:30px;padding:1px;border:1px solid var(--nb-border);border-radius:4px">
+                                                <input type="text" class="form-control input-sm" id="nb-cc-color" placeholder="3b82f6">
+                                            </div>
+                                        </div>
+                                        <div class="col-md-2">
+                                            <label style="font-size:11px">Length</label>
+                                            <div style="display:flex;gap:4px">
+                                                <input type="number" class="form-control input-sm" id="nb-cc-len" min="0" placeholder="5">
+                                                <select class="form-control input-sm" id="nb-cc-unit" style="width:58px"><option value="m">m</option><option value="cm">cm</option><option value="ft">ft</option><option value="in">in</option></select>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-2">
+                                            <label style="font-size:11px">Status</label>
+                                            <select class="form-control input-sm" id="nb-cc-status">
+                                                <option value="Connected">Connected</option>
+                                                <option value="Planned">Planned</option>
+                                                <option value="Decommissioning">Decommissioning</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-md-1" style="padding-top:20px;text-align:right">
+                                            <button type="button" class="btn btn-success btn-sm" id="nb-cc-save"><i class="fa fa-plug"></i> Connect</button>
+                                        </div>
+                                    </div>
+                                    <div id="nb-cc-msg" style="font-size:12px" hidden></div>
+                                </div>
+                            @endif
                             @if(count($cables['items']) === 0)
                                 <p class="text-muted" style="font-size:12px;margin:0">No cabled interfaces recorded for this device in Nautobot.</p>
                             @else
@@ -901,12 +964,16 @@
                                                 @php
                                                     $cbTypeLen = trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : ''));
                                                     $cbColorHex = ltrim((string) $cb['cable_color'], '#');
+                                                    $cbIdResolved = (string) ($cb['cable_id'] ?? '');
+                                                    if ($cbIdResolved === '' && !empty($cb['cable_url']) && preg_match('#/cables/([a-f0-9-]{8,64})/#i', (string) $cb['cable_url'], $cm)) {
+                                                        $cbIdResolved = $cm[1];
+                                                    }
                                                 @endphp
                                                 <tr data-nb-cable-row
                                                     data-nb-if-id="{{ $cb['id'] }}"
                                                     data-nb-if="{{ $cb['name'] }}"
                                                     data-nb-desc="{{ $cb['description'] }}"
-                                                    data-nb-cable-id="{{ $cb['cable_id'] ?? '' }}"
+                                                    data-nb-cable-id="{{ $cbIdResolved }}"
                                                     data-nb-cable="{{ $cb['cable_label'] ?: 'Cable' }}"
                                                     data-nb-cable-url="{{ $cb['cable_url'] ?? '' }}"
                                                     data-nb-color="{{ $cbColorHex }}"
@@ -933,8 +1000,8 @@
                                                         @endif
                                                     </td>
                                                     <td class="text-right text-nowrap">
-                                                        @if($wCables && !empty($cb['cable_id']))
-                                                            <button type="button" class="btn btn-default btn-xs" data-nb-edit-cable="{{ $cb['cable_id'] }}"><i class="fa fa-pencil"></i> Edit</button>
+                                                        @if($wCables && $cbIdResolved !== '')
+                                                            <button type="button" class="btn btn-default btn-xs" data-nb-edit-cable="{{ $cbIdResolved }}"><i class="fa fa-pencil"></i> Edit</button>
                                                         @endif
                                                         @if($cb['id'] !== '')
                                                             <button type="button" class="btn btn-default btn-xs" data-nb-trace="{{ $cb['id'] }}" data-nb-ifname="{{ $cb['name'] }}"><i class="fa fa-random"></i> Trace</button>
@@ -1393,6 +1460,82 @@
     }
     const traceBase = @json(url('/device/'.$device->device_id.'/nautobot/trace'));
     const cableBase = @json(url('/device/'.$device->device_id.'/nautobot/cable'));
+    const cableOptionsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/cable-options'));
+    const peerPortsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/peer-ports'));
+
+    // Connect New Cable (Nautobot-style Side A <-> Side B form)
+    const ccForm = document.getElementById('nb-connect-cable-form');
+    let ccLoaded = false;
+    const ccColorPick = document.getElementById('nb-cc-color-pick');
+    const ccColorTxt = document.getElementById('nb-cc-color');
+    if (ccColorPick && ccColorTxt) {
+        ccColorPick.addEventListener('input', () => { ccColorTxt.value = ccColorPick.value.replace(/^#/, ''); });
+    }
+    document.getElementById('nb-cc-close')?.addEventListener('click', () => { if (ccForm) ccForm.hidden = true; });
+    document.getElementById('nb-open-connect-cable')?.addEventListener('click', async () => {
+        if (!ccForm) return;
+        ccForm.hidden = !ccForm.hidden;
+        if (!ccForm.hidden && !ccLoaded) {
+            try {
+                const resp = await fetch(cableOptionsEndpoint, { headers: { 'Accept': 'application/json' } });
+                const data = await resp.json();
+                if (resp.ok && data.ok) {
+                    ccLoaded = true;
+                    const aSel = document.getElementById('nb-cc-a-port');
+                    const dSel = document.getElementById('nb-cc-b-dev');
+                    if (aSel) aSel.innerHTML = '<option value="">Select uncabled interface…</option>' + (data.local_interfaces || []).map((i) => `<option value="${esc(i.id)}">${esc(i.name)}${i.type ? ' (' + esc(i.type) + ')' : ''}</option>`).join('');
+                    if (dSel) dSel.innerHTML = '<option value="">Select peer device / patch panel…</option>' + (data.devices || []).map((d) => `<option value="${esc(d.id)}">${esc(d.name)}${d.role ? ' [' + esc(d.role) + ']' : ''}</option>`).join('');
+                }
+            } catch (_) {}
+        }
+    });
+    async function loadPeerPorts() {
+        const devId = document.getElementById('nb-cc-b-dev')?.value || '';
+        const pType = document.getElementById('nb-cc-b-type')?.value || 'dcim.interface';
+        const pSel = document.getElementById('nb-cc-b-port');
+        if (!pSel) return;
+        if (!devId) { pSel.innerHTML = '<option value="">Select peer device first…</option>'; return; }
+        pSel.innerHTML = '<option value="">Loading uncabled ports…</option>';
+        try {
+            const resp = await fetch(peerPortsEndpoint + '?device=' + encodeURIComponent(devId) + '&type=' + encodeURIComponent(pType), { headers: { 'Accept': 'application/json' } });
+            const data = await resp.json();
+            const list = Array.isArray(data.ports) ? data.ports : [];
+            pSel.innerHTML = list.length
+                ? '<option value="">Select peer port…</option>' + list.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.type ? ' (' + esc(p.type) + ')' : ''}</option>`).join('')
+                : '<option value="">No uncabled ports of this type</option>';
+        } catch (_) {
+            pSel.innerHTML = '<option value="">Failed to load ports</option>';
+        }
+    }
+    document.getElementById('nb-cc-b-dev')?.addEventListener('change', loadPeerPorts);
+    document.getElementById('nb-cc-b-type')?.addEventListener('change', loadPeerPorts);
+    document.getElementById('nb-cc-save')?.addEventListener('click', async () => {
+        const msg = document.getElementById('nb-cc-msg');
+        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Connecting cable in Nautobot…</span>'; }
+        try {
+            const resp = await fetch(cableBase, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    termination_a_type: 'dcim.interface',
+                    termination_a_id: document.getElementById('nb-cc-a-port').value,
+                    termination_b_type: document.getElementById('nb-cc-b-type').value,
+                    termination_b_id: document.getElementById('nb-cc-b-port').value,
+                    label: document.getElementById('nb-cc-label').value,
+                    type: document.getElementById('nb-cc-type').value,
+                    color: document.getElementById('nb-cc-color').value,
+                    length: document.getElementById('nb-cc-len').value,
+                    length_unit: document.getElementById('nb-cc-unit').value,
+                    status: document.getElementById('nb-cc-status').value,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Connect failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
     const statusEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/status'));
     const noteEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/note'));
     const deviceEditEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/device'));
