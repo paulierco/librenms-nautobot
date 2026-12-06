@@ -30,15 +30,25 @@
 <div class="row" data-nautobot-root>
     <div class="col-md-12">
         <style>
-            .nb-wrap { --nb-border:#e5eaf2; --nb-card:#fff; --nb-muted:#68758a; --nb-ink:#1f2d42; --nb-stripe:#f6f8fb; --nb-hover:#edf4fd; margin-top:12px; }
-            .dark .nb-wrap { --nb-border:#3e444c; --nb-card:#2e3338; --nb-muted:#8a939e; --nb-ink:#d4d8dd; --nb-stripe:#353a41; --nb-hover:#3b4450; }
+            .nb-wrap { --nb-canvas:#eef2f7; --nb-border:#dde4ee; --nb-card:#fff; --nb-card-head:#f7f9fc; --nb-muted:#64748b; --nb-ink:#1e293b; --nb-stripe:#f8fafc; --nb-hover:#edf4fd; margin-top:12px; }
+            .dark .nb-wrap { --nb-canvas:#22262b; --nb-border:#3b424b; --nb-card:#2c3137; --nb-card-head:#262b30; --nb-muted:#8e98a4; --nb-ink:#d8dde3; --nb-stripe:#323840; --nb-hover:#394350; }
+            .nb-wrap > .panel-body { background:var(--nb-canvas); padding:14px 16px; }
             .nb-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
-            .nb-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:14px; }
-            .nb-kv { border:1px solid var(--nb-border); border-radius:7px; padding:10px 12px; background:var(--nb-card); }
-            .nb-kv-label { font-size:11px; color:var(--nb-muted); text-transform:uppercase; letter-spacing:.03em; margin-bottom:3px; }
+            .nb-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:12px; }
+            .nb-kv { border:1px solid var(--nb-border); border-left:3px solid #3b82f6; border-radius:7px; padding:10px 12px; background:var(--nb-card); box-shadow:0 1px 2px rgba(15,23,42,.04); }
+            .nb-kv-label { font-size:10px; font-weight:700; color:var(--nb-muted); text-transform:uppercase; letter-spacing:.04em; margin-bottom:3px; }
             .nb-kv-val { font-size:13px; font-weight:600; color:var(--nb-ink); word-break:break-word; }
-            .nb-card { border:1px solid var(--nb-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--nb-card); }
-            .nb-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+            .nb-subtabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; padding:6px; border:1px solid var(--nb-border); border-radius:8px; background:var(--nb-card); box-shadow:0 1px 2px rgba(15,23,42,.04); }
+            .nb-subtab { border:1px solid transparent; background:transparent; color:var(--nb-muted); padding:6px 12px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; transition:all .12s; }
+            .nb-subtab:hover { background:var(--nb-hover); color:var(--nb-ink); }
+            .nb-subtab.is-active { background:#2563eb; color:#fff; border-color:#2563eb; }
+            .nb-subtab .nb-cnt { font-size:10px; padding:1px 6px; border-radius:999px; background:rgba(128,128,128,.18); }
+            .nb-subtab.is-active .nb-cnt { background:rgba(255,255,255,.25); color:#fff; }
+            .nb-subtab .nb-cnt.is-err { background:#dc2626; color:#fff; }
+            .nb-pane[hidden] { display:none !important; }
+            .nb-card { border:1px solid var(--nb-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--nb-card); box-shadow:0 1px 3px rgba(15,23,42,.05); }
+            .nb-card h4 { margin:-14px -16px 12px; padding:10px 16px; border-bottom:1px solid var(--nb-border); border-radius:8px 8px 0 0; background:var(--nb-card-head); font-size:13px; font-weight:700; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; color:var(--nb-ink); }
+            .nb-search { max-width:260px; height:26px; padding:2px 8px; font-size:12px; border:1px solid var(--nb-border); border-radius:5px; background:var(--nb-card); color:var(--nb-ink); }
             .nb-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
             .nb-table th { padding:7px 10px; border-bottom:1px solid var(--nb-border); color:var(--nb-muted); font-size:11px; text-align:left; }
             .nb-table th.text-right { text-align:right; }
@@ -196,6 +206,34 @@
                         </div>
                     </div>
 
+                    {{-- Sub-tab navigation bar (reduces scrolling & groups cards cleanly) --}}
+                    @php
+                        $connCount = count($cables['items'] ?? []) + count($circuits['items'] ?? []) + count($vpn['items'] ?? []);
+                        $autoCount = count($jobHistory['items'] ?? []) + count($notes) + count($changes);
+                        $gcFailed = !empty($gc['installed']) && ($gc['compliant'] === false);
+                    @endphp
+                    <div class="nb-subtabs" role="tablist" aria-label="Nautobot sections">
+                        <button type="button" class="nb-subtab is-active" data-nb-tab="overview">
+                            <i class="fa fa-server"></i> Overview &amp; Rack
+                        </button>
+                        <button type="button" class="nb-subtab" data-nb-tab="connectivity">
+                            <i class="fa fa-plug"></i> Cables &amp; Circuits
+                            @if($connCount > 0)<span class="nb-cnt">{{ $connCount }}</span>@endif
+                        </button>
+                        <button type="button" class="nb-subtab" data-nb-tab="compliance">
+                            <i class="fa fa-check-square-o"></i> Compliance &amp; Lifecycle
+                            @if($gcFailed)<span class="nb-cnt is-err">{{ $gc['summary']['non_compliant'] ?? '!' }}</span>@endif
+                        </button>
+                        <button type="button" class="nb-subtab" data-nb-tab="automation">
+                            <i class="fa fa-cogs"></i> Automation &amp; Activity
+                            @if($autoCount > 0)<span class="nb-cnt">{{ $autoCount }}</span>@endif
+                        </button>
+                        <button type="button" class="nb-subtab" data-nb-tab="all" style="margin-left:auto">
+                            <i class="fa fa-th-list"></i> Show All
+                        </button>
+                    </div>
+
+                    <div class="nb-pane" data-nb-pane="overview">
                     @if(count($nb['tags']) > 0 || count($nb['custom_fields']) > 0 || count($consolePorts) > 0 || $nb['comments'] !== '')
                         <div class="nb-card">
                             <h4>Metadata, OOB Console &amp; Custom Fields</h4>
@@ -368,7 +406,9 @@
                             @endif
                         </div>
                     @endif
+                    </div>
 
+                    <div class="nb-pane" data-nb-pane="compliance" hidden>
                     {{-- 2. Golden Config Compliance --}}
                     @if(!empty($gc['enabled']))
                         <div class="nb-card">
@@ -599,7 +639,9 @@
                             @endif
                         </div>
                     @endif
+                    </div>
 
+                    <div class="nb-pane" data-nb-pane="connectivity" hidden>
                     {{-- 4. WAN / ISP Circuits & Maintenances --}}
                     @if(!empty($circuits['enabled']))
                         <div class="nb-card">
@@ -696,16 +738,21 @@
                     {{-- 5. Cable & Patch Panel Traces --}}
                     @if(!empty($cables['enabled']))
                         <div class="nb-card">
-                            <h4><span><i class="fa fa-plug"></i> Cables &amp; Patch Panel Traces ({{ count($cables['items']) }})</span></h4>
+                            <h4>
+                                <span><i class="fa fa-plug"></i> Cables &amp; Patch Panel Traces ({{ count($cables['items']) }})</span>
+                                @if(count($cables['items']) > 0)
+                                    <input type="search" class="nb-search" id="nb-cable-filter" placeholder="Filter interface, cable, or peer…" aria-label="Filter cables">
+                                @endif
+                            </h4>
                             @if(count($cables['items']) === 0)
                                 <p class="text-muted" style="font-size:12px;margin:0">No cabled interfaces recorded for this device in Nautobot.</p>
                             @else
                                 <div class="table-responsive">
-                                    <table class="nb-table">
+                                    <table class="nb-table" id="nb-cables-table">
                                         <thead><tr><th>Interface</th><th>Cable</th><th>Type / Length</th><th>Connected Endpoint</th><th class="text-right">Path Trace</th></tr></thead>
                                         <tbody>
                                             @foreach($cables['items'] as $cb)
-                                                <tr>
+                                                <tr data-nb-cable-row>
                                                     <td><code>{{ $cb['name'] }}</code>@if($cb['description'] !== '')<br><small class="text-muted">{{ $cb['description'] }}</small>@endif</td>
                                                     <td>
                                                         @if($cb['cable_color'] !== '')<span class="nb-cable-dot" style="background:#{{ ltrim($cb['cable_color'], '#') }}"></span>@endif
@@ -731,7 +778,9 @@
                             @endif
                         </div>
                     @endif
+                    </div>
 
+                    <div class="nb-pane" data-nb-pane="automation" hidden>
                     {{-- 6. Nautobot Jobs / Playbook History, Recent Notes, Change Log & Optional Job Triggers --}}
                     @if(!empty($jobHistory['enabled']) && count($jobHistory['items']) > 0)
                         <div class="nb-card">
@@ -844,6 +893,7 @@
                             @endif
                         </div>
                     @endif
+                    </div>
                 @endif
             </div>
         </div>
@@ -855,6 +905,37 @@
     'use strict';
     const root = document.querySelector('[data-nautobot-root]');
     if (!root) return;
+
+    // Sub-tab switcher (persists in URL hash for instant reload-free navigation).
+    const tabBtns = Array.from(root.querySelectorAll('[data-nb-tab]'));
+    const panes = Array.from(root.querySelectorAll('[data-nb-pane]'));
+    function activateTab(tabName) {
+        if (!tabBtns.length || !panes.length) return;
+        const valid = tabName === 'all' || panes.some((p) => p.dataset.nbPane === tabName);
+        const target = valid ? tabName : 'overview';
+        tabBtns.forEach((b) => b.classList.toggle('is-active', b.dataset.nbTab === target));
+        panes.forEach((p) => { p.hidden = target !== 'all' && p.dataset.nbPane !== target; });
+    }
+    const initHash = (window.location.hash || '').replace(/^#nb-/, '');
+    if (initHash) activateTab(initHash);
+    root.addEventListener('click', (e) => {
+        const tBtn = e.target.closest ? e.target.closest('[data-nb-tab]') : null;
+        if (!tBtn) return;
+        const name = tBtn.dataset.nbTab;
+        activateTab(name);
+        try { history.replaceState(null, '', '#nb-' + name); } catch (_) {}
+    });
+
+    // Live search/filter for Cables & Patch Panel Traces table.
+    const cableFilter = document.getElementById('nb-cable-filter');
+    if (cableFilter) {
+        cableFilter.addEventListener('input', () => {
+            const q = cableFilter.value.trim().toLowerCase();
+            root.querySelectorAll('[data-nb-cable-row]').forEach((row) => {
+                row.style.display = q === '' || row.textContent.toLowerCase().includes(q) ? '' : 'none';
+            });
+        });
+    }
     const traceBase = @json(url('/device/'.$device->device_id.'/nautobot/trace'));
     const jobEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/job'));
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';

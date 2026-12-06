@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.0
+
+- **Redesigned Device `Nautobot` Tab Layout (Less White, Zero-Scroll Navigation):**
+  - Added an instant **Sub-Tab Bar** (`Overview & Rack` · `Cables & Circuits` · `Compliance & Lifecycle` · `Automation & Activity` · `Show All`) with live count & failure badges (persisted in URL hash).
+  - Replaced the flat all-white background with a subtle tinted canvas (`#eef2f7` light / `#22262b` dark), soft card shadows, accent KPI borders, and shaded card headers so every section stands out clearly.
+  - Added a live **Search / Filter** box on **Cables & Patch Panel Traces** (`Filter interface, cable, or peer…`) to instantly locate patch-panel ports or connected devices.
+- **GraphQL Circuit Cable Endpoint Fix:**
+  - Enriches Nautobot 3 GraphQL cabled interfaces whose `connected_endpoint` is null (circuit terminations) from the already-fetched circuits list (zero extra API calls), so `1/1/1` and `1/1/2` display `ISP-A-DIA-0001 (A)` in GraphQL mode too.
+
 ## v1.0.1
 
 - **Fixed Settings UI & 1-Click Add Device Admin Check on LibreNMS 26.x:**

@@ -524,7 +524,30 @@ final class NautobotDataService
         $contextInfo = $enableConfigContext ? $this->fetchContextAndGroups($deviceUuid, $baseUrl) : ['enabled' => false, 'dynamic_groups' => [], 'config_context' => null];
         $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
         if (SettingsStore::get('enable_cables', true)) {
-            $cables = $gqlBundle !== null ? ['enabled' => true, 'items' => $gqlBundle['cables']] : $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
+            if ($gqlBundle !== null) {
+                // Enrich GraphQL cables whose connected_endpoint is null (Nautobot 3 circuit terminations) from already-fetched circuits.
+                $circuitByIf = [];
+                foreach ($circuits['items'] ?? [] as $ci) {
+                    $ifKey = strtolower((string) ($ci['interface'] ?? ''));
+                    if ($ifKey !== '' && ! empty($ci['cid'])) {
+                        $side = trim((string) ($ci['term_side'] ?? ''));
+                        $circuitByIf[$ifKey] = $ci['cid'].($side !== '' ? ' ('.$side.')' : '');
+                    }
+                }
+                $gqlCables = $gqlBundle['cables'];
+                foreach ($gqlCables as &$gcItem) {
+                    if (($gcItem['remote'] ?? '') === '') {
+                        $k = strtolower((string) ($gcItem['name'] ?? ''));
+                        if (isset($circuitByIf[$k])) {
+                            $gcItem['remote'] = $circuitByIf[$k];
+                        }
+                    }
+                }
+                unset($gcItem);
+                $cables = ['enabled' => true, 'items' => $gqlCables];
+            } else {
+                $cables = $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
+            }
         } else {
             $cables = ['enabled' => false, 'items' => []];
         }
