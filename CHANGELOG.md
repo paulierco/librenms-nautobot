@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.1
+
+- **Fixed Sub-Tab URL Hash Under LibreNMS `<base href>`:**
+  - `history.replaceState()` now preserves `window.location.pathname + window.location.search` before `#nb-<tab>` (e.g. `/device/42/nautobot#nb-connectivity`), so refreshing the page stays on the device & active sub-tab instead of jumping to `/`.
+
 ## v1.1.0
 
 - **Redesigned Device `Nautobot` Tab Layout (Less White, Zero-Scroll Navigation):**

@@ -923,7 +923,7 @@
         if (!tBtn) return;
         const name = tBtn.dataset.nbTab;
         activateTab(name);
-        try { history.replaceState(null, '', '#nb-' + name); } catch (_) {}
+        try { history.replaceState(null, '', window.location.pathname + window.location.search + '#nb-' + name); } catch (_) {}
     });
 
     // Live search/filter for Cables & Patch Panel Traces table.
