@@ -1150,86 +1150,99 @@
                         $lldpUndoc = $lldpAudit['undocumented'] ?? [];
                         $lldpMis = $lldpAudit['mismatches'] ?? [];
                         $lldpMatched = (int) ($lldpAudit['matched'] ?? 0);
-                        $lldpTotal = $lldpMatched + count($lldpUndoc) + count($lldpMis);
+                        $lldpIssues = count($lldpUndoc) + count($lldpMis);
+                        $lldpTotal = $lldpMatched + $lldpIssues;
                     @endphp
                     @if(!empty($lldpAudit['enabled']) && $lldpTotal > 0)
                         <div class="nb-card" id="nb-lldp-audit-card">
-                            <h4>
+                            <h4 style="margin-bottom:0">
                                 <span><i class="fa fa-code-fork"></i> LLDP / CDP vs. Nautobot Cable Audit</span>
                                 <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                                     <span class="label label-success">{{ $lldpMatched }} matched</span>
                                     @if(count($lldpUndoc) > 0)<span class="label label-warning">{{ count($lldpUndoc) }} undocumented</span>@endif
                                     @if(count($lldpMis) > 0)<span class="label label-danger">{{ count($lldpMis) }} mismatched</span>@endif
+                                    @if($lldpIssues > 0)
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-lldp-toggle" data-nb-lldp-count="{{ $lldpIssues }}">
+                                            <i class="fa fa-chevron-down"></i> Show Ports ({{ $lldpIssues }})
+                                        </button>
+                                    @endif
                                 </span>
                             </h4>
-                            <div id="nb-lldp-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
-                            @if(count($lldpUndoc) === 0 && count($lldpMis) === 0)
-                                <p class="text-muted" style="font-size:12px;margin:0">All {{ $lldpMatched }} active LLDP/CDP neighbor(s) match documented Nautobot cables.</p>
+                            <div id="nb-lldp-msg" style="font-size:12px;margin-top:8px" hidden></div>
+                            @if($lldpIssues === 0)
+                                <p class="text-muted" style="font-size:12px;margin:8px 0 0">All {{ $lldpMatched }} active LLDP/CDP neighbor(s) match documented Nautobot cables.</p>
                             @else
-                                @if(count($lldpUndoc) > 0)
-                                    <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:4px">Undocumented Live Links (discovered via LLDP/CDP, missing in Nautobot)</div>
-                                    <div class="table-responsive" style="margin-bottom:{{ count($lldpMis) > 0 ? '12px' : '0' }}">
-                                        <table class="nb-table">
-                                            <thead><tr><th>Local Interface</th><th>Protocol</th><th>Discovered Neighbor</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
-                                            <tbody>
-                                                @foreach($lldpUndoc as $ul)
-                                                    <tr>
-                                                        <td>
-                                                            @if(!empty($ul['local_port_url']))
-                                                                <a href="{{ url($ul['local_port_url']) }}"><code>{{ $ul['local_port'] }}</code></a>
-                                                            @else
-                                                                <code>{{ $ul['local_port'] }}</code>
-                                                            @endif
-                                                        </td>
-                                                        <td><span class="label label-default">{{ $ul['protocol'] }}</span></td>
-                                                        <td>
-                                                            @if(!empty($ul['remote_device_url']))
-                                                                <a href="{{ url($ul['remote_device_url']) }}"><strong>{{ $ul['remote_device'] }}</strong></a>
-                                                            @else
-                                                                <strong>{{ $ul['remote_device'] }}</strong>
-                                                            @endif
-                                                            <span class="text-muted"> : </span>
-                                                            @if(!empty($ul['remote_port_url']))
-                                                                <a href="{{ url($ul['remote_port_url']) }}"><code>{{ $ul['remote_port'] }}</code></a>
-                                                            @else
-                                                                <code>{{ $ul['remote_port'] }}</code>
-                                                            @endif
-                                                        </td>
-                                                        @if($wCables)
-                                                            <td class="text-right text-nowrap">
-                                                                <button type="button" class="btn btn-success btn-xs"
-                                                                    data-nb-lldp-doc
-                                                                    data-nb-local-if="{{ $ul['local_port'] }}"
-                                                                    data-nb-remote-dev="{{ $ul['remote_device'] }}"
-                                                                    data-nb-remote-port="{{ $ul['remote_port'] }}"
-                                                                    data-nb-proto="{{ $ul['protocol'] }}">
-                                                                    <i class="fa fa-plus"></i> Document in Nautobot
-                                                                </button>
+                                <div id="nb-lldp-body" hidden style="margin-top:10px">
+                                    @if($lldpIssues > 5)
+                                        <div style="margin-bottom:8px">
+                                            <input type="search" id="nb-lldp-filter" class="form-control input-sm" placeholder="Filter ports or neighbors…" style="max-width:280px">
+                                        </div>
+                                    @endif
+                                    @if(count($lldpUndoc) > 0)
+                                        <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:4px">Undocumented Live Links (discovered via LLDP/CDP, missing in Nautobot)</div>
+                                        <div class="table-responsive" style="margin-bottom:{{ count($lldpMis) > 0 ? '12px' : '0' }}">
+                                            <table class="nb-table">
+                                                <thead><tr><th>Local Interface</th><th>Protocol</th><th>Discovered Neighbor</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
+                                                <tbody>
+                                                    @foreach($lldpUndoc as $ul)
+                                                        <tr data-nb-lldp-row>
+                                                            <td>
+                                                                @if(!empty($ul['local_port_url']))
+                                                                    <a href="{{ url($ul['local_port_url']) }}"><code>{{ $ul['local_port'] }}</code></a>
+                                                                @else
+                                                                    <code>{{ $ul['local_port'] }}</code>
+                                                                @endif
                                                             </td>
-                                                        @endif
-                                                    </tr>
-                                                @endforeach
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                @endif
-                                @if(count($lldpMis) > 0)
-                                    <div style="font-size:11px;font-weight:700;color:#dc2626;text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
-                                    <div class="table-responsive">
-                                        <table class="nb-table">
-                                            <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th></tr></thead>
-                                            <tbody>
-                                                @foreach($lldpMis as $ml)
-                                                    <tr>
-                                                        <td><code>{{ $ml['local_port'] }}</code></td>
-                                                        <td>{{ $ml['nautobot_remote'] ?? '—' }}</td>
-                                                        <td><strong>{{ $ml['remote_device'] }}</strong> : <code>{{ $ml['remote_port'] }}</code> <span class="label label-default" style="font-size:9px">{{ $ml['protocol'] }}</span></td>
-                                                    </tr>
-                                                @endforeach
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                @endif
+                                                            <td><span class="label label-default">{{ $ul['protocol'] }}</span></td>
+                                                            <td>
+                                                                @if(!empty($ul['remote_device_url']))
+                                                                    <a href="{{ url($ul['remote_device_url']) }}"><strong>{{ $ul['remote_device'] }}</strong></a>
+                                                                @else
+                                                                    <strong>{{ $ul['remote_device'] }}</strong>
+                                                                @endif
+                                                                <span class="text-muted"> : </span>
+                                                                @if(!empty($ul['remote_port_url']))
+                                                                    <a href="{{ url($ul['remote_port_url']) }}"><code>{{ $ul['remote_port'] }}</code></a>
+                                                                @else
+                                                                    <code>{{ $ul['remote_port'] }}</code>
+                                                                @endif
+                                                            </td>
+                                                            @if($wCables)
+                                                                <td class="text-right text-nowrap">
+                                                                    <button type="button" class="btn btn-success btn-xs"
+                                                                        data-nb-lldp-doc
+                                                                        data-nb-local-if="{{ $ul['local_port'] }}"
+                                                                        data-nb-remote-dev="{{ $ul['remote_device'] }}"
+                                                                        data-nb-remote-port="{{ $ul['remote_port'] }}"
+                                                                        data-nb-proto="{{ $ul['protocol'] }}">
+                                                                        <i class="fa fa-plus"></i> Document in Nautobot
+                                                                    </button>
+                                                                </td>
+                                                            @endif
+                                                        </tr>
+                                                    @endforeach
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    @endif
+                                    @if(count($lldpMis) > 0)
+                                        <div style="font-size:11px;font-weight:700;color:#dc2626;text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
+                                        <div class="table-responsive">
+                                            <table class="nb-table">
+                                                <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th></tr></thead>
+                                                <tbody>
+                                                    @foreach($lldpMis as $ml)
+                                                        <tr data-nb-lldp-row>
+                                                            <td><code>{{ $ml['local_port'] }}</code></td>
+                                                            <td>{{ $ml['nautobot_remote'] ?? '—' }}</td>
+                                                            <td><strong>{{ $ml['remote_device'] }}</strong> : <code>{{ $ml['remote_port'] }}</code> <span class="label label-default" style="font-size:9px">{{ $ml['protocol'] }}</span></td>
+                                                        </tr>
+                                                    @endforeach
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    @endif
+                                </div>
                             @endif
                         </div>
                     @endif
@@ -1640,6 +1653,28 @@
     const peerPortsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/peer-ports'));
     const lldpCableEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable'));
     const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
+
+    // Collapsible LLDP/CDP Audit port list (hidden by default for large multi-unit switch stacks)
+    const lldpToggle = document.getElementById('nb-lldp-toggle');
+    const lldpBody = document.getElementById('nb-lldp-body');
+    if (lldpToggle && lldpBody) {
+        lldpToggle.addEventListener('click', () => {
+            lldpBody.hidden = !lldpBody.hidden;
+            const cnt = lldpToggle.dataset.nbLldpCount || '';
+            lldpToggle.innerHTML = lldpBody.hidden
+                ? '<i class="fa fa-chevron-down"></i> Show Ports (' + esc(cnt) + ')'
+                : '<i class="fa fa-chevron-up"></i> Hide Ports';
+        });
+    }
+    const lldpFilter = document.getElementById('nb-lldp-filter');
+    if (lldpFilter) {
+        lldpFilter.addEventListener('input', () => {
+            const q = lldpFilter.value.trim().toLowerCase();
+            root.querySelectorAll('[data-nb-lldp-row]').forEach((row) => {
+                row.style.display = q === '' || row.textContent.toLowerCase().includes(q) ? '' : 'none';
+            });
+        });
+    }
 
     // 1-click Document LLDP/CDP link in Nautobot + 1-click Drift Push
     root.addEventListener('click', async (e) => {
