@@ -1,6 +1,6 @@
 # LibreNMS Nautobot
 
-A native LibreNMS plugin that pulls **Nautobot 2.x / 3.x Source-of-Truth context** directly into LibreNMS—focusing on operational, physical, compliance, and lifecycle data that SNMP polling cannot discover on its own (without duplicating VLANs, VRFs, IPAM, or BGP already in LibreNMS).
+A native **LibreNMS 26.x** plugin that brings **Nautobot 2.x & 3.x Source-of-Truth** operational, physical, cabling, compliance, lifecycle, and automation context directly into LibreNMS—with optional admin-only two-way editing—without duplicating IPAM, VRFs, VLANs, or BGP already managed elsewhere.
 
 ## Screenshots
 
@@ -22,20 +22,56 @@ A native LibreNMS plugin that pulls **Nautobot 2.x / 3.x Source-of-Truth context
 ### Fleet Overview (Sync & Drift Audit, EoL Countdown & Circuits)
 ![LibreNMS Nautobot Fleet Overview](docs/screenshots/fleet-overview.jpg)
 
-## Features
+---
 
-- **Native LibreNMS Device Tab (`Nautobot`) & Fleet Overview (`Overview → Plugins → Nautobot — Overview`):** Matches LibreNMS light & dark themes, with short configurable caching (`NAUTOBOT_CACHE_TTL`) and 1-click **Refresh** / **Open in Nautobot ↗** deep links.
-- **Physical, Rack Elevation, Photos & Contacts:** Site / Location, **Rack + U-position + Face**, inline SVG **Rack Elevation**, securely proxied **Device / Rack / Location Photos** (from Nautobot Image Attachments), **Responsible & Contacts** (`mailto:` / `tel:` from Device/Location/Tenant), **Power / PDU** mapping, **OOB Console**, **Virtual Chassis peers**, **Custom Fields**, and **Recent Notes & Change Log**.
-- **Golden Config Compliance (`nautobot-golden-config`):** Overall and per-feature **Compliant / Non-Compliant** badges with expandable **Missing / Extra** config diff details (auto-detected; gracefully skipped if the app isn't installed).
-- **Device Lifecycle Management (`nautobot-device-lifecycle-mgmt`):** Hardware **End-of-Sale / End-of-Support (EoL)** notices, active/expired **Support Contracts**, and **Software CVE Advisories** (auto-detected).
-- **WAN / ISP Circuits & Maintenances:** Terminated circuits on the device with Circuit ID, ISP name, CIR / port speed, ISP account number, NOC contact, portal link, and upcoming **Circuit Maintenance** notices (when `nautobot-circuit-maintenance` is installed).
-- **Per-Port `Nautobot Cable` Tab (with Breakout Lane Mapping, Circuits & Drift):** Inside any LibreNMS Port page, view the port's Nautobot cable in a 3-card layout (**Cable + Tags**, **Connections** with clickable local LibreNMS peer links, and an inline SVG **Lane Mapping** diagram supporting both **1:1 Direct** and **1x4 / 1xN Breakout** fanout cables), plus **Port Intent vs. Live Drift**, **WAN/ISP Circuit** context, and multi-hop patch panel traces.
-- **Cables, Interactive Patch Panel Traces & LLDP/CDP Audit:** Lists cabled interfaces with clickable local & peer LibreNMS links, cable color/type/length, **per-side Cable Labels (Side A & Side B)** with automatic single-side mirroring, filtered patch-list exports (**CSV / PNG / PDF**), on-demand hop-by-hop **Trace** (including **Nautobot 3.2 Breakout Fan-Out** diagrams), and a collapsible **LLDP / CDP vs. Nautobot Cable Audit** comparing live neighbors against documented cables with 1-click **`+ Document in Nautobot`**.
-- **Opt-In Admin Write Mode (Read-Only for Non-Admins):** Granular per-module admin write toggles in Settings for connecting/editing/disconnecting cables (including individual **Nautobot 3.2 breakout branches `B1`–`B4`**), uploading/deleting device/rack/location photos, editing rack/U-position/serial/asset/status, assigning/removing contacts, editing circuits, custom fields, local config context JSON, contracts, VPN tunnels, and **1-click Drift Push** (`Push Live → Nautobot`).
-- **In-Browser Settings UI + Test Connection & GraphQL Mode:** Configure Nautobot URL, encrypted API token, module toggles, device map, allowed jobs, and optional single-request **GraphQL Query Mode** from `/plugin/nautobot/settings` (or via `.env`), with a live **Test Connection** button.
-- **Fleet Sync/Drift Audit, 1-Click Add Device, EoL Countdown & Maintenance Calendar:** Identifies **Monitoring Gaps** (Active in Nautobot, missing in LibreNMS — with a 1-click admin **+ Add** button), **Shadow Devices** (in LibreNMS, missing in Nautobot), **Live Drift**, **EoL Countdown** (`≤90d/180d/365d` + CSV export), **Compliance %**, and upcoming **Circuit Maintenances**.
-- **VPN Tunnels (Opt-in, Nautobot 3.x):** Optionally display IPsec/GRE/WireGuard VPN tunnels terminated on a device (disabled by default; enable via Settings UI or `NAUTOBOT_ENABLE_VPN=true`).
-- **Modular Enable/Disable Toggles:** Every major feature (Circuits, Cables, Per-Port Cable Tab, Golden Config, Device Lifecycle, Rack/Photos, Contacts, Power/Console, Notes/Changes, VPN Tunnels) can be toggled on or off in the Settings UI or `.env` — disabled modules make zero API calls.
+## Feature List (`v1.9.3`)
+
+### 1. Native LibreNMS UI Integration
+- **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
+- **Device Overview Summary Widget** (`DeviceOverviewHook`) showing Status, Rack/U-position, Compliance, EoL, and Contact highlights right on the main LibreNMS **Device → Overview** page.
+- **Per-Port `Nautobot Cable` Tab** (`PortTabHook`) on every LibreNMS port page with 3-card layout (**Cable + Tags**, **Connections** with clickable LibreNMS peer links, and an inline SVG **Lane Mapping** diagram supporting both **1:1 Direct** and **1x4 / 1xN Breakout** cables), **Vertical Cable Trace**, **WAN/ISP Circuit** context, **Port Intent vs. Live Drift**, and inline cable editing.
+- **Fleet Overview (`Overview → Plugins → Nautobot — Overview`)** with Location, Role, and Tag filters.
+- **In-Browser Admin Settings UI (`/plugin/nautobot/settings`)** with encrypted API token storage, live **Test Connection**, **Load Jobs from Nautobot** picker, GraphQL toggle, and per-module read & write switches (zero DB migrations required).
+
+### 2. Physical Infrastructure, Rack Elevation, Photos & Contacts
+- **Device KPI Summary:** Status, Role, Location, Rack, U-Position & Face, Hardware Model, Serial Number, Asset Tag, Platform & Software Version, and Tenant.
+- **Rack Elevation SVG & Photos:** Inline SVG rack elevation highlighting the current device, plus securely proxied Device / Rack / Location photos from Nautobot Image Attachments (with direct Nautobot links for session-protected Nautobot 3 media).
+- **Responsible & Contacts:** Escalation contacts from Device, Location, and Tenant scopes with clickable `mailto:` and `tel:` links.
+- **Power / PDU, OOB Console & Virtual Chassis:** Displays connected PDU outlets (with draw), OOB console server ports, and Virtual Chassis stack members.
+
+### 3. Cables, Breakout Fan-Out, Patch Panel Traces & LLDP/CDP Audit
+- **Cables & Patch Panel Traces:** Live search/filter across cabled interfaces, separate clickable LibreNMS **Device** and **Port** links on both local and remote ends, and filtered patch-list exports (**CSV**, client-side **PNG**, and **PDF / Print**) for on-site hands.
+- **Interactive Colored Cable Trace:** Vertical hop-by-hop trace diagram from `/api/dcim/interfaces/{id}/trace/` with clickable source, intermediate, and destination devices/ports, cable color/type/length/status badges, and clean incomplete-path indicators.
+- **Nautobot 3.2 Breakout Cable Fan-Out:** Full support for `1x4` / `1xN` breakout cables via Nautobot 3.2's `terminations` / `/api/dcim/cables-to-cable-terminations/` model, rendering every branch (`B1`–`B4`, including `Unconnected` lanes) in both the Device Cable Trace SVG and Per-Port Lane Mapping SVG.
+- **Per-Side Cable Labels (Side A & Side B):** Supports identical or distinct labels on each end of a cable. Documenting only one side automatically mirrors it to both sides via native `Cable.label`; entering distinct Side A and Side B labels automatically provisions `label_a` and `label_b` Custom Fields on `dcim.cable` in Nautobot (zero manual setup).
+- **LLDP / CDP vs. Nautobot Cable Audit:** Compares LibreNMS's live SNMP LLDP/CDP neighbor table (`links`) against documented Nautobot cables, flagging **Matched**, **Undocumented**, and **Mismatched** links. Collapsed by default (with **Show Ports / Hide Ports** toggle and search filter) for large multi-unit switch stacks, with **1-click `+ Document in Nautobot`** so connections stay documented even if a port later goes down and LLDP ages out.
+
+### 4. WAN / ISP Circuits, Compliance, Lifecycle & Automation
+- **WAN / ISP Circuits & Maintenances:** Displays terminated circuits with Circuit ID, Provider, Portal link, CIR / port speed, ISP Account #, NOC contact, and upcoming **Circuit Maintenance** notices (`nautobot-circuit-maintenance`).
+- **Golden Config Compliance (`nautobot-golden-config`):** Overall and per-feature Compliant / Non-Compliant status with expandable Missing / Extra diff details and optional remediation job trigger.
+- **Device Lifecycle Management (`nautobot-device-lifecycle-mgmt`):** Hardware End-of-Sale / End-of-Support (EoL) notices, Support Contracts, Software CVE Advisories, and Validated Software / Firmware Image Files (with Preferred Upgrade detection, size, and checksums).
+- **Pending Approvals Banner (Nautobot 3.x):** Surfaces open Approval Workflows referencing the device.
+- **Dynamic Groups & Config Context JSON:** Displays device Dynamic Groups and rendered/local Config Context JSON.
+- **Nautobot Jobs, Notes & Change Log:** Shows active & recent Nautobot Jobs / Playbook history with log links, allowlisted Job triggers, Device Notes, and Change Log entries.
+- **VPN Tunnels (Opt-in, Nautobot 3.x):** Displays IPsec / GRE / WireGuard VPN tunnel endpoints terminated on the device (disabled by default).
+
+### 5. Fleet Sync / Drift Audit & Source-of-Truth Reconciliation
+- **Fleet Audit:** Identifies **Monitoring Gaps** (Active in Nautobot, missing in LibreNMS — with **1-click `+ Add`** to LibreNMS), **Shadow Devices** (in LibreNMS, missing in Nautobot), **Live Drift** (Status, Serial, Primary IP, Software Version), **EoL Countdown** (`≤90d / 180d / 365d` + CSV export), **Compliance %**, and upcoming **Circuit Maintenances**.
+- **1-Click Drift Push (`Push Live → Nautobot`):** Admins can push live LibreNMS **Serial** numbers and **Port Descriptions** directly into Nautobot from drift banners.
+
+### 6. Opt-In Admin Write Mode (Strictly Read-Only for Non-Admins)
+Disabled by default (`NAUTOBOT_ENABLE_WRITE_ACTIONS=false`) and enforced via LibreNMS Spatie admin roles (`admin` / `plugin.admin`), with granular per-module write toggles in Settings:
+- **Cables & Terminations:** `+ Connect Cable` (Side A ↔ Side B Device/Patch Panel + Interface/Front Port/Rear Port), full inline **Edit Cable** (metadata, Side A/B labels, Side B reassignment, and per-branch **Connect / Change / Disconnect** on Nautobot 3.2 breakout lanes `B1`–`B4`), disconnect/delete cable, and 1-click LLDP cable documentation.
+- **Device, Rack & Photos:** Inline Device Status switcher, Edit Rack / U-Position / Face / Serial / Asset Tag / Comments, and Upload / Delete Device, Rack, or Location photos.
+- **Contacts:** Assign and unassign Contacts + Roles on the device.
+- **WAN / ISP Circuits:** Edit circuit Status, CIR, and Description.
+- **Notes, Custom Fields & Config Context:** Add Device Notes, inline-edit Custom Fields, and edit Local Config Context JSON.
+- **Contracts & VPN Tunnels:** Edit Support Contracts (number, dates, comments) and VPN Tunnels (status, description).
+
+### 7. Modular Toggles & Zero-Overhead Opt-Out
+Every module can be enabled or disabled independently in the Settings UI or `.env` — disabled modules make **zero API calls**.
+
+---
 
 ## Installation
 
@@ -46,26 +82,34 @@ composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"ht
 ./lnms plugin:add community/librenms-nautobot 1.9.3
 ```
 
-Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
+Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
+
+```bash
+php artisan config:clear && php artisan view:clear && php artisan route:clear
+```
 
 ## Nautobot 2.x & 3.x Compatibility
 
-Both REST mode and GraphQL Query Mode support **Nautobot 2.x and 3.x**. The plugin automatically uses Nautobot 3 filter names and cable-termination peer resolution (with 2.x fallbacks) and selects the right GraphQL query version (falling back to REST automatically on error).
+Both REST mode and GraphQL Query Mode support **Nautobot 2.x and 3.x** (live-tested against Nautobot 3.2.x):
+- Automatically adapts Nautobot 3 REST filter names, choice formats, IPAM primary-IP device lookup (`/api/ipam/ip-addresses/` → `/api/dcim/devices/?ip_addresses=`), and 3.2 breakout cable `terminations` / `cables-to-cable-terminations` (with Nautobot 2.x fallbacks).
+- Automatically selects the matching GraphQL query version and falls back to REST seamlessly on error.
 
-## Configuration (`/opt/librenms/.env`)
+## Configuration (`/opt/librenms/.env` or Settings UI)
 
-Create a read-only API token in Nautobot (**User Profile → API Tokens**) and add to `/opt/librenms/.env`:
+Configure via **Settings (`/plugin/nautobot/settings`)** or add to `/opt/librenms/.env` (a read-only Nautobot API token is sufficient unless Write Mode is enabled):
 
 ```dotenv
 NAUTOBOT_URL=https://nautobot.example.com
 NAUTOBOT_TOKEN=<your-nautobot-api-token>
 
-# Optional:
+# Connection & Performance
 # NAUTOBOT_VERIFY_SSL=false              # Set false for lab self-signed certificates
-# NAUTOBOT_TIMEOUT=8                     # HTTP timeout in seconds
+# NAUTOBOT_TIMEOUT=8                     # HTTP timeout in seconds (2-30)
 # NAUTOBOT_CACHE_TTL=60                  # Cache TTL in seconds (0 to disable)
-# NAUTOBOT_USE_GRAPHQL=false             # Enable single-request GraphQL device loading (auto-fallback to REST)
+# NAUTOBOT_USE_GRAPHQL=false             # Single-request GraphQL mode (auto-fallback to REST)
 # NAUTOBOT_DEVICE_MAP='{"42":"core-sw01"}'
+
+# Module Toggles (disabled modules make zero API calls)
 # NAUTOBOT_ENABLE_CIRCUITS=true
 # NAUTOBOT_ENABLE_CABLES=true
 # NAUTOBOT_ENABLE_PORT_TAB=true
@@ -75,20 +119,22 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_ENABLE_CONTACTS=true
 # NAUTOBOT_ENABLE_POWER_CONSOLE=true
 # NAUTOBOT_ENABLE_NOTES_CHANGES=true
-# NAUTOBOT_ENABLE_JOBS=true              # Active & recent Nautobot Jobs / Playbook history
-# NAUTOBOT_ENABLE_SOFTWARE_IMAGES=true   # Validated Software & Firmware Image Files
-# NAUTOBOT_ENABLE_APPROVALS=true         # Pending Nautobot 3 Approval Workflows banner
-# NAUTOBOT_ENABLE_OVERVIEW_WIDGET=true   # Summary widget on main Device -> Overview page
-# NAUTOBOT_ENABLE_CONFIG_CONTEXT=true    # Dynamic Groups & Config Context JSON viewer
-# NAUTOBOT_ENABLE_VPN=false              # Opt-in Nautobot 3.x VPN Tunnels module
-# NAUTOBOT_ENABLE_WRITE_ACTIONS=false    # Opt-in admin write actions (edit cables, status, notes; requires RW token)
-# NAUTOBOT_ALLOWED_JOBS=                 # Optional comma-separated Nautobot Job UUIDs/names to allow triggering from device tab
-```
+# NAUTOBOT_ENABLE_JOBS=true
+# NAUTOBOT_ENABLE_SOFTWARE_IMAGES=true
+# NAUTOBOT_ENABLE_APPROVALS=true
+# NAUTOBOT_ENABLE_OVERVIEW_WIDGET=true
+# NAUTOBOT_ENABLE_CONFIG_CONTEXT=true
+# NAUTOBOT_ENABLE_VPN=false              # Opt-in Nautobot 3.x VPN Tunnels
 
-Clear Laravel caches:
-
-```bash
-php artisan config:clear && php artisan view:clear && php artisan route:clear
+# Opt-In Admin Write Mode (always read-only for non-admin users; requires RW token)
+# NAUTOBOT_ENABLE_WRITE_ACTIONS=false
+# NAUTOBOT_WRITE_CABLES=true
+# NAUTOBOT_WRITE_DEVICE_RACK=true
+# NAUTOBOT_WRITE_CONTACTS=true
+# NAUTOBOT_WRITE_CIRCUITS=true
+# NAUTOBOT_WRITE_NOTES_FIELDS=true
+# NAUTOBOT_WRITE_CONTRACTS_VPN=true
+# NAUTOBOT_ALLOWED_JOBS=                 # Comma-separated Nautobot Job UUIDs/names
 ```
 
 ## Device Matching Order
@@ -97,7 +143,7 @@ php artisan config:clear && php artisan view:clear && php artisan route:clear
 2. Exact LibreNMS `hostname`
 3. Short `hostname` (stripping domain suffix, e.g. `switch0-7.bocsig` → `switch0-7`)
 4. SNMP `sysName` (and short `sysName`)
-5. Primary management IP address
+5. Primary management IP address (Nautobot 3 IPAM lookup with Nautobot 2 `q` fallback)
 
 ## Optional Artisan Automation Commands
 
@@ -108,7 +154,8 @@ php artisan nautobot:sync-maintenance --hours=4 --dry-run
 # Sync Nautobot Locations & GPS coordinates into LibreNMS devices (for Geographic Map):
 php artisan nautobot:sync-locations --dry-run
 
-# Sync Nautobot Device operational statuses (Planned / Maintenance / Decommissioning / Offline) into LibreNMS alert muting:
+# Sync Nautobot Device operational statuses (Planned / Staged / Maintenance / Decommissioning / Offline)
+# into LibreNMS alert muting (disable_notify), with optional --unmute-active:
 php artisan nautobot:sync-status --dry-run
 ```
 
