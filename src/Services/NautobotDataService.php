@@ -17,6 +17,9 @@ use Throwable;
  */
 final class NautobotDataService
 {
+    /** @var array<string, string> */
+    private array $deviceNameCache = [];
+
     public function __construct(
         private readonly NautobotClient $client,
         private readonly DeviceMatcher $matcher,
@@ -353,6 +356,15 @@ final class NautobotDataService
         }
 
         $trace = $ifaceId !== '' ? $this->traceInterface($ifaceId) : ['ok' => false, 'hops' => []];
+        // Ensure connected_endpoint has peer device name populated (depth=1 may only include device.id).
+        if (is_array($iface['connected_endpoint'] ?? null)
+            && empty($iface['connected_endpoint']['device']['name'])
+            && ! empty($iface['connected_endpoint']['device']['id'])) {
+            $peerDevName = $this->resolveDeviceNameById((string) $iface['connected_endpoint']['device']['id']);
+            if ($peerDevName !== '') {
+                $iface['connected_endpoint']['device']['name'] = $peerDevName;
+            }
+        }
         $detail = self::normalizeCableDetail(
             $cableObj,
             $iface,
@@ -392,10 +404,11 @@ final class NautobotDataService
 
     /**
      * Normalize Nautobot's 3-tuple trace array `[ [near_end, cable, far_end], ... ]`
-     * into readable hop rows for the UI.
+     * into structured hop rows (with cable color, type, status, length, and device/port labels)
+     * for rendering Nautobot-style visual vertical Cable Trace diagrams.
      *
      * @param array<int, mixed> $rawTrace
-     * @return list<array{near:string,cable:string,far:string}>
+     * @return list<array<string,string>>
      */
     public static function normalizeTrace(array $rawTrace): array
     {
@@ -404,10 +417,25 @@ final class NautobotDataService
             if (! is_array($segment) || count($segment) < 3) {
                 continue;
             }
+            $nearMeta = self::parseTraceEndpoint($segment[0]);
+            $farMeta = self::parseTraceEndpoint($segment[2]);
+            $cabMeta = self::parseTraceCable($segment[1]);
+
             $hops[] = [
                 'near' => self::formatTraceEndpoint($segment[0]),
                 'cable' => self::formatTraceCable($segment[1]),
                 'far' => self::formatTraceEndpoint($segment[2]),
+                'near_device' => $nearMeta['device'],
+                'near_port' => $nearMeta['port'],
+                'near_sub' => $nearMeta['sub'],
+                'far_device' => $farMeta['device'],
+                'far_port' => $farMeta['port'],
+                'far_sub' => $farMeta['sub'],
+                'cable_label' => $cabMeta['label'],
+                'cable_type' => $cabMeta['type'],
+                'cable_color' => $cabMeta['color'],
+                'cable_status' => $cabMeta['status'],
+                'cable_length' => $cabMeta['length'],
             ];
         }
 
@@ -760,7 +788,10 @@ GQL;
             $epType = (string) ($iface['connected_endpoint_type'] ?? '');
             $remote = '';
             if ($ep !== null) {
-                $rDev = (string) ($ep['device']['name'] ?? $ep['circuit']['cid'] ?? '');
+                $rDev = (string) ($ep['device']['name'] ?? $ep['device']['display'] ?? $ep['circuit']['cid'] ?? '');
+                if ($rDev === '' && ! empty($ep['device']['id'])) {
+                    $rDev = $this->resolveDeviceNameById((string) $ep['device']['id']);
+                }
                 $rPort = (string) ($ep['name'] ?? $ep['display'] ?? '');
                 $remote = $rDev !== '' && $rPort !== '' && $rDev !== $rPort
                     ? $rDev.' : '.$rPort
@@ -1758,6 +1789,74 @@ GQL;
         $type = self::choiceLabel($cable['type'] ?? null);
 
         return trim($label !== '' ? ($type !== '' ? $label.' ('.$type.')' : $label) : ($type !== '' ? $type : 'Cable'));
+    }
+
+    /** Resolve and memoize a Nautobot device name by UUID (avoids repeated GETs for the same peer device). */
+    private function resolveDeviceNameById(string $deviceId): string
+    {
+        if ($deviceId === '') {
+            return '';
+        }
+        if (array_key_exists($deviceId, $this->deviceNameCache)) {
+            return $this->deviceNameCache[$deviceId];
+        }
+        $res = $this->client->get('/api/dcim/devices/'.$deviceId.'/');
+        $name = ($res['ok'] && is_array($res['data']))
+            ? (string) ($res['data']['name'] ?? $res['data']['display'] ?? '')
+            : '';
+
+        return $this->deviceNameCache[$deviceId] = $name;
+    }
+
+    /** @return array{device:string,port:string,sub:string} */
+    private static function parseTraceEndpoint(mixed $ep): array
+    {
+        if (! is_array($ep)) {
+            return ['device' => '', 'port' => '—', 'sub' => ''];
+        }
+        if (isset($ep[0]) && is_array($ep[0])) {
+            $ep = $ep[0];
+        }
+        if (! empty($ep['circuit']['cid'])) {
+            $side = trim((string) ($ep['term_side'] ?? ''));
+            $loc = (string) ($ep['location']['name'] ?? $ep['location']['display'] ?? '');
+            $portLabel = 'Termination '.($side !== '' ? $side : '').($loc !== '' ? ': '.$loc : '');
+            $prov = (string) ($ep['circuit']['provider']['name'] ?? '');
+
+            return [
+                'device' => (string) $ep['circuit']['cid'],
+                'port' => trim($portLabel) !== 'Termination' ? trim($portLabel) : 'Circuit Termination',
+                'sub' => $prov !== '' ? 'Circuit · '.$prov : 'Circuit Termination',
+            ];
+        }
+        $dev = (string) ($ep['device']['name'] ?? $ep['device']['display'] ?? '');
+        $port = (string) ($ep['name'] ?? $ep['display'] ?? '');
+        $sub = self::choiceLabel($ep['type'] ?? null);
+
+        return [
+            'device' => $dev,
+            'port' => $port !== '' ? $port : ($dev !== '' ? $dev : '—'),
+            'sub' => $sub,
+        ];
+    }
+
+    /** @return array{label:string,type:string,color:string,status:string,length:string} */
+    private static function parseTraceCable(mixed $cable): array
+    {
+        if (! is_array($cable)) {
+            return ['label' => 'Pass-through', 'type' => '', 'color' => '', 'status' => '', 'length' => ''];
+        }
+        $len = $cable['length'] ?? null;
+        $lenUnit = self::choiceLabel($cable['length_unit'] ?? null);
+        $lengthStr = $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '';
+
+        return [
+            'label' => (string) ($cable['label'] ?? $cable['display'] ?? 'Cable'),
+            'type' => self::choiceLabel($cable['type'] ?? null),
+            'color' => ltrim((string) ($cable['color'] ?? ''), '#'),
+            'status' => (string) ($cable['status']['name'] ?? $cable['status']['label'] ?? ''),
+            'length' => $lengthStr,
+        ];
     }
 
     /** Extract a choice field label whether Nautobot returns a 2.x array (`['label' => ...]`) or a 3.x string. */

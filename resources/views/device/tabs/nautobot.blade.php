@@ -41,6 +41,18 @@
             .nb-table tbody tr:nth-child(even) td { background:var(--nb-stripe); }
             .nb-table tbody tr:hover td { background:var(--nb-hover); }
             .nb-pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
+            .nb-vtrace { display:flex; flex-direction:column; align-items:center; padding:14px 10px; gap:0; }
+            .nb-vt-node { min-width:250px; max-width:340px; width:100%; border:1px solid var(--nb-border); border-radius:7px; background:var(--nb-card); padding:9px 12px; text-align:center; }
+            .nb-vt-dev { font-size:12px; font-weight:700; color:#2563eb; }
+            .dark .nb-vt-dev { color:#58a6ff; }
+            .nb-vt-sub { font-size:10px; color:var(--nb-muted); }
+            .nb-vt-port { margin-top:6px; padding:5px 8px; border-radius:5px; border:1px solid var(--nb-border); background:var(--nb-stripe); font-size:11px; font-weight:650; }
+            .nb-vt-port.origin { border:2px solid #22c55e; }
+            .nb-vt-seg { display:flex; align-items:center; justify-content:center; width:100%; max-width:560px; min-height:66px; position:relative; }
+            .nb-vt-line { width:6px; min-height:66px; border-radius:3px; flex-shrink:0; border:1px solid rgba(0,0,0,.18); }
+            .nb-vt-meta { position:absolute; left:calc(50% + 14px); text-align:left; font-size:11px; line-height:1.35; max-width:250px; }
+            .nb-vt-meta-lbl { font-weight:700; color:#2563eb; }
+            .dark .nb-vt-meta-lbl { color:#58a6ff; }
             .nb-diff { margin:6px 0 0; padding:8px 10px; border-radius:5px; background:#15191f; color:#dcdcdc; font-size:11px; max-height:240px; overflow:auto; white-space:pre-wrap; }
             .nb-trace-box { margin-top:8px; padding:10px 12px; border:1px solid var(--nb-border); border-radius:6px; background:var(--nb-stripe); font-size:12px; }
             .nb-hop { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border-radius:4px; background:var(--nb-card); border:1px solid var(--nb-border); margin:3px 2px; }
@@ -678,10 +690,41 @@
                 traceBox.innerHTML = '<strong>Trace (' + esc(ifName) + '):</strong> No cable path segments returned.';
                 return;
             }
-            const html = hops.map((h) =>
-                `<span class="nb-hop"><strong>${esc(h.near)}</strong> <span class="text-muted">── ${esc(h.cable)} ──▶</span> <strong>${esc(h.far)}</strong></span>`
-            ).join(' ');
-            traceBox.innerHTML = '<div style="margin-bottom:4px"><strong>Cable / Patch Panel Trace for <code>' + esc(ifName) + '</code>:</strong></div>' + html;
+            const renderNode = (dev, port, sub, isOrigin) => `
+                <div class="nb-vt-node">
+                    ${dev ? `<div class="nb-vt-dev">${esc(dev)}</div>` : ''}
+                    <div class="nb-vt-port${isOrigin ? ' origin' : ''}">
+                        <div>${esc(port)}</div>
+                        ${sub ? `<div class="nb-vt-sub">${esc(sub)}</div>` : ''}
+                    </div>
+                </div>`;
+            let html = '<div style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center"><strong>Cable Trace for <code>' + esc(ifName) + '</code></strong><span class="text-muted" style="font-size:11px">Total segments: ' + hops.length + '</span></div><div class="nb-vtrace">';
+            hops.forEach((h, i) => {
+                if (i === 0) {
+                    html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', true);
+                } else {
+                    const prev = hops[i - 1];
+                    if ((h.near_port || h.near) !== (prev.far_port || prev.far)) {
+                        html += '<div style="width:2px;height:14px;background:var(--nb-border)"></div>';
+                        html += renderNode(h.near_device || '', h.near_port || h.near, h.near_sub || '', false);
+                    }
+                }
+                const hex = (h.cable_color || '').replace(/[^0-9a-fA-F]/g, '');
+                const lineBg = hex.length === 3 || hex.length === 6 ? '#' + hex : '#94a3b8';
+                const details = [h.cable_type, h.cable_length].filter(Boolean).join(' · ');
+                const stBadge = h.cable_status ? `<div><span class="label label-success" style="font-size:9px">${esc(h.cable_status)}</span></div>` : '';
+                html += `<div class="nb-vt-seg">
+                    <div class="nb-vt-line" style="background:${lineBg}" title="${hex ? '#' + hex : 'No color'}"></div>
+                    <div class="nb-vt-meta">
+                        <div class="nb-vt-meta-lbl">${esc(h.cable_label || h.cable)}</div>
+                        ${details ? `<div class="nb-vt-sub">${esc(details)}</div>` : ''}
+                        ${stBadge}
+                    </div>
+                </div>`;
+                html += renderNode(h.far_device || '', h.far_port || h.far, h.far_sub || '', false);
+            });
+            html += '</div>';
+            traceBox.innerHTML = html;
         } catch (err) {
             traceBox.innerHTML = '<span class="text-danger">Trace error: ' + esc(err.message || 'unable to trace') + '</span>';
         }

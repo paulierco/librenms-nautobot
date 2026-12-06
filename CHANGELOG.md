@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.1
+
+- **Nautobot-Style Visual Cable Trace with Real Cable Colors:**
+  - Upgraded the interactive **Trace** view on the Device `Nautobot` tab and the **Cable Trace** card on the Per-Port `Nautobot Cable` tab to render Nautobot's vertical node-and-cable diagram (green-bordered origin port card → colored vertical cable bar matching Nautobot's cable hex color, cable label, type/length, and status pill → patch panel / circuit termination / far-end device cards + total segment count).
+- **Fixed Missing Peer Device Names on Patched Cables:**
+  - When Nautobot's `depth=1` interface response returns `connected_endpoint.device` with only an `id` (causing `Gi0/1` / `eth0` to appear without the peer device name), the plugin now resolves and memoizes the peer device name so both Device and Port tabs show `peer-device : Gi0/1`.
+
 ## v0.5.0
 
 - **Nautobot 3.x REST compatibility (with Nautobot 2.x fallbacks):**

@@ -28,6 +28,15 @@
         .nbp-pill { display:inline-block; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600; }
         .nbp-svg-box { padding:14px; background:var(--nbp-sub); overflow-x:auto; }
         .nbp-hop { display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:5px; background:var(--nbp-card); border:1px solid var(--nbp-border); margin:3px 3px 3px 0; font-size:12px; }
+        .nbp-vtrace { display:flex; flex-direction:column; align-items:center; padding:12px 10px; background:var(--nbp-sub); }
+        .nbp-vt-node { min-width:240px; max-width:320px; width:100%; border:1px solid var(--nbp-border); border-radius:7px; background:var(--nbp-card); padding:8px 12px; text-align:center; }
+        .nbp-vt-dev { font-size:12px; font-weight:700; color:var(--nbp-accent); }
+        .nbp-vt-sub { font-size:10px; color:var(--nbp-muted); }
+        .nbp-vt-port { margin-top:5px; padding:4px 8px; border-radius:5px; border:1px solid var(--nbp-border); background:var(--nbp-sub); font-size:11px; font-weight:650; color:var(--nbp-ink); }
+        .nbp-vt-port.origin { border:2px solid #22c55e; }
+        .nbp-vt-seg { display:flex; align-items:center; justify-content:center; width:100%; max-width:540px; min-height:64px; position:relative; }
+        .nbp-vt-line { width:6px; min-height:64px; border-radius:3px; border:1px solid rgba(0,0,0,.2); }
+        .nbp-vt-meta { position:absolute; left:calc(50% + 14px); text-align:left; font-size:11px; line-height:1.35; max-width:230px; }
     </style>
 
     @if(!$configured)
@@ -240,12 +249,45 @@
                     </div>
                 </div>
 
-                @if(count($cable['trace_hops']) > 1)
+                @if(count($cable['trace_hops']) > 0)
                     <div class="nbp-card">
-                        <div class="nbp-card-head"><span>Full Patch Panel / Cable Trace ({{ count($cable['trace_hops']) }} hops)</span></div>
-                        <div style="padding:10px 14px">
-                            @foreach($cable['trace_hops'] as $h)
-                                <span class="nbp-hop"><strong>{{ $h['near'] }}</strong> <span style="color:var(--nbp-muted)">── {{ $h['cable'] }} ──▶</span> <strong>{{ $h['far'] }}</strong></span>
+                        <div class="nbp-card-head">
+                            <span>Cable Trace</span>
+                            <span style="text-transform:none">Total segments: {{ count($cable['trace_hops']) }}</span>
+                        </div>
+                        <div class="nbp-vtrace">
+                            @foreach($cable['trace_hops'] as $hIdx => $h)
+                                @php
+                                    $rawHex = preg_replace('/[^0-9a-fA-F]/', '', (string) ($h['cable_color'] ?? ''));
+                                    $segColor = ($rawHex !== null && (strlen($rawHex) === 3 || strlen($rawHex) === 6)) ? '#'.$rawHex : '#94a3b8';
+                                    $segDetails = trim(implode(' · ', array_filter([$h['cable_type'] ?? '', $h['cable_length'] ?? ''])));
+                                @endphp
+                                @if($hIdx === 0)
+                                    <div class="nbp-vt-node">
+                                        @if(!empty($h['near_device']))<div class="nbp-vt-dev">{{ $h['near_device'] }}</div>@endif
+                                        <div class="nbp-vt-port origin">
+                                            <div>{{ $h['near_port'] ?? $h['near'] }}</div>
+                                            @if(!empty($h['near_sub']))<div class="nbp-vt-sub">{{ $h['near_sub'] }}</div>@endif
+                                        </div>
+                                    </div>
+                                @endif
+                                <div class="nbp-vt-seg">
+                                    <div class="nbp-vt-line" style="background:{{ $segColor }}"></div>
+                                    <div class="nbp-vt-meta">
+                                        <div style="font-weight:700;color:var(--nbp-accent)">{{ $h['cable_label'] ?? $h['cable'] }}</div>
+                                        @if($segDetails !== '')<div class="nbp-vt-sub">{{ $segDetails }}</div>@endif
+                                        @if(!empty($h['cable_status']))
+                                            <span class="nbp-pill" style="background:#22c55e;color:#fff;font-size:9px;margin-top:2px">{{ $h['cable_status'] }}</span>
+                                        @endif
+                                    </div>
+                                </div>
+                                <div class="nbp-vt-node">
+                                    @if(!empty($h['far_device']))<div class="nbp-vt-dev">{{ $h['far_device'] }}</div>@endif
+                                    <div class="nbp-vt-port">
+                                        <div>{{ $h['far_port'] ?? $h['far'] }}</div>
+                                        @if(!empty($h['far_sub']))<div class="nbp-vt-sub">{{ $h['far_sub'] }}</div>@endif
+                                    </div>
+                                </div>
                             @endforeach
                         </div>
                     </div>

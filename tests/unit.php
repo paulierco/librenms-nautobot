@@ -252,13 +252,19 @@ ok($nb3Detail['type'] === 'smf-os2' && $nb3Detail['length'] === '15 m',
 
 $nb3Trace = NautobotDataService::normalizeTrace([
     [
-        [['device' => ['name' => 'edge-sw01'], 'name' => '1/1/1']],
-        ['label' => 'WAN-01', 'type' => 'smf-os2'],
-        [['device' => ['name' => 'pe-01'], 'name' => 'xe-0/0/0']],
+        [['device' => ['name' => 'edge-sw01'], 'name' => '1/1/1', 'type' => '1000base-t']],
+        ['label' => 'WAN-01', 'type' => 'smf-os2', 'color' => 'f59e0b', 'status' => ['name' => 'Connected'], 'length' => 12, 'length_unit' => 'm'],
+        [['circuit' => ['cid' => 'ISP-A-DIA-0001', 'provider' => ['name' => 'ISP Alpha']], 'term_side' => 'A', 'location' => ['name' => 'Bocsig']]],
     ],
 ]);
-ok(count($nb3Trace) === 1 && $nb3Trace[0]['cable'] === 'WAN-01 (smf-os2)',
-    'NautobotDataService::normalizeTrace handles Nautobot 3 string cable type');
+ok(count($nb3Trace) === 1
+    && $nb3Trace[0]['cable'] === 'WAN-01 (smf-os2)'
+    && $nb3Trace[0]['cable_color'] === 'f59e0b'
+    && $nb3Trace[0]['cable_status'] === 'Connected'
+    && $nb3Trace[0]['cable_length'] === '12 m'
+    && $nb3Trace[0]['far_device'] === 'ISP-A-DIA-0001'
+    && $nb3Trace[0]['far_port'] === 'Termination A: Bocsig',
+    'NautobotDataService::normalizeTrace extracts Nautobot-style vertical trace metadata and cable color');
 
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
