@@ -26,6 +26,8 @@
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
+    $canWrite = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin(auth()->user())
+        && (bool) \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('enable_write_actions', false);
 @endphp
 <div class="row" data-nautobot-root>
     <div class="col-md-12">
@@ -147,9 +149,19 @@
                         <div class="nb-kv">
                             <div class="nb-kv-label">Status &amp; Role</div>
                             <div class="nb-kv-val">
-                                <span class="nb-pill" style="background:#{{ ltrim($nb['status_color'] ?: '6c757d', '#') }};color:#fff">{{ $nb['status'] }}</span>
+                                <span class="nb-pill" id="nb-status-pill" style="background:#{{ ltrim($nb['status_color'] ?: '6c757d', '#') }};color:#fff">{{ $nb['status'] }}</span>
                                 @if($nb['role'] !== '')
                                     <span style="margin-left:6px">{{ $nb['role'] }}</span>
+                                @endif
+                                @if($canWrite)
+                                    <div style="margin-top:6px;display:flex;gap:4px;align-items:center">
+                                        <select id="nb-status-select" class="form-control input-sm" style="height:24px;padding:1px 6px;font-size:11px;width:auto">
+                                            @foreach(['Active', 'Maintenance', 'Staged', 'Decommissioning', 'Failed', 'Offline'] as $stOpt)
+                                                <option value="{{ $stOpt }}" {{ strcasecmp($nb['status'], $stOpt) === 0 ? 'selected' : '' }}>{{ $stOpt }}</option>
+                                            @endforeach
+                                        </select>
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-status-save">Save</button>
+                                    </div>
                                 @endif
                             </div>
                         </div>
@@ -762,10 +774,16 @@
                                                     $cbColorHex = ltrim((string) $cb['cable_color'], '#');
                                                 @endphp
                                                 <tr data-nb-cable-row
+                                                    data-nb-if-id="{{ $cb['id'] }}"
                                                     data-nb-if="{{ $cb['name'] }}"
                                                     data-nb-desc="{{ $cb['description'] }}"
+                                                    data-nb-cable-id="{{ $cb['cable_id'] ?? '' }}"
                                                     data-nb-cable="{{ $cb['cable_label'] ?: 'Cable' }}"
+                                                    data-nb-cable-url="{{ $cb['cable_url'] ?? '' }}"
                                                     data-nb-color="{{ $cbColorHex }}"
+                                                    data-nb-type-raw="{{ $cb['cable_type'] }}"
+                                                    data-nb-length-raw="{{ $cb['cable_length'] }}"
+                                                    data-nb-status-raw="{{ $cb['cable_status'] ?? 'Connected' }}"
                                                     data-nb-type="{{ $cbTypeLen }}"
                                                     data-nb-peer="{{ $cb['remote'] }}">
                                                     <td><code>{{ $cb['name'] }}</code>@if($cb['description'] !== '')<br><small class="text-muted">{{ $cb['description'] }}</small>@endif</td>
@@ -780,6 +798,9 @@
                                                     <td>{{ trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : '')) ?: '—' }}</td>
                                                     <td><strong>{{ $cb['remote'] ?: '—' }}</strong></td>
                                                     <td class="text-right text-nowrap">
+                                                        @if($canWrite && !empty($cb['cable_id']))
+                                                            <button type="button" class="btn btn-default btn-xs" data-nb-edit-cable="{{ $cb['cable_id'] }}"><i class="fa fa-pencil"></i> Edit</button>
+                                                        @endif
                                                         @if($cb['id'] !== '')
                                                             <button type="button" class="btn btn-default btn-xs" data-nb-trace="{{ $cb['id'] }}" data-nb-ifname="{{ $cb['name'] }}"><i class="fa fa-random"></i> Trace</button>
                                                         @endif
@@ -789,6 +810,60 @@
                                         </tbody>
                                     </table>
                                 </div>
+                                @if($canWrite)
+                                    <div id="nb-cable-editor" class="nb-trace-box" hidden style="margin-top:10px">
+                                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+                                            <strong><i class="fa fa-pencil"></i> Edit Cable on <code id="nb-ed-ifname"></code></strong>
+                                            <div style="display:flex;gap:6px">
+                                                <a href="#" id="nb-ed-nb-link" target="_blank" rel="noopener" class="btn btn-default btn-xs">Edit Terminations in Nautobot ↗</a>
+                                                <button type="button" class="btn btn-default btn-xs" id="nb-ed-close">Close</button>
+                                            </div>
+                                        </div>
+                                        <div class="row" style="margin-bottom:6px">
+                                            <div class="col-md-4"><label style="font-size:11px">Cable Label</label><input type="text" class="form-control input-sm" id="nb-ed-label"></div>
+                                            <div class="col-md-4"><label style="font-size:11px">Interface Description</label><input type="text" class="form-control input-sm" id="nb-ed-desc"></div>
+                                            <div class="col-md-4">
+                                                <label style="font-size:11px">Cable Type</label>
+                                                <input type="text" class="form-control input-sm" id="nb-ed-type" list="nb-cable-type-list" placeholder="e.g. cat6a, smf-os2">
+                                                <datalist id="nb-cable-type-list">
+                                                    <option value="cat5e"><option value="cat6"><option value="cat6a"><option value="cat7"><option value="cat8">
+                                                    <option value="smf"><option value="smf-os1"><option value="smf-os2">
+                                                    <option value="mmf"><option value="mmf-om3"><option value="mmf-om4"><option value="mmf-om5">
+                                                    <option value="dac-active"><option value="dac-passive"><option value="aoc">
+                                                </datalist>
+                                            </div>
+                                        </div>
+                                        <div class="row" style="margin-bottom:8px">
+                                            <div class="col-md-3">
+                                                <label style="font-size:11px">Color (Hex)</label>
+                                                <div style="display:flex;gap:4px">
+                                                    <input type="color" id="nb-ed-color-pick" value="#3b82f6" style="width:34px;height:30px;padding:1px;border:1px solid var(--nb-border);border-radius:4px">
+                                                    <input type="text" class="form-control input-sm" id="nb-ed-color" placeholder="3b82f6">
+                                                </div>
+                                            </div>
+                                            <div class="col-md-3">
+                                                <label style="font-size:11px">Length</label>
+                                                <div style="display:flex;gap:4px">
+                                                    <input type="number" class="form-control input-sm" id="nb-ed-len" min="0" placeholder="e.g. 5">
+                                                    <select class="form-control input-sm" id="nb-ed-unit" style="width:66px"><option value="m">m</option><option value="cm">cm</option><option value="ft">ft</option><option value="in">in</option></select>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-3">
+                                                <label style="font-size:11px">Status</label>
+                                                <select class="form-control input-sm" id="nb-ed-status">
+                                                    <option value="Connected">Connected</option>
+                                                    <option value="Planned">Planned</option>
+                                                    <option value="Decommissioning">Decommissioning</option>
+                                                </select>
+                                            </div>
+                                            <div class="col-md-3" style="padding-top:20px;display:flex;gap:6px;justify-content:flex-end">
+                                                <button type="button" class="btn btn-primary btn-sm" id="nb-ed-save"><i class="fa fa-save"></i> Save</button>
+                                                <button type="button" class="btn btn-danger btn-sm" id="nb-ed-delete" title="Disconnect / Delete cable in Nautobot"><i class="fa fa-trash"></i></button>
+                                            </div>
+                                        </div>
+                                        <div id="nb-ed-msg" style="font-size:12px" hidden></div>
+                                    </div>
+                                @endif
                                 <div id="nb-trace-result" class="nb-trace-box" hidden></div>
                             @endif
                         </div>
@@ -860,11 +935,18 @@
                         </div>
                     @endif
 
-                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0)
+                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0 || $canWrite)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
-                            @if(count($notes) > 0 || count($changes) > 0)
+                            @if(count($notes) > 0 || count($changes) > 0 || $canWrite)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4><span><i class="fa fa-history"></i> Recent Nautobot Notes &amp; Changes</span></h4>
+                                    @if($canWrite)
+                                        <div style="display:flex;gap:6px;margin-bottom:10px">
+                                            <input type="text" class="form-control input-sm" id="nb-new-note" placeholder="Add a note to this device in Nautobot…">
+                                            <button type="button" class="btn btn-primary btn-xs" id="nb-add-note-btn"><i class="fa fa-plus"></i> Add Note</button>
+                                        </div>
+                                        <div id="nb-note-msg" style="font-size:11px;margin-bottom:8px" hidden></div>
+                                    @endif
                                     @if(count($notes) > 0)
                                         <div style="margin-bottom:8px">
                                             @foreach($notes as $nt)
@@ -1160,10 +1242,141 @@
         });
     }
     const traceBase = @json(url('/device/'.$device->device_id.'/nautobot/trace'));
+    const cableBase = @json(url('/device/'.$device->device_id.'/nautobot/cable'));
+    const statusEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/status'));
+    const noteEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/note'));
     const jobEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/job'));
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     const traceBox = document.getElementById('nb-trace-result');
     const jobBox = document.getElementById('nb-job-result');
+
+    // Write actions: Device Status, Add Note, Inline Cable Editor.
+    const statusSaveBtn = document.getElementById('nb-status-save');
+    if (statusSaveBtn) {
+        statusSaveBtn.addEventListener('click', async () => {
+            const sel = document.getElementById('nb-status-select');
+            if (!sel) return;
+            statusSaveBtn.disabled = true;
+            try {
+                const resp = await fetch(statusEndpoint, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ status: sel.value }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Failed');
+                window.location.reload();
+            } catch (err) {
+                alert('Status update failed: ' + (err.message || 'error'));
+                statusSaveBtn.disabled = false;
+            }
+        });
+    }
+
+    const addNoteBtn = document.getElementById('nb-add-note-btn');
+    if (addNoteBtn) {
+        addNoteBtn.addEventListener('click', async () => {
+            const inp = document.getElementById('nb-new-note');
+            const msg = document.getElementById('nb-note-msg');
+            const text = (inp?.value || '').trim();
+            if (!text) return;
+            addNoteBtn.disabled = true;
+            try {
+                const resp = await fetch(noteEndpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ note: text }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Failed');
+                window.location.reload();
+            } catch (err) {
+                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+                addNoteBtn.disabled = false;
+            }
+        });
+    }
+
+    const editor = document.getElementById('nb-cable-editor');
+    let editCableId = '';
+    let editIfId = '';
+    const colorPick = document.getElementById('nb-ed-color-pick');
+    const colorText = document.getElementById('nb-ed-color');
+    if (colorPick && colorText) {
+        colorPick.addEventListener('input', () => { colorText.value = colorPick.value.replace(/^#/, ''); });
+    }
+    document.getElementById('nb-ed-close')?.addEventListener('click', () => { if (editor) editor.hidden = true; });
+
+    root.addEventListener('click', (e) => {
+        const editBtn = e.target.closest ? e.target.closest('[data-nb-edit-cable]') : null;
+        if (!editBtn || !editor) return;
+        const row = editBtn.closest('[data-nb-cable-row]');
+        if (!row) return;
+        editCableId = row.dataset.nbCableId || '';
+        editIfId = row.dataset.nbIfId || '';
+        document.getElementById('nb-ed-ifname').textContent = row.dataset.nbIf || '';
+        document.getElementById('nb-ed-label').value = row.dataset.nbCable || '';
+        document.getElementById('nb-ed-desc').value = row.dataset.nbDesc || '';
+        document.getElementById('nb-ed-type').value = row.dataset.nbTypeRaw || '';
+        const col = (row.dataset.nbColor || '').replace(/^#/, '');
+        if (colorText) colorText.value = col;
+        if (colorPick && /^[0-9a-fA-F]{6}$/.test(col)) colorPick.value = '#' + col;
+        const lenParts = (row.dataset.nbLengthRaw || '').trim().split(/\s+/);
+        document.getElementById('nb-ed-len').value = lenParts[0] && /^\d+/.test(lenParts[0]) ? lenParts[0] : '';
+        if (lenParts[1]) document.getElementById('nb-ed-unit').value = lenParts[1];
+        const st = row.dataset.nbStatusRaw || 'Connected';
+        document.getElementById('nb-ed-status').value = st;
+        const nbLink = document.getElementById('nb-ed-nb-link');
+        if (nbLink) nbLink.href = (row.dataset.nbCableUrl || '#') + (row.dataset.nbCableUrl ? 'edit/' : '');
+        const msg = document.getElementById('nb-ed-msg');
+        if (msg) msg.hidden = true;
+        editor.hidden = false;
+        editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+
+    document.getElementById('nb-ed-save')?.addEventListener('click', async () => {
+        if (!editCableId) return;
+        const msg = document.getElementById('nb-ed-msg');
+        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Saving changes to Nautobot…</span>'; }
+        try {
+            const resp = await fetch(cableBase + '/' + encodeURIComponent(editCableId), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    interface_id: editIfId,
+                    label: document.getElementById('nb-ed-label').value,
+                    description: document.getElementById('nb-ed-desc').value,
+                    type: document.getElementById('nb-ed-type').value,
+                    color: document.getElementById('nb-ed-color').value,
+                    length: document.getElementById('nb-ed-len').value,
+                    length_unit: document.getElementById('nb-ed-unit').value,
+                    status: document.getElementById('nb-ed-status').value,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Update failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
+
+    document.getElementById('nb-ed-delete')?.addEventListener('click', async () => {
+        if (!editCableId) return;
+        if (!confirm('Disconnect and delete this cable in Nautobot?')) return;
+        const msg = document.getElementById('nb-ed-msg');
+        try {
+            const resp = await fetch(cableBase + '/' + encodeURIComponent(editCableId), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Delete failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
 
     function esc(v) {
         return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

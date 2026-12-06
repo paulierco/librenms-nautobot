@@ -78,6 +78,102 @@ class NautobotClient
     }
 
     /**
+     * Perform a PATCH request against a Nautobot API path (e.g. '/api/dcim/cables/{id}/').
+     *
+     * @param array<string, mixed> $payload
+     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     */
+    public function patch(string $path, array $payload = []): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot URL or API token is not configured.'];
+        }
+
+        $url = $this->baseUrl.'/'.ltrim($path, '/');
+        try {
+            $resp = Http::timeout($this->timeout)
+                ->withOptions(['verify' => $this->verifySsl])
+                ->withHeaders([
+                    'Authorization' => 'Token '.$this->token,
+                    'Accept' => 'application/json',
+                    'Content-Type' => 'application/json',
+                ])
+                ->patch($url, $payload);
+
+            if ($resp->successful()) {
+                return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
+            }
+
+            return [
+                'ok' => false,
+                'status' => $resp->status(),
+                'data' => $resp->json(),
+                'error' => self::extractApiError($resp->json(), $resp->status()),
+            ];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Perform a DELETE request against a Nautobot API path (e.g. '/api/dcim/cables/{id}/').
+     *
+     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     */
+    public function delete(string $path): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot URL or API token is not configured.'];
+        }
+
+        $url = $this->baseUrl.'/'.ltrim($path, '/');
+        try {
+            $resp = Http::timeout($this->timeout)
+                ->withOptions(['verify' => $this->verifySsl])
+                ->withHeaders([
+                    'Authorization' => 'Token '.$this->token,
+                    'Accept' => 'application/json',
+                ])
+                ->delete($url);
+
+            if ($resp->successful()) {
+                return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
+            }
+
+            return [
+                'ok' => false,
+                'status' => $resp->status(),
+                'data' => $resp->json(),
+                'error' => self::extractApiError($resp->json(), $resp->status()),
+            ];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    private static function extractApiError(mixed $json, int $status): string
+    {
+        if (is_array($json)) {
+            if (isset($json['detail']) && is_string($json['detail'])) {
+                return $json['detail'];
+            }
+            $parts = [];
+            foreach ($json as $field => $val) {
+                if (is_array($val)) {
+                    $parts[] = $field.': '.implode(', ', array_map('strval', $val));
+                } elseif (is_scalar($val)) {
+                    $parts[] = $field.': '.(string) $val;
+                }
+            }
+            if ($parts !== []) {
+                return implode(' | ', array_slice($parts, 0, 3));
+            }
+        }
+
+        return 'Nautobot HTTP '.$status;
+    }
+
+    /**
      * Fetch a paginated list (`results`) from Nautobot, returning [] on 404 (app not installed).
      *
      * @param array<string, mixed> $query

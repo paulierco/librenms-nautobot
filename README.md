@@ -30,7 +30,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.2.0
+./lnms plugin:add community/librenms-nautobot 1.3.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
@@ -68,6 +68,7 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_ENABLE_OVERVIEW_WIDGET=true   # Summary widget on main Device -> Overview page
 # NAUTOBOT_ENABLE_CONFIG_CONTEXT=true    # Dynamic Groups & Config Context JSON viewer
 # NAUTOBOT_ENABLE_VPN=false              # Opt-in Nautobot 3.x VPN Tunnels module
+# NAUTOBOT_ENABLE_WRITE_ACTIONS=false    # Opt-in admin write actions (edit cables, status, notes; requires RW token)
 # NAUTOBOT_ALLOWED_JOBS=                 # Optional comma-separated Nautobot Job UUIDs/names to allow triggering from device tab
 ```
 

@@ -54,6 +54,7 @@ final class SettingsStore
             'enable_overview_widget' => (bool) config('nautobot.enable_overview_widget', true),
             'enable_config_context' => (bool) config('nautobot.enable_config_context', true),
             'enable_port_tab' => (bool) config('nautobot.enable_port_tab', true),
+            'enable_write_actions' => (bool) config('nautobot.enable_write_actions', false),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
             'has_db_token' => false,
         ];
@@ -92,6 +93,7 @@ final class SettingsStore
             'enable_overview_widget',
             'enable_config_context',
             'enable_port_tab',
+            'enable_write_actions',
         ] as $boolKey) {
             if (array_key_exists($boolKey, $stored)) {
                 $defaults[$boolKey] = (bool) $stored[$boolKey];
@@ -160,6 +162,7 @@ final class SettingsStore
             $next['enable_overview_widget'] = ! empty($input['enable_overview_widget']);
             $next['enable_config_context'] = ! empty($input['enable_config_context']);
             $next['enable_port_tab'] = ! empty($input['enable_port_tab']);
+            $next['enable_write_actions'] = ! empty($input['enable_write_actions']);
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
 

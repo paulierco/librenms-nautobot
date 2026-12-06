@@ -21,6 +21,24 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.job');
 
+    Route::patch('/device/{device}/nautobot/cable/{cableId}', [NautobotDeviceController::class, 'updateCable'])
+        ->whereNumber('device')
+        ->where('cableId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.cable.update');
+
+    Route::delete('/device/{device}/nautobot/cable/{cableId}', [NautobotDeviceController::class, 'deleteCable'])
+        ->whereNumber('device')
+        ->where('cableId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.cable.delete');
+
+    Route::patch('/device/{device}/nautobot/status', [NautobotDeviceController::class, 'updateStatus'])
+        ->whereNumber('device')
+        ->name('device.nautobot.status');
+
+    Route::post('/device/{device}/nautobot/note', [NautobotDeviceController::class, 'addNote'])
+        ->whereNumber('device')
+        ->name('device.nautobot.note');
+
     Route::get('/plugin/nautobot', [NautobotOverviewController::class, 'index'])
         ->name('nautobot.overview');
 

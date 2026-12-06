@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0
+
+- **Opt-in Admin Write Mode (`enable_write_actions`, disabled by default):**
+  - Enable via **Settings UI → Enable Write Actions (Admin Only)** or `NAUTOBOT_ENABLE_WRITE_ACTIONS=true` (requires a read-write Nautobot API token; every edit is logged in Nautobot's Change Log).
+  - **Inline Cable & Interface Description Editor:** Edit a cable's Label, Interface Description, Cable Type, Color (hex picker), Length + Unit, and Status (`Connected` / `Planned` / `Decommissioning`) directly from **Cables & Patch Panel Traces**, disconnect/delete a cable with confirmation, or jump straight to Nautobot's termination editor.
+  - **Quick Device Status Switcher:** Change a device's Nautobot status (`Active`, `Maintenance`, `Staged`, `Decommissioning`, `Failed`, `Offline`) right from the top **Status & Role** card.
+  - **Add Nautobot Notes:** Post new device notes straight from LibreNMS into Nautobot's Notes & Change Log.
+
 ## v1.2.0
 
 - **Filtered Patch List Export (`CSV`, `PNG`, `PDF / Print`) on Cables & Patch Panel Traces:**

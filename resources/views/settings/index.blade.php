@@ -79,6 +79,13 @@
                     </div>
                 </div>
 
+                <div class="form-group">
+                    <div style="padding:10px 12px;border:1px solid rgba(217,119,6,.45);border-radius:6px;background:rgba(217,119,6,.06)">
+                        <label style="margin:0"><input type="checkbox" name="enable_write_actions" value="1" {{ !empty($settings['enable_write_actions']) ? 'checked' : '' }}> <strong>Enable Write Actions (Admin Only)</strong> — Edit Cables &amp; Interface Descriptions, Change Device Status, and Add Notes directly from LibreNMS</label>
+                        <div class="text-muted" style="font-size:11px;margin-top:3px">Requires a Nautobot API token with write permissions. All changes are recorded in Nautobot's Change Log.</div>
+                    </div>
+                </div>
+
                 <div class="row">
                     <div class="col-md-6">
                         <div class="form-group">

@@ -334,6 +334,22 @@ $normalUser = new class {
 ok(SettingsStore::isAdmin($spatieAdmin) === true && SettingsStore::isAdmin($normalUser) === false && SettingsStore::isAdmin(null) === false,
     'SettingsStore::isAdmin supports LibreNMS 26.x Spatie admin role');
 
+// Opt-in write actions default & cable PATCH payload normalization.
+SettingsStore::clearMemo();
+ok(SettingsStore::get('enable_write_actions') === false,
+    'SettingsStore defaults enable_write_actions to false (opt-in)');
+$patchPayload = NautobotDataService::buildCablePatchPayload([
+    'label' => 'PATCH-01',
+    'type' => 'cat6a',
+    'color' => '#3B82F6',
+    'length' => '10',
+    'length_unit' => 'm',
+    'status' => 'Connected',
+]);
+ok($patchPayload['label'] === 'PATCH-01' && $patchPayload['type'] === 'cat6a' && $patchPayload['color'] === '3b82f6'
+    && $patchPayload['length'] === 10 && $patchPayload['length_unit'] === 'm' && $patchPayload['status'] === 'Connected',
+    'NautobotDataService::buildCablePatchPayload sanitizes cable PATCH payload cleanly');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

@@ -1590,6 +1590,159 @@ GQL;
     }
 
     /**
+     * Update a Nautobot Cable's metadata (label, type, color, length, length_unit, status)
+     * and optionally update the local interface's description.
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,message:string}
+     */
+    public function updateCable(string $cableId, array $input, ?string $interfaceId = null, ?string $interfaceDesc = null, int $lnmsDeviceId = 0): array
+    {
+        $payload = self::buildCablePatchPayload($input);
+        if ($payload !== []) {
+            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $payload);
+            if (! $res['ok']) {
+                return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update cable'];
+            }
+        }
+
+        if ($interfaceId !== null && $interfaceId !== '' && $interfaceDesc !== null) {
+            $ifRes = $this->client->patch('/api/dcim/interfaces/'.rawurlencode($interfaceId).'/', [
+                'description' => trim($interfaceDesc),
+            ]);
+            if (! $ifRes['ok']) {
+                return ['ok' => false, 'message' => 'Cable updated, but interface description failed: '.($ifRes['error'] ?? 'error')];
+            }
+        }
+
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Cable updated in Nautobot.'];
+    }
+
+    /**
+     * Build a clean Nautobot PATCH payload for a Cable from user form inputs.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function buildCablePatchPayload(array $input): array
+    {
+        $payload = [];
+        if (array_key_exists('label', $input)) {
+            $payload['label'] = trim((string) $input['label']);
+        }
+        if (array_key_exists('type', $input) && trim((string) $input['type']) !== '') {
+            $payload['type'] = trim((string) $input['type']);
+        }
+        if (array_key_exists('color', $input)) {
+            $hex = strtolower(ltrim(trim((string) $input['color']), '#'));
+            if ($hex === '' || preg_match('/\A[0-9a-f]{6}\z/', $hex)) {
+                $payload['color'] = $hex;
+            }
+        }
+        if (array_key_exists('length', $input)) {
+            $lenStr = trim((string) $input['length']);
+            if ($lenStr === '') {
+                $payload['length'] = null;
+                $payload['length_unit'] = '';
+            } elseif (is_numeric($lenStr)) {
+                $payload['length'] = (int) $lenStr;
+                $unit = trim((string) ($input['length_unit'] ?? 'm'));
+                $payload['length_unit'] = in_array($unit, ['m', 'cm', 'ft', 'in'], true) ? $unit : 'm';
+            }
+        }
+        if (array_key_exists('status', $input) && trim((string) $input['status']) !== '') {
+            $payload['status'] = trim((string) $input['status']);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Delete / disconnect a Cable in Nautobot.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function deleteCable(string $cableId, int $lnmsDeviceId = 0): array
+    {
+        $res = $this->client->delete('/api/dcim/cables/'.rawurlencode($cableId).'/');
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to disconnect cable'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Cable disconnected in Nautobot.'];
+    }
+
+    /**
+     * Update a Device's operational status in Nautobot (e.g. Active, Maintenance, Staged, Decommissioning).
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function updateDeviceStatus(object $lnmsDevice, string $statusName): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $res = $this->client->patch('/api/dcim/devices/'.rawurlencode($deviceUuid).'/', [
+            'status' => trim($statusName),
+        ]);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update status'];
+        }
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return ['ok' => true, 'message' => 'Device status updated to '.$statusName.'.'];
+    }
+
+    /**
+     * Create a new Note attached to this device in Nautobot.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function addDeviceNote(object $lnmsDevice, string $noteText): array
+    {
+        $text = trim($noteText);
+        if ($text === '') {
+            return ['ok' => false, 'message' => 'Note text cannot be empty.'];
+        }
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $res = $this->client->post('/api/extras/notes/', [
+            'assigned_object_type' => 'dcim.device',
+            'assigned_object_id' => $deviceUuid,
+            'note' => $text,
+        ]);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to add note'];
+        }
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return ['ok' => true, 'message' => 'Note added to Nautobot.'];
+    }
+
+    public function forgetDeviceCache(int $deviceId): void
+    {
+        if (! class_exists(Cache::class)) {
+            return;
+        }
+        try {
+            if ($deviceId > 0) {
+                Cache::forget('nautobot.device.'.$deviceId);
+            }
+            Cache::forget('nautobot.fleet.overview');
+        } catch (Throwable) {
+            // ignore cache errors
+        }
+    }
+
+    /**
      * Proxy an ImageAttachment from Nautobot by attachment UUID so API credentials stay server-side.
      *
      * @return array{ok:bool,status:int,body:string,content_type:string,error:string|null}
