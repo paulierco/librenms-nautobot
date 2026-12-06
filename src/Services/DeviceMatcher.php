@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Services;
 
 /**
- * Resolves a LibreNMS Device to its matching Nautobot 2.x Device record
+ * Resolves a LibreNMS Device to its matching Nautobot 2.x/3.x Device record
  * and normalizes physical/operational fields + Intent-vs-Live drift checks.
  */
 final class DeviceMatcher
@@ -98,7 +98,7 @@ final class DeviceMatcher
     }
 
     /**
-     * Normalize a Nautobot 2.x device payload into clean view fields.
+     * Normalize a Nautobot 2.x/3.x device payload into clean view fields.
      *
      * @param array<string, mixed> $raw
      * @return array<string, mixed>

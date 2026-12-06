@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Http;
 use Throwable;
 
 /**
- * Lightweight, fault-tolerant HTTP client for Nautobot 2.x REST API.
+ * Lightweight, fault-tolerant HTTP client for Nautobot 2.x/3.x REST API.
  * Gracefully handles missing optional apps (404) without throwing.
  */
 class NautobotClient

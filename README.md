@@ -1,6 +1,6 @@
 # LibreNMS Nautobot
 
-A native LibreNMS plugin that pulls **Nautobot 2.x Source-of-Truth context** directly into LibreNMS—focusing on operational, physical, compliance, and lifecycle data that SNMP polling cannot discover on its own (without duplicating VLANs, VRFs, IPAM, or BGP already in LibreNMS).
+A native LibreNMS plugin that pulls **Nautobot 2.x / 3.x Source-of-Truth context** directly into LibreNMS—focusing on operational, physical, compliance, and lifecycle data that SNMP polling cannot discover on its own (without duplicating VLANs, VRFs, IPAM, or BGP already in LibreNMS).
 
 ## Features
 
@@ -21,10 +21,16 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 0.4.0
+./lnms plugin:add community/librenms-nautobot 0.5.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
+
+## Nautobot 3.x compatibility
+
+The plugin's REST mode supports both Nautobot 2.x and 3.x. Nautobot 3 renamed several API filters and stopped returning circuit/front-port peers through `connected_endpoint`; the plugin now resolves circuits and cabled interfaces from cable terminations and uses the correct Nautobot 3 filter names automatically.
+
+GraphQL Query Mode remains Nautobot 2.x-only. Nautobot 3 removed `FrontPort`/`RearPort` from the `PathEndpointTypes` GraphQL union, so keep `NAUTOBOT_USE_GRAPHQL=false` (the default) when pointing at Nautobot 3. The plugin falls back to REST if a GraphQL request fails.
 
 ## Configuration (`/opt/librenms/.env`)
 
