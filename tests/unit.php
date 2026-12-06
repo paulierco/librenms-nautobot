@@ -220,6 +220,26 @@ $ssrfCheck = $client->getRaw('https://evil.example.org/secret.png');
 ok($ssrfCheck['ok'] === false && $ssrfCheck['status'] === 403,
     'NautobotClient::getRaw blocks off-origin image proxy URLs (SSRF protection)');
 
+// Nautobot 3 cable termination resolution (circuits / patch panels).
+$svc = new NautobotDataService(new NautobotClient(), new DeviceMatcher(new NautobotClient()));
+$findCt = new ReflectionMethod(NautobotDataService::class, 'findCircuitTerminationId');
+$findCt->setAccessible(true);
+$ctId = $findCt->invoke($svc, [
+    'name' => '1/1/1',
+    'cable' => [
+        'termination_a_type' => 'dcim.interface',
+        'termination_a_id' => 'iface-1',
+        'termination_b_type' => 'circuits.circuittermination',
+        'termination_b_id' => 'term-1',
+    ],
+]);
+ok($ctId === 'term-1', 'NautobotDataService::findCircuitTerminationId resolves Nautobot 3 cable terminations');
+$ctId = $findCt->invoke($svc, [
+    'connected_endpoint_type' => 'circuits.circuittermination',
+    'connected_endpoint' => ['id' => 'term-2'],
+]);
+ok($ctId === 'term-2', 'NautobotDataService::findCircuitTerminationId keeps the Nautobot 2 fallback');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

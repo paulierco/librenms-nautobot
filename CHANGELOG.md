@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Nautobot 3.x compatibility:**
+  - Uses Nautobot 3 REST filter names (`device`, `devices`, `associated_object_type`, `changed_object_type`, `content_type`, `rack`, `virtual_chassis`).
+  - Resolves WAN/ISP circuits from interface cable terminations instead of `connected_endpoint`.
+  - Resolves cabled interfaces and patch-panel peers from cable terminations, with a Nautobot 2.x fallback.
+  - GraphQL Query Mode remains Nautobot 2.x-only; REST is used automatically when GraphQL is unavailable.
+
 ## v0.4.0
 
 - **In-Browser Admin Settings UI (`/plugin/nautobot/settings`):**
