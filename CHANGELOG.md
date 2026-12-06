@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.2
+
+- **Clickable Local Interfaces (Left Side) in Cables & Circuits Tables:**
+  - Local interface names (`1/1/1`, `1/1/5`, `1/2/1A`, etc.) on the left side of both **Cables & Patch Panel Traces** and **WAN / ISP Circuits** now link directly to that port's LibreNMS page (`/device/device=<id>/tab=port/port=<port_id>/`).
+
 ## v1.6.1
 
 - **Separate Device & Port LibreNMS Links on Connected Endpoints:**

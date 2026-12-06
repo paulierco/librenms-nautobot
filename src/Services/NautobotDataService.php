@@ -692,7 +692,15 @@ final class NautobotDataService
         $software = $enableSoftwareImages ? $this->fetchSoftwareAndImages($nb, $baseUrl) : ['enabled' => false, 'status' => 'unknown', 'preferred_version' => '', 'validated_list' => [], 'image_files' => []];
         $approvals = $enableApprovals ? $this->fetchPendingApprovals($deviceUuid, $baseUrl) : [];
         $contextInfo = $enableConfigContext ? $this->fetchContextAndGroups($deviceUuid, $baseUrl) : ['enabled' => false, 'dynamic_groups' => [], 'config_context' => null];
+        $lnmsDeviceId = (int) ($lnmsDevice->device_id ?? 0);
         $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
+        if (! empty($circuits['items']) && $lnmsDeviceId > 0) {
+            foreach ($circuits['items'] as &$cItem) {
+                $pId = self::lookupLocalPortId($lnmsDeviceId, (string) ($cItem['interface'] ?? ''));
+                $cItem['local_port_url'] = $pId !== null ? '/device/device='.$lnmsDeviceId.'/tab=port/port='.$pId.'/' : '';
+            }
+            unset($cItem);
+        }
         if (SettingsStore::get('enable_cables', true)) {
             if ($gqlBundle !== null) {
                 // Enrich GraphQL cables whose connected_endpoint is null (Nautobot 3 circuit terminations) from already-fetched circuits.
@@ -714,10 +722,10 @@ final class NautobotDataService
                     }
                 }
                 unset($gcItem);
-                $cables = ['enabled' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables)];
+                $cables = ['enabled' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables, $lnmsDeviceId)];
             } else {
                 $restCables = $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
-                $restCables['items'] = $this->enrichCablesWithLocalLinks($restCables['items']);
+                $restCables['items'] = $this->enrichCablesWithLocalLinks($restCables['items'], $lnmsDeviceId);
                 $cables = $restCables;
             }
         } else {
@@ -2835,9 +2843,16 @@ GQL;
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
      */
-    private function enrichCablesWithLocalLinks(array $items): array
+    private function enrichCablesWithLocalLinks(array $items, int $localDeviceId = 0): array
     {
         foreach ($items as &$item) {
+            $item['local_port_url'] = '';
+            if ($localDeviceId > 0 && ! empty($item['name'])) {
+                $localPortId = self::lookupLocalPortId($localDeviceId, (string) $item['name']);
+                if ($localPortId !== null) {
+                    $item['local_port_url'] = '/device/device='.$localDeviceId.'/tab=port/port='.$localPortId.'/';
+                }
+            }
             $item['remote_device_name'] = '';
             $item['remote_port_name'] = '';
             $item['remote_device_url'] = '';

@@ -802,7 +802,14 @@
                                                         <strong>{{ $c['provider'] }}</strong>
                                                         @if($c['provider_portal'] !== '')<br><a href="{{ $c['provider_portal'] }}" target="_blank" rel="noopener" style="font-size:11px">ISP Portal ↗</a>@endif
                                                     </td>
-                                                    <td><code>{{ $c['interface'] }}</code>@if($c['term_side'] !== '') <small class="text-muted">(Side {{ $c['term_side'] }})</small>@endif</td>
+                                                    <td>
+                                                        @if(!empty($c['local_port_url']))
+                                                            <a href="{{ url($c['local_port_url']) }}" title="Open port in LibreNMS"><code>{{ $c['interface'] }}</code></a>
+                                                        @else
+                                                            <code>{{ $c['interface'] }}</code>
+                                                        @endif
+                                                        @if($c['term_side'] !== '') <small class="text-muted">(Side {{ $c['term_side'] }})</small>@endif
+                                                    </td>
                                                     <td>{{ $c['type'] ?: '—' }}</td>
                                                     <td>{{ $c['commit_rate'] ?: ($c['port_speed'] ?: '—') }}</td>
                                                     <td>
@@ -982,7 +989,14 @@
                                                     data-nb-status-raw="{{ $cb['cable_status'] ?? 'Connected' }}"
                                                     data-nb-type="{{ $cbTypeLen }}"
                                                     data-nb-peer="{{ $cb['remote'] }}">
-                                                    <td><code>{{ $cb['name'] }}</code>@if($cb['description'] !== '')<br><small class="text-muted">{{ $cb['description'] }}</small>@endif</td>
+                                                    <td>
+                                                        @if(!empty($cb['local_port_url']))
+                                                            <a href="{{ url($cb['local_port_url']) }}" title="Open local port in LibreNMS"><code>{{ $cb['name'] }}</code></a>
+                                                        @else
+                                                            <code>{{ $cb['name'] }}</code>
+                                                        @endif
+                                                        @if($cb['description'] !== '')<br><small class="text-muted">{{ $cb['description'] }}</small>@endif
+                                                    </td>
                                                     <td>
                                                         @if($cb['cable_color'] !== '')<span class="nb-cable-dot" style="background:#{{ ltrim($cb['cable_color'], '#') }}"></span>@endif
                                                         @if($cb['cable_url'] !== '')
