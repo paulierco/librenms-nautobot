@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.0
+
+- **Dynamic Groups & Config Context Viewer (`enable_config_context`, toggleable in Settings UI & `.env`):**
+  - Displays Nautobot **Dynamic Group** memberships (with deep links) and a collapsible **Rendered Config Context (JSON)** viewer right on the Device `Nautobot` tab — ideal for troubleshooting Golden Config and Ansible playbook outputs.
+- **Nautobot 3.x GraphQL Query Mode Support:**
+  - Updated GraphQL device bundle queries to support both **Nautobot 3.x** and **Nautobot 2.x** automatically (falling back cleanly to REST on error).
+- **Location & GPS Sync Command (`php artisan nautobot:sync-locations [--dry-run]`):**
+  - Opt-in Artisan command that syncs Nautobot Location names and GPS latitude/longitude coordinates into LibreNMS `locations` and updates matched LibreNMS devices for the Geographic Map.
+- **Public Release Polish:**
+  - Added GitHub Actions CI workflow (`.github/workflows/ci.yml` on PHP 8.2 & 8.3) and embedded live screenshots in `README.md`.
+
 ## v0.7.0
 
 - **Device Overview Summary Widget (`DeviceOverviewHook`, toggleable via `enable_overview_widget`):**

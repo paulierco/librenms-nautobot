@@ -508,6 +508,7 @@ final class NautobotDataService
         $enableJobs = (bool) SettingsStore::get('enable_jobs', true);
         $enableSoftwareImages = (bool) SettingsStore::get('enable_software_images', true);
         $enableApprovals = (bool) SettingsStore::get('enable_approvals', true);
+        $enableConfigContext = (bool) SettingsStore::get('enable_config_context', true);
 
         $consolePorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid)) : [];
         $powerPorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid)) : [];
@@ -520,6 +521,7 @@ final class NautobotDataService
         $jobHistory = $enableJobs ? $this->fetchDeviceJobResults($nb, $baseUrl) : ['enabled' => false, 'items' => []];
         $software = $enableSoftwareImages ? $this->fetchSoftwareAndImages($nb, $baseUrl) : ['enabled' => false, 'status' => 'unknown', 'preferred_version' => '', 'validated_list' => [], 'image_files' => []];
         $approvals = $enableApprovals ? $this->fetchPendingApprovals($deviceUuid, $baseUrl) : [];
+        $contextInfo = $enableConfigContext ? $this->fetchContextAndGroups($deviceUuid, $baseUrl) : ['enabled' => false, 'dynamic_groups' => [], 'config_context' => null];
         $circuits = SettingsStore::get('enable_circuits', true) ? $this->fetchCircuits($deviceUuid, $baseUrl) : ['enabled' => false, 'items' => [], 'maintenances' => []];
         if (SettingsStore::get('enable_cables', true)) {
             $cables = $gqlBundle !== null ? ['enabled' => true, 'items' => $gqlBundle['cables']] : $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
@@ -549,6 +551,7 @@ final class NautobotDataService
             'jobHistory' => $jobHistory,
             'software' => $software,
             'approvals' => $approvals,
+            'contextInfo' => $contextInfo,
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
@@ -561,13 +564,50 @@ final class NautobotDataService
 
     /**
      * Fetch console ports, power ports, and cabled interfaces in a single Nautobot GraphQL request.
-     * Returns null on error so the caller seamlessly falls back to REST.
+     * Supports both Nautobot 3.x (omits removed FrontPortType/RearPortType union members) and 2.x,
+     * returning null on error so the caller seamlessly falls back to REST.
      *
      * @return array{consolePorts:list<array<string,string>>,powerPorts:list<array<string,string>>,cables:list<array<string,string>>}|null
      */
     private function fetchDeviceBundleViaGraphQl(string $deviceUuid, string $baseUrl): ?array
     {
-        $query = <<<'GQL'
+        $queryV3 = <<<'GQL'
+query ($id: ID!) {
+  device(id: $id) {
+    console_ports {
+      name
+      cable { label }
+      connected_endpoint {
+        ... on ConsoleServerPortType { name device { name } }
+        ... on ConsolePortType { name device { name } }
+      }
+    }
+    power_ports {
+      name
+      allocated_draw
+      maximum_draw
+      cable { label }
+      connected_endpoint {
+        ... on PowerOutletType { name device { name } }
+        ... on PowerFeedType { name power_panel { name } }
+      }
+    }
+    interfaces {
+      id
+      name
+      description
+      cable { id label type color length length_unit }
+      connected_endpoint {
+        ... on InterfaceType { name device { name } }
+        ... on CircuitTerminationType { term_side circuit { cid } }
+      }
+    }
+  }
+}
+GQL;
+        $res = $this->client->graphql($queryV3, ['id' => $deviceUuid]);
+        if (! $res['ok'] || ! is_array($res['data']['device'] ?? null)) {
+            $queryV2 = <<<'GQL'
 query ($id: ID!) {
   device(id: $id) {
     console_ports {
@@ -603,7 +643,9 @@ query ($id: ID!) {
   }
 }
 GQL;
-        $res = $this->client->graphql($query, ['id' => $deviceUuid]);
+            $res = $this->client->graphql($queryV2, ['id' => $deviceUuid]);
+        }
+
         if (! $res['ok'] || ! is_array($res['data']['device'] ?? null)) {
             return null;
         }
@@ -1244,6 +1286,56 @@ GQL;
         }
 
         return $out;
+    }
+
+    /**
+     * Fetch Nautobot Config Context JSON and Dynamic Group memberships for this device.
+     *
+     * @return array{enabled:bool,dynamic_groups:list<array{name:string,url:string}>,config_context:string|null}
+     */
+    private function fetchContextAndGroups(string $deviceUuid, string $baseUrl): array
+    {
+        $configContext = null;
+        $res = $this->client->get('/api/dcim/devices/'.$deviceUuid.'/', ['include' => 'config_context']);
+        if ($res['ok'] && is_array($res['data']) && ! empty($res['data']['config_context']) && is_array($res['data']['config_context'])) {
+            $json = json_encode($res['data']['config_context'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if (is_string($json) && $json !== '{}' && $json !== '[]') {
+                $configContext = $json;
+            }
+        }
+
+        $groups = [];
+        $dgRes = $this->client->listEndpoint('/api/extras/dynamic-groups/', [
+            'content_type' => 'dcim.device',
+            'limit' => 50,
+        ]);
+        if ($dgRes['available']) {
+            foreach ($dgRes['items'] as $dg) {
+                $dgId = (string) ($dg['id'] ?? '');
+                $dgName = (string) ($dg['name'] ?? '');
+                if ($dgId === '' || $dgName === '') {
+                    continue;
+                }
+                // Check if this device is a member via device list filter (fast limit=1).
+                $mem = $this->client->listEndpoint('/api/dcim/devices/', [
+                    'id' => $deviceUuid,
+                    'dynamic_groups' => $dgId,
+                    'limit' => 1,
+                ]);
+                if ($mem['available'] && $mem['count'] > 0) {
+                    $groups[] = [
+                        'name' => $dgName,
+                        'url' => $baseUrl !== '' ? $baseUrl.'/extras/dynamic-groups/'.$dgId.'/' : '',
+                    ];
+                }
+            }
+        }
+
+        return [
+            'enabled' => true,
+            'dynamic_groups' => $groups,
+            'config_context' => $configContext,
+        ];
     }
 
     /**

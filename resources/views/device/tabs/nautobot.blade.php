@@ -19,6 +19,7 @@
     $jobHistory = $data['jobHistory'] ?? ['enabled' => false, 'items' => []];
     $software = $data['software'] ?? ['enabled' => false, 'status' => 'unknown', 'preferred_version' => '', 'validated_list' => [], 'image_files' => []];
     $approvals = $data['approvals'] ?? [];
+    $contextInfo = $data['contextInfo'] ?? ['enabled' => false, 'dynamic_groups' => [], 'config_context' => null];
     $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
@@ -764,6 +765,31 @@
                                     </tbody>
                                 </table>
                             </div>
+                        </div>
+                    @endif
+
+                    {{-- 6b. Dynamic Groups & Config Context (JSON) --}}
+                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context'])))
+                        <div class="nb-card">
+                            <h4><span><i class="fa fa-code"></i> Dynamic Groups &amp; Config Context</span></h4>
+                            @if(count($contextInfo['dynamic_groups']) > 0)
+                                <div style="margin-bottom:8px;font-size:12px">
+                                    <strong style="font-size:11px;color:var(--nb-muted);margin-right:6px">DYNAMIC GROUPS:</strong>
+                                    @foreach($contextInfo['dynamic_groups'] as $dg)
+                                        @if($dg['url'] !== '')
+                                            <a href="{{ $dg['url'] }}" target="_blank" rel="noopener" class="nb-hop" style="text-decoration:none">{{ $dg['name'] }} ↗</a>
+                                        @else
+                                            <span class="nb-hop">{{ $dg['name'] }}</span>
+                                        @endif
+                                    @endforeach
+                                </div>
+                            @endif
+                            @if(!empty($contextInfo['config_context']))
+                                <details>
+                                    <summary style="cursor:pointer;font-size:12px;font-weight:600">Show Rendered Config Context (JSON)</summary>
+                                    <pre class="nb-diff" style="max-height:320px;margin-top:8px">{{ $contextInfo['config_context'] }}</pre>
+                                </details>
+                            @endif
                         </div>
                     @endif
 

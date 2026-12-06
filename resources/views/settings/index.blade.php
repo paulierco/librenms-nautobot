@@ -53,7 +53,7 @@
                     <div class="col-md-6">
                         <div class="form-group" style="margin-top:24px">
                             <label style="margin-right:16px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS Certificate</label>
-                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (faster, auto-fallback to REST)</label>
+                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (Nautobot 2.x &amp; 3.x, auto-fallback to REST)</label>
                         </div>
                     </div>
                 </div>
@@ -74,6 +74,7 @@
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_software_images" value="1" {{ !empty($settings['enable_software_images']) ? 'checked' : '' }}> Software Validation &amp; Firmware Image Files</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_approvals" value="1" {{ !empty($settings['enable_approvals']) ? 'checked' : '' }}> Pending Approvals Banner (Nautobot 3.x)</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_overview_widget" value="1" {{ !empty($settings['enable_overview_widget']) ? 'checked' : '' }}> Device Overview Summary Widget</label>
+                        <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_config_context" value="1" {{ !empty($settings['enable_config_context']) ? 'checked' : '' }}> Dynamic Groups &amp; Config Context (JSON)</label>
                         <label style="font-weight:normal;margin:0"><input type="checkbox" name="enable_vpn" value="1" {{ !empty($settings['enable_vpn']) ? 'checked' : '' }}> VPN Tunnels (Nautobot 3.x)</label>
                     </div>
                 </div>

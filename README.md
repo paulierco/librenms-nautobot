@@ -2,6 +2,14 @@
 
 A native LibreNMS plugin that pulls **Nautobot 2.x / 3.x Source-of-Truth context** directly into LibreNMS—focusing on operational, physical, compliance, and lifecycle data that SNMP polling cannot discover on its own (without duplicating VLANs, VRFs, IPAM, or BGP already in LibreNMS).
 
+## Screenshots
+
+### Native Device Tab (`Nautobot`)
+![LibreNMS Nautobot Device Tab](docs/screenshots/device-tab.jpg)
+
+### Interactive Colored Cable & Patch Panel Trace
+![LibreNMS Nautobot Cable Trace](docs/screenshots/cable-trace.png)
+
 ## Features
 
 - **Native LibreNMS Device Tab (`Nautobot`) & Fleet Overview (`Overview → Plugins → Nautobot — Overview`):** Matches LibreNMS light & dark themes, with short configurable caching (`NAUTOBOT_CACHE_TTL`) and 1-click **Refresh** / **Open in Nautobot ↗** deep links.
@@ -22,16 +30,14 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 0.7.0
+./lnms plugin:add community/librenms-nautobot 1.0.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**.
 
-## Nautobot 3.x compatibility
+## Nautobot 2.x & 3.x Compatibility
 
-The plugin's REST mode supports both Nautobot 2.x and 3.x. Nautobot 3 renamed several API filters and stopped returning circuit/front-port peers through `connected_endpoint`; the plugin now resolves circuits and cabled interfaces from cable terminations and uses the correct Nautobot 3 filter names automatically.
-
-GraphQL Query Mode remains Nautobot 2.x-only. Nautobot 3 removed `FrontPort`/`RearPort` from the `PathEndpointTypes` GraphQL union, so keep `NAUTOBOT_USE_GRAPHQL=false` (the default) when pointing at Nautobot 3. The plugin falls back to REST if a GraphQL request fails.
+Both REST mode and GraphQL Query Mode support **Nautobot 2.x and 3.x**. The plugin automatically uses Nautobot 3 filter names and cable-termination peer resolution (with 2.x fallbacks) and selects the right GraphQL query version (falling back to REST automatically on error).
 
 ## Configuration (`/opt/librenms/.env`)
 
@@ -60,6 +66,7 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 # NAUTOBOT_ENABLE_SOFTWARE_IMAGES=true   # Validated Software & Firmware Image Files
 # NAUTOBOT_ENABLE_APPROVALS=true         # Pending Nautobot 3 Approval Workflows banner
 # NAUTOBOT_ENABLE_OVERVIEW_WIDGET=true   # Summary widget on main Device -> Overview page
+# NAUTOBOT_ENABLE_CONFIG_CONTEXT=true    # Dynamic Groups & Config Context JSON viewer
 # NAUTOBOT_ENABLE_VPN=false              # Opt-in Nautobot 3.x VPN Tunnels module
 # NAUTOBOT_ALLOWED_JOBS=                 # Optional comma-separated Nautobot Job UUIDs/names to allow triggering from device tab
 ```
@@ -77,6 +84,16 @@ php artisan config:clear && php artisan view:clear && php artisan route:clear
 3. Short `hostname` (stripping domain suffix, e.g. `switch0-7.bocsig` → `switch0-7`)
 4. SNMP `sysName` (and short `sysName`)
 5. Primary management IP address
+
+## Optional Artisan Automation Commands
+
+```bash
+# Sync Nautobot Maintenance-status devices into LibreNMS alert maintenance windows:
+php artisan nautobot:sync-maintenance --hours=4 --dry-run
+
+# Sync Nautobot Locations & GPS coordinates into LibreNMS devices (for Geographic Map):
+php artisan nautobot:sync-locations --dry-run
+```
 
 ## Running Tests
 
