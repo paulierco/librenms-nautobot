@@ -45,9 +45,14 @@ return [
     'enable_config_context' => filter_var(env('NAUTOBOT_ENABLE_CONFIG_CONTEXT', true), FILTER_VALIDATE_BOOL),
     'enable_port_tab' => filter_var(env('NAUTOBOT_ENABLE_PORT_TAB', true), FILTER_VALIDATE_BOOL),
 
-    // Opt-in admin write actions (edit cables, update device status, add notes directly from LibreNMS).
-    // Requires a Nautobot API token with write permissions. Disabled by default.
+    // Opt-in admin write actions (always read-only for non-admin users). Disabled by default.
     'enable_write_actions' => filter_var(env('NAUTOBOT_ENABLE_WRITE_ACTIONS', false), FILTER_VALIDATE_BOOL),
+    'write_cables' => filter_var(env('NAUTOBOT_WRITE_CABLES', true), FILTER_VALIDATE_BOOL),
+    'write_device_rack' => filter_var(env('NAUTOBOT_WRITE_DEVICE_RACK', true), FILTER_VALIDATE_BOOL),
+    'write_contacts' => filter_var(env('NAUTOBOT_WRITE_CONTACTS', true), FILTER_VALIDATE_BOOL),
+    'write_circuits' => filter_var(env('NAUTOBOT_WRITE_CIRCUITS', true), FILTER_VALIDATE_BOOL),
+    'write_notes_fields' => filter_var(env('NAUTOBOT_WRITE_NOTES_FIELDS', true), FILTER_VALIDATE_BOOL),
+    'write_contracts_vpn' => filter_var(env('NAUTOBOT_WRITE_CONTRACTS_VPN', true), FILTER_VALIDATE_BOOL),
 
     // Optional comma-separated allowlist of Nautobot Job UUIDs or names that users can trigger from the device tab.
     // Leave empty to disable job triggers (read-only mode).

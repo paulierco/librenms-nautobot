@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.5.0
+
+- **Per-Module Admin Write Controls (`Settings UI` & `.env`, always read-only for non-admin users):**
+  - Under **Enable Write Actions (Admin Only)**, admins can now enable/disable write access independently per area: **Cables & Interface Descriptions**, **Device/Rack/Photos**, **Contacts**, **WAN/ISP Circuits**, **Notes/Custom Fields/Config Context**, and **Support Contracts & VPN Tunnels**.
+- **Full Read-Write Support Across All Writable Modules:**
+  - **Per-Port `Nautobot Cable` Tab:** Added inline **Edit Cable** panel directly inside the port tab.
+  - **WAN / ISP Circuits:** Inline edit for Circuit Status, CIR (Kbps), and Description.
+  - **Responsible & Contacts:** Remove (`×`) button to unassign Device-scoped contacts in Nautobot.
+  - **Custom Fields & Local Config Context:** Inline edit for Device Custom Fields and `local_config_context_data` JSON.
+  - **Support Contracts (DLM) & VPN Tunnels (Nautobot 3.x):** Inline edit for Contract number/end date and VPN Tunnel status/description.
+
 ## v1.4.0
 
 - **Upload & Delete Photos Directly from LibreNMS (Write Mode):**

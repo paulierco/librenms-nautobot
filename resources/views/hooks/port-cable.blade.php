@@ -6,6 +6,7 @@
     $portDrift = $info['portDrift'] ?? [];
     $portCircuit = $info['circuit'] ?? null;
     $error = $info['error'] ?? null;
+    $canWriteCable = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite(auth()->user(), 'cables');
 @endphp
 <div class="nb-port-wrap" data-nautobot-port-cable>
     <style>
@@ -114,11 +115,95 @@
                 <i class="fa fa-sitemap"></i> Nautobot Cable for <code>{{ $info['interface']['name'] ?? $port->ifName }}</code>
             </span>
             <div style="display:flex;gap:6px">
+                @if($canWriteCable && !empty($cable['id']))
+                    <button type="button" class="btn btn-default btn-xs" id="nbp-open-edit"><i class="fa fa-pencil"></i> Edit Cable</button>
+                @endif
                 @if(!empty($cable['ui_url']))
                     <a href="{{ $cable['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-warning btn-xs"><i class="fa fa-external-link"></i> Open Cable in Nautobot</a>
                 @endif
             </div>
         </div>
+
+        @if($canWriteCable && !empty($cable['id']))
+            @php
+                $pLenParts = explode(' ', trim((string) ($cable['length'] ?? '')), 2);
+                $pLenNum = is_numeric($pLenParts[0] ?? '') ? $pLenParts[0] : '';
+                $pLenUnit = $pLenParts[1] ?? 'm';
+            @endphp
+            <div class="nbp-card" id="nbp-edit-panel" hidden>
+                <div class="nbp-card-head">
+                    <span><i class="fa fa-pencil"></i> Edit Cable in Nautobot</span>
+                    <button type="button" class="btn btn-default btn-xs" id="nbp-edit-close">Close</button>
+                </div>
+                <div style="padding:12px 14px">
+                    <div class="row" style="margin-bottom:8px">
+                        <div class="col-md-4"><label style="font-size:11px">Cable Label</label><input type="text" class="form-control input-sm" id="nbp-ed-label" value="{{ $cable['label'] ?? '' }}"></div>
+                        <div class="col-md-4"><label style="font-size:11px">Cable Type</label><input type="text" class="form-control input-sm" id="nbp-ed-type" value="{{ $cable['type'] ?? '' }}" placeholder="cat6a, smf-os2…"></div>
+                        <div class="col-md-4">
+                            <label style="font-size:11px">Color (Hex)</label>
+                            <input type="text" class="form-control input-sm" id="nbp-ed-color" value="{{ ltrim((string) ($cable['color'] ?? ''), '#') }}" placeholder="3b82f6">
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="col-md-4">
+                            <label style="font-size:11px">Length</label>
+                            <div style="display:flex;gap:4px">
+                                <input type="number" class="form-control input-sm" id="nbp-ed-len" value="{{ $pLenNum }}" min="0">
+                                <select class="form-control input-sm" id="nbp-ed-unit" style="width:66px">
+                                    @foreach(['m','cm','ft','in'] as $u)
+                                        <option value="{{ $u }}" {{ $pLenUnit === $u ? 'selected' : '' }}>{{ $u }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <label style="font-size:11px">Status</label>
+                            <select class="form-control input-sm" id="nbp-ed-status">
+                                @foreach(['Connected','Planned','Decommissioning'] as $st)
+                                    <option value="{{ $st }}" {{ strcasecmp((string) ($cable['status'] ?? ''), $st) === 0 ? 'selected' : '' }}>{{ $st }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="col-md-4" style="padding-top:20px;text-align:right">
+                            <button type="button" class="btn btn-primary btn-sm" id="nbp-ed-save"><i class="fa fa-save"></i> Save to Nautobot</button>
+                        </div>
+                    </div>
+                    <div id="nbp-ed-msg" style="margin-top:6px;font-size:12px" hidden></div>
+                </div>
+            </div>
+            <script>
+            (function(){
+                const panel = document.getElementById('nbp-edit-panel');
+                const endpoint = @json(url('/device/'.($port->device_id ?? 0).'/nautobot/cable/'.$cable['id']));
+                const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                document.getElementById('nbp-open-edit')?.addEventListener('click', () => { if (panel) panel.hidden = !panel.hidden; });
+                document.getElementById('nbp-edit-close')?.addEventListener('click', () => { if (panel) panel.hidden = true; });
+                document.getElementById('nbp-ed-save')?.addEventListener('click', async () => {
+                    const msg = document.getElementById('nbp-ed-msg');
+                    if (msg) { msg.hidden = false; msg.textContent = 'Saving to Nautobot…'; }
+                    try {
+                        const resp = await fetch(endpoint, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+                            body: JSON.stringify({
+                                label: document.getElementById('nbp-ed-label').value,
+                                type: document.getElementById('nbp-ed-type').value,
+                                color: document.getElementById('nbp-ed-color').value,
+                                length: document.getElementById('nbp-ed-len').value,
+                                length_unit: document.getElementById('nbp-ed-unit').value,
+                                status: document.getElementById('nbp-ed-status').value,
+                            }),
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok || !data.ok) throw new Error(data.message || 'Update failed');
+                        window.location.reload();
+                    } catch (e) {
+                        if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + String(e.message || 'Error') + '</span>'; }
+                    }
+                });
+            })();
+            </script>
+        @endif
 
         <div class="nbp-grid">
             {{-- Left Column: CABLE details + TAGS --}}

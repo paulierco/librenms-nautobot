@@ -55,6 +55,12 @@ final class SettingsStore
             'enable_config_context' => (bool) config('nautobot.enable_config_context', true),
             'enable_port_tab' => (bool) config('nautobot.enable_port_tab', true),
             'enable_write_actions' => (bool) config('nautobot.enable_write_actions', false),
+            'write_cables' => (bool) config('nautobot.write_cables', true),
+            'write_device_rack' => (bool) config('nautobot.write_device_rack', true),
+            'write_contacts' => (bool) config('nautobot.write_contacts', true),
+            'write_circuits' => (bool) config('nautobot.write_circuits', true),
+            'write_notes_fields' => (bool) config('nautobot.write_notes_fields', true),
+            'write_contracts_vpn' => (bool) config('nautobot.write_contracts_vpn', true),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
             'has_db_token' => false,
         ];
@@ -94,6 +100,12 @@ final class SettingsStore
             'enable_config_context',
             'enable_port_tab',
             'enable_write_actions',
+            'write_cables',
+            'write_device_rack',
+            'write_contacts',
+            'write_circuits',
+            'write_notes_fields',
+            'write_contracts_vpn',
         ] as $boolKey) {
             if (array_key_exists($boolKey, $stored)) {
                 $defaults[$boolKey] = (bool) $stored[$boolKey];
@@ -163,6 +175,12 @@ final class SettingsStore
             $next['enable_config_context'] = ! empty($input['enable_config_context']);
             $next['enable_port_tab'] = ! empty($input['enable_port_tab']);
             $next['enable_write_actions'] = ! empty($input['enable_write_actions']);
+            $next['write_cables'] = ! empty($input['write_cables']);
+            $next['write_device_rack'] = ! empty($input['write_device_rack']);
+            $next['write_contacts'] = ! empty($input['write_contacts']);
+            $next['write_circuits'] = ! empty($input['write_circuits']);
+            $next['write_notes_fields'] = ! empty($input['write_notes_fields']);
+            $next['write_contracts_vpn'] = ! empty($input['write_contracts_vpn']);
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
 
@@ -207,6 +225,19 @@ final class SettingsStore
         }
 
         return isset($user->level) && is_numeric($user->level) && (int) $user->level >= 10;
+    }
+
+    /**
+     * Check whether the given user can perform a specific admin write scope
+     * (always false for non-admins or when master enable_write_actions is off).
+     */
+    public static function canWrite(?object $user, string $scope): bool
+    {
+        if (! self::isAdmin($user) || ! (bool) self::get('enable_write_actions', false)) {
+            return false;
+        }
+
+        return (bool) self::get('write_'.$scope, true);
     }
 
     /** @return array<string, mixed> */

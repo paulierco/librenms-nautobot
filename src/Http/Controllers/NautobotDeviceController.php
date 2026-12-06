@@ -56,7 +56,7 @@ final class NautobotDeviceController
     /** Update a Nautobot Cable's metadata (and optionally interface description). */
     public function updateCable(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'cables');
 
         $ifId = trim((string) $request->input('interface_id', ''));
         $ifDesc = $request->has('description') ? (string) $request->input('description', '') : null;
@@ -75,7 +75,7 @@ final class NautobotDeviceController
     /** Disconnect / delete a Nautobot Cable. */
     public function deleteCable(Device $device, string $cableId, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'cables');
 
         $res = $service->deleteCable($cableId, (int) $device->device_id);
 
@@ -85,7 +85,7 @@ final class NautobotDeviceController
     /** Update a Device's operational status in Nautobot. */
     public function updateStatus(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'device_rack');
 
         $status = trim((string) $request->input('status', ''));
         if ($status === '') {
@@ -100,7 +100,7 @@ final class NautobotDeviceController
     /** Add a Note to this Device in Nautobot. */
     public function addNote(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'notes_fields');
 
         $res = $service->addDeviceNote($device, (string) $request->input('note', ''));
 
@@ -110,7 +110,7 @@ final class NautobotDeviceController
     /** Upload a photo (Device, Rack, or Location ImageAttachment) to Nautobot. */
     public function uploadPhoto(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'device_rack');
 
         $file = $request->file('image');
         if ($file === null || ! $file->isValid()) {
@@ -145,7 +145,7 @@ final class NautobotDeviceController
     /** Delete an ImageAttachment in Nautobot. */
     public function deletePhoto(Device $device, string $attachmentId, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'device_rack');
 
         $res = $service->deleteImageAttachment($attachmentId, (int) $device->device_id);
 
@@ -155,7 +155,7 @@ final class NautobotDeviceController
     /** Update Device physical & operational fields (Rack, U-Position, Face, Serial, Asset Tag, Comments). */
     public function updateDevice(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'device_rack');
 
         $res = $service->updateDeviceDetails(
             $device,
@@ -168,7 +168,7 @@ final class NautobotDeviceController
     /** Load Racks, Contacts, and Roles for inline write dropdowns. */
     public function writeOptions(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, '');
 
         return response()->json($service->fetchWriteFormOptions($device));
     }
@@ -176,7 +176,7 @@ final class NautobotDeviceController
     /** Assign a Contact + Role to this Device in Nautobot. */
     public function assignContact(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        $this->authorizeWrite($device, $request);
+        $this->authorizeWrite($device, $request, 'contacts');
 
         $contactId = trim((string) $request->input('contact', ''));
         $roleId = trim((string) $request->input('role', ''));
@@ -189,14 +189,77 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
-    private function authorizeWrite(Device $device, Request $request): void
+    /** Unassign a ContactAssociation from this Device. */
+    public function removeContact(Device $device, string $assocId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'contacts');
+
+        $res = $service->removeContactAssociation($assocId, (int) $device->device_id);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Update a WAN / ISP Circuit (status, commit_rate, description). */
+    public function updateCircuit(Device $device, string $circuitId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'circuits');
+
+        $res = $service->updateCircuit(
+            $circuitId,
+            $request->only(['status', 'commit_rate', 'description']),
+            (int) $device->device_id
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Update Device Custom Fields and/or local_config_context_data JSON. */
+    public function updateFields(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'notes_fields');
+
+        $cf = is_array($request->input('custom_fields')) ? $request->input('custom_fields') : [];
+        $ctx = $request->has('local_config_context_data') ? (string) $request->input('local_config_context_data', '') : null;
+
+        $res = $service->updateCustomFieldsAndContext($device, $cf, $ctx);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Update a DLM Support Contract (number, start, end, comments). */
+    public function updateContract(Device $device, string $contractId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'contracts_vpn');
+
+        $res = $service->updateContract(
+            $contractId,
+            $request->only(['number', 'start', 'end', 'comments']),
+            (int) $device->device_id
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Update a Nautobot 3.x VPN Tunnel (status, description). */
+    public function updateVpnTunnel(Device $device, string $tunnelId, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'contracts_vpn');
+
+        $res = $service->updateVpnTunnel(
+            $tunnelId,
+            $request->only(['status', 'description']),
+            (int) $device->device_id
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    private function authorizeWrite(Device $device, Request $request, string $scope): void
     {
         Gate::authorize('view', $device);
-        abort_unless(
-            NautobotServiceProvider::isEnabled()
-                && SettingsStore::isAdmin($request->user())
-                && (bool) SettingsStore::get('enable_write_actions', false),
-            403
-        );
+        $allowed = $scope === ''
+            ? (SettingsStore::isAdmin($request->user()) && (bool) SettingsStore::get('enable_write_actions', false))
+            : SettingsStore::canWrite($request->user(), $scope);
+        abort_unless(NautobotServiceProvider::isEnabled() && $allowed, 403);
     }
 }

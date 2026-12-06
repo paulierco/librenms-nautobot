@@ -819,6 +819,7 @@ GQL;
             $role = (string) ($ep['role']['name'] ?? $tunnel['role']['name'] ?? '');
 
             $items[] = [
+                'id' => $tunnelId,
                 'name' => $tunnelName,
                 'url' => $baseUrl !== '' && $tunnelId !== '' ? $baseUrl.'/vpn/vpn-tunnels/'.$tunnelId.'/' : '',
                 'status' => $status,
@@ -827,6 +828,7 @@ GQL;
                 'source' => trim($srcIface.($srcIp !== '' ? ($srcIface !== '' ? ' · ' : '').$srcIp : '')),
                 'tunnel_interface' => $tunIface,
                 'role' => $role,
+                'description' => (string) ($tunnel['description'] ?? ''),
             ];
         }
 
@@ -877,6 +879,7 @@ GQL;
             $circuits[] = [
                 'id' => $circuitUuid,
                 'cid' => $cid,
+                'commit_rate_kbps' => $commitRate,
                 'url' => $baseUrl !== '' && $circuitUuid !== '' ? $baseUrl.'/circuits/circuits/'.$circuitUuid.'/' : '',
                 'interface' => (string) ($iface['name'] ?? ''),
                 'term_side' => (string) ($ep['term_side'] ?? ''),
@@ -1438,6 +1441,7 @@ GQL;
             $installed = true;
             foreach ($cRes['items'] as $c) {
                 $contracts[] = [
+                    'id' => (string) ($c['id'] ?? ''),
                     'name' => (string) ($c['name'] ?? ''),
                     'provider' => (string) ($c['provider']['name'] ?? ''),
                     'number' => (string) ($c['number'] ?? ''),
@@ -1922,6 +1926,179 @@ GQL;
     }
 
     /**
+     * Remove / unassign a ContactAssociation in Nautobot.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function removeContactAssociation(string $assocId, int $lnmsDeviceId = 0): array
+    {
+        $res = $this->client->delete('/api/extras/contact-associations/'.rawurlencode($assocId).'/');
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to remove contact association'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Contact removed from device in Nautobot.'];
+    }
+
+    /**
+     * Update a WAN / ISP Circuit (status, commit_rate, description) in Nautobot.
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,message:string}
+     */
+    public function updateCircuit(string $circuitId, array $input, int $lnmsDeviceId = 0): array
+    {
+        $payload = self::buildCircuitPatchPayload($input);
+        if ($payload === []) {
+            return ['ok' => false, 'message' => 'No circuit fields to update.'];
+        }
+        $res = $this->client->patch('/api/circuits/circuits/'.rawurlencode($circuitId).'/', $payload);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update circuit'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Circuit updated in Nautobot.'];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function buildCircuitPatchPayload(array $input): array
+    {
+        $payload = [];
+        if (array_key_exists('status', $input) && trim((string) $input['status']) !== '') {
+            $payload['status'] = trim((string) $input['status']);
+        }
+        if (array_key_exists('commit_rate', $input)) {
+            $cr = trim((string) $input['commit_rate']);
+            $payload['commit_rate'] = ($cr !== '' && is_numeric($cr)) ? (int) $cr : null;
+        }
+        if (array_key_exists('description', $input)) {
+            $payload['description'] = trim((string) $input['description']);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Update a Device's Custom Fields and/or local_config_context_data JSON in Nautobot.
+     *
+     * @param array<string, mixed> $customFields
+     * @return array{ok:bool,message:string}
+     */
+    public function updateCustomFieldsAndContext(object $lnmsDevice, array $customFields, ?string $localContextJson = null): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $payload = [];
+        if ($customFields !== []) {
+            $payload['custom_fields'] = $customFields;
+        }
+        if ($localContextJson !== null) {
+            $trimmed = trim($localContextJson);
+            if ($trimmed === '') {
+                $payload['local_config_context_data'] = null;
+            } else {
+                $decoded = json_decode($trimmed, true);
+                if (! is_array($decoded)) {
+                    return ['ok' => false, 'message' => 'Local Config Context must be a valid JSON object.'];
+                }
+                $payload['local_config_context_data'] = $decoded;
+            }
+        }
+        if ($payload === []) {
+            return ['ok' => false, 'message' => 'Nothing to update.'];
+        }
+
+        $res = $this->client->patch('/api/dcim/devices/'.rawurlencode($deviceUuid).'/', $payload);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update device fields'];
+        }
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return ['ok' => true, 'message' => 'Updated in Nautobot.'];
+    }
+
+    /**
+     * Update a DLM Support Contract (number, start, end, comments) in Nautobot.
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,message:string}
+     */
+    public function updateContract(string $contractId, array $input, int $lnmsDeviceId = 0): array
+    {
+        $payload = self::buildContractPatchPayload($input);
+        if ($payload === []) {
+            return ['ok' => false, 'message' => 'No contract fields to update.'];
+        }
+        $res = $this->client->patch('/api/plugins/nautobot-device-lifecycle-mgmt/contract/'.rawurlencode($contractId).'/', $payload);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update contract'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Support contract updated in Nautobot.'];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function buildContractPatchPayload(array $input): array
+    {
+        $payload = [];
+        if (array_key_exists('number', $input)) {
+            $payload['number'] = trim((string) $input['number']);
+        }
+        foreach (['start', 'end'] as $dateKey) {
+            if (array_key_exists($dateKey, $input)) {
+                $val = trim((string) $input[$dateKey]);
+                if ($val === '' || preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $val)) {
+                    $payload[$dateKey] = $val !== '' ? $val : null;
+                }
+            }
+        }
+        if (array_key_exists('comments', $input)) {
+            $payload['comments'] = trim((string) $input['comments']);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Update a Nautobot 3.x VPN Tunnel (status, description).
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,message:string}
+     */
+    public function updateVpnTunnel(string $tunnelId, array $input, int $lnmsDeviceId = 0): array
+    {
+        $payload = [];
+        if (array_key_exists('status', $input) && trim((string) $input['status']) !== '') {
+            $payload['status'] = trim((string) $input['status']);
+        }
+        if (array_key_exists('description', $input)) {
+            $payload['description'] = trim((string) $input['description']);
+        }
+        if ($payload === []) {
+            return ['ok' => false, 'message' => 'No VPN tunnel fields to update.'];
+        }
+        $res = $this->client->patch('/api/vpn/vpn-tunnels/'.rawurlencode($tunnelId).'/', $payload);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update VPN tunnel'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'VPN tunnel updated in Nautobot.'];
+    }
+
+    /**
      * List enabled Nautobot Jobs for the Settings UI Job Picker.
      *
      * @return array{ok:bool,jobs:list<array{id:string,name:string,grouping:string}>,error:string|null}
@@ -2022,6 +2199,7 @@ GQL;
                 }
                 $seen[$key] = true;
                 $out[] = [
+                    'assoc_id' => (string) ($assoc['id'] ?? ''),
                     'name' => $name,
                     'role' => $role,
                     'scope' => $scope,

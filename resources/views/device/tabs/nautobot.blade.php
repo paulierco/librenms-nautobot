@@ -26,8 +26,13 @@
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
-    $canWrite = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin(auth()->user())
-        && (bool) \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('enable_write_actions', false);
+    $u = auth()->user();
+    $wCables = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'cables');
+    $wDevice = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack');
+    $wContacts = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contacts');
+    $wCircuits = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'circuits');
+    $wNotes = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'notes_fields');
+    $wContractsVpn = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contracts_vpn');
 @endphp
 <div class="row" data-nautobot-root>
     <div class="col-md-12">
@@ -88,7 +93,7 @@
                     @if($found && !empty($nb['ui_url']))
                         <a href="{{ $nb['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-primary btn-xs"><i class="fa fa-external-link"></i> Open in Nautobot</a>
                     @endif
-                    @if($found && $canWrite)
+                    @if($found && $wDevice)
                         <button type="button" class="btn btn-warning btn-xs" id="nb-open-dev-edit"><i class="fa fa-pencil"></i> Edit Device / Rack</button>
                     @endif
                     <a href="{{ route('device.nautobot', ['device' => $device->device_id, 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
@@ -148,7 +153,7 @@
                     @endif
 
                     {{-- 1. Physical & Operational Summary --}}
-                    @if($canWrite)
+                    @if($wDevice)
                         <div id="nb-device-editor" class="nb-card" hidden>
                             <h4>
                                 <span><i class="fa fa-pencil"></i> Edit Device &amp; Rack in Nautobot</span>
@@ -205,7 +210,7 @@
                                 @if($nb['role'] !== '')
                                     <span style="margin-left:6px">{{ $nb['role'] }}</span>
                                 @endif
-                                @if($canWrite)
+                                @if($wDevice)
                                     <div style="margin-top:6px;display:flex;gap:4px;align-items:center">
                                         <select id="nb-status-select" class="form-control input-sm" style="height:24px;padding:1px 6px;font-size:11px;width:auto">
                                             @foreach(['Active', 'Maintenance', 'Staged', 'Decommissioning', 'Failed', 'Offline'] as $stOpt)
@@ -346,10 +351,18 @@
                             @if(count($nb['custom_fields']) > 0)
                                 <div class="table-responsive" style="margin-bottom:6px">
                                     <table class="nb-table">
-                                        <thead><tr><th>Custom Field</th><th>Value</th></tr></thead>
+                                        <thead><tr><th>Custom Field</th><th>Value</th>@if($wNotes)<th class="text-right">Edit</th>@endif</tr></thead>
                                         <tbody>
                                             @foreach($nb['custom_fields'] as $cfKey => $cfVal)
-                                                <tr><td><code>{{ $cfKey }}</code></td><td>{{ $cfVal }}</td></tr>
+                                                <tr>
+                                                    <td><code>{{ $cfKey }}</code></td>
+                                                    <td>{{ $cfVal }}</td>
+                                                    @if($wNotes)
+                                                        <td class="text-right text-nowrap">
+                                                            <button type="button" class="btn btn-default btn-xs" data-nb-edit-cf="{{ $cfKey }}" data-nb-cf-val="{{ $cfVal }}"><i class="fa fa-pencil"></i></button>
+                                                        </td>
+                                                    @endif
+                                                </tr>
                                             @endforeach
                                         </tbody>
                                     </table>
@@ -362,17 +375,17 @@
                     @endif
 
                     {{-- 1b. Rack Elevation Visual, Site/Rack Photos & Responsible Contacts --}}
-                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $canWrite)
+                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $wContacts || $wDevice)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
                             {{-- Responsible / Contacts ("Who to contact") --}}
                             <div class="nb-card" style="margin-bottom:0">
                                 <h4>
                                     <span><i class="fa fa-address-book-o"></i> Responsible &amp; Contacts ({{ count($contacts) }})</span>
-                                    @if($canWrite)
+                                    @if($wContacts)
                                         <button type="button" class="btn btn-default btn-xs" id="nb-open-contact-add"><i class="fa fa-plus"></i> Assign Contact</button>
                                     @endif
                                 </h4>
-                                @if($canWrite)
+                                @if($wContacts)
                                     <div id="nb-contact-form" hidden style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--nb-border);border-radius:6px;background:var(--nb-stripe)">
                                         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                                             <select id="nb-ct-select" class="form-control input-sm" style="flex:1;min-width:140px"><option value="">Loading contacts…</option></select>
@@ -394,6 +407,9 @@
                                                         <td>
                                                             <strong>{{ $ct['name'] }}</strong>
                                                             <span class="label label-default" style="font-size:9px;margin-left:4px">{{ $ct['scope'] }}</span>
+                                                            @if($wContacts && $ct['scope'] === 'Device' && !empty($ct['assoc_id']))
+                                                                <button type="button" data-nb-del-contact="{{ $ct['assoc_id'] }}" title="Remove contact from device" style="border:0;background:transparent;color:#dc2626;cursor:pointer;font-weight:700;padding:0 4px">×</button>
+                                                            @endif
                                                             @if($ct['comments'] !== '')<br><small class="text-muted">{{ $ct['comments'] }}</small>@endif
                                                         </td>
                                                         <td>{{ $ct['role'] }}</td>
@@ -411,12 +427,12 @@
                             </div>
 
                             {{-- Rack Elevation & Site/Rack/Device Photos --}}
-                            @if($rackElevation !== null || count($images) > 0 || $canWrite)
+                            @if($rackElevation !== null || count($images) > 0 || $wDevice)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4>
                                         <span><i class="fa fa-server"></i> Rack Elevation &amp; Photos</span>
                                         <div style="display:flex;gap:6px;flex-wrap:wrap">
-                                            @if($canWrite)
+                                            @if($wDevice)
                                                 <button type="button" class="btn btn-default btn-xs" id="nb-open-photo-upload"><i class="fa fa-upload"></i> Upload Photo</button>
                                             @endif
                                             @if($rackElevation !== null && $rackElevation['rack_url'] !== '')
@@ -424,7 +440,7 @@
                                             @endif
                                         </div>
                                     </h4>
-                                    @if($canWrite)
+                                    @if($wDevice)
                                         <div id="nb-photo-form" hidden style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--nb-border);border-radius:6px;background:var(--nb-stripe)">
                                             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                                                 <select id="nb-photo-scope" class="form-control input-sm" style="width:auto">
@@ -497,7 +513,7 @@
                                                             <span class="label label-default" style="font-size:8px">{{ $img['scope'] }}</span> {{ $img['name'] }}
                                                         </div>
                                                     </a>
-                                                    @if($canWrite)
+                                                    @if($wDevice)
                                                         <button type="button" data-nb-del-photo="{{ $img['id'] }}" title="Delete photo in Nautobot" style="position:absolute;top:3px;right:3px;width:18px;height:18px;border:0;border-radius:50%;background:rgba(220,38,38,.88);color:#fff;font-size:11px;line-height:16px;padding:0;cursor:pointer">×</button>
                                                     @endif
                                                 </div>
@@ -632,7 +648,7 @@
                                     <h5 style="font-size:12px;font-weight:600;margin:4px 0 6px">Support Contracts</h5>
                                     <div class="table-responsive" style="margin-bottom:10px">
                                         <table class="nb-table">
-                                            <thead><tr><th>Contract</th><th>Provider</th><th>Number</th><th>Valid Period</th><th>Status</th></tr></thead>
+                                            <thead><tr><th>Contract</th><th>Provider</th><th>Number</th><th>Valid Period</th><th>Status</th>@if($wContractsVpn)<th class="text-right">Edit</th>@endif</tr></thead>
                                             <tbody>
                                                 @foreach($dlm['contracts'] as $c)
                                                     <tr>
@@ -641,6 +657,13 @@
                                                         <td><code>{{ $c['number'] ?: '—' }}</code></td>
                                                         <td>{{ ($c['start'] ?: '?').' → '.($c['end'] ?: '?') }}</td>
                                                         <td><span class="label {{ $c['expired'] ? 'label-danger' : 'label-success' }}">{{ $c['expired'] ? 'Expired' : 'Active' }}</span></td>
+                                                        @if($wContractsVpn)
+                                                            <td class="text-right text-nowrap">
+                                                                @if(!empty($c['id']))
+                                                                    <button type="button" class="btn btn-default btn-xs" data-nb-edit-contract="{{ $c['id'] }}" data-nb-c-num="{{ $c['number'] }}" data-nb-c-start="{{ $c['start'] }}" data-nb-c-end="{{ $c['end'] }}"><i class="fa fa-pencil"></i> Edit</button>
+                                                                @endif
+                                                            </td>
+                                                        @endif
                                                     </tr>
                                                 @endforeach
                                             </tbody>
@@ -763,7 +786,7 @@
                             @else
                                 <div class="table-responsive">
                                     <table class="nb-table">
-                                        <thead><tr><th>Circuit ID</th><th>Provider (ISP)</th><th>Local Interface</th><th>Type</th><th>CIR / Speed</th><th>NOC / Account</th></tr></thead>
+                                        <thead><tr><th>Circuit ID</th><th>Provider (ISP)</th><th>Local Interface</th><th>Type</th><th>CIR / Speed</th><th>NOC / Account</th>@if($wCircuits)<th class="text-right">Edit</th>@endif</tr></thead>
                                         <tbody>
                                             @foreach($circuits['items'] as $c)
                                                 <tr>
@@ -787,6 +810,13 @@
                                                         @if($c['provider_noc'] !== '')<small class="text-muted">{{ $c['provider_noc'] }}</small>@endif
                                                         @if($c['provider_account'] === '' && $c['provider_noc'] === '')—@endif
                                                     </td>
+                                                    @if($wCircuits)
+                                                        <td class="text-right text-nowrap">
+                                                            @if(!empty($c['id']))
+                                                                <button type="button" class="btn btn-default btn-xs" data-nb-edit-circuit="{{ $c['id'] }}" data-nb-cir-cid="{{ $c['cid'] }}" data-nb-cir-status="{{ $c['status'] }}" data-nb-cir-kbps="{{ $c['commit_rate_kbps'] ?? '' }}" data-nb-cir-desc="{{ $c['description'] }}"><i class="fa fa-pencil"></i> Edit</button>
+                                                            @endif
+                                                        </td>
+                                                    @endif
                                                 </tr>
                                             @endforeach
                                         </tbody>
@@ -814,7 +844,7 @@
                             @else
                                 <div class="table-responsive">
                                     <table class="nb-table">
-                                        <thead><tr><th>Tunnel</th><th>Status</th><th>Encapsulation / Profile</th><th>Source Interface / IP</th><th>Tunnel Interface</th><th>Role</th></tr></thead>
+                                        <thead><tr><th>Tunnel</th><th>Status</th><th>Encapsulation / Profile</th><th>Source Interface / IP</th><th>Tunnel Interface</th><th>Role</th>@if($wContractsVpn)<th class="text-right">Edit</th>@endif</tr></thead>
                                         <tbody>
                                             @foreach($vpn['items'] as $vt)
                                                 <tr>
@@ -830,6 +860,13 @@
                                                     <td><code>{{ $vt['source'] ?: '—' }}</code></td>
                                                     <td><code>{{ $vt['tunnel_interface'] ?: '—' }}</code></td>
                                                     <td>{{ $vt['role'] ?: '—' }}</td>
+                                                    @if($wContractsVpn)
+                                                        <td class="text-right text-nowrap">
+                                                            @if(!empty($vt['id']))
+                                                                <button type="button" class="btn btn-default btn-xs" data-nb-edit-vpn="{{ $vt['id'] }}" data-nb-vpn-status="{{ $vt['status'] }}" data-nb-vpn-desc="{{ $vt['description'] ?? '' }}"><i class="fa fa-pencil"></i> Edit</button>
+                                                            @endif
+                                                        </td>
+                                                    @endif
                                                 </tr>
                                             @endforeach
                                         </tbody>
@@ -890,7 +927,7 @@
                                                     <td>{{ trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : '')) ?: '—' }}</td>
                                                     <td><strong>{{ $cb['remote'] ?: '—' }}</strong></td>
                                                     <td class="text-right text-nowrap">
-                                                        @if($canWrite && !empty($cb['cable_id']))
+                                                        @if($wCables && !empty($cb['cable_id']))
                                                             <button type="button" class="btn btn-default btn-xs" data-nb-edit-cable="{{ $cb['cable_id'] }}"><i class="fa fa-pencil"></i> Edit</button>
                                                         @endif
                                                         @if($cb['id'] !== '')
@@ -902,7 +939,7 @@
                                         </tbody>
                                     </table>
                                 </div>
-                                @if($canWrite)
+                                @if($wCables)
                                     <div id="nb-cable-editor" class="nb-trace-box" hidden style="margin-top:10px">
                                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
                                             <strong><i class="fa fa-pencil"></i> Edit Cable on <code id="nb-ed-ifname"></code></strong>
@@ -1003,9 +1040,24 @@
                     @endif
 
                     {{-- 6b. Dynamic Groups & Config Context (JSON) --}}
-                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context'])))
+                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context']) || $wNotes))
                         <div class="nb-card">
-                            <h4><span><i class="fa fa-code"></i> Dynamic Groups &amp; Config Context</span></h4>
+                            <h4>
+                                <span><i class="fa fa-code"></i> Dynamic Groups &amp; Config Context</span>
+                                @if($wNotes)
+                                    <button type="button" class="btn btn-default btn-xs" id="nb-open-ctx-edit"><i class="fa fa-pencil"></i> Edit Local Config Context</button>
+                                @endif
+                            </h4>
+                            @if($wNotes)
+                                <div id="nb-ctx-editor" hidden style="margin-bottom:10px">
+                                    <textarea id="nb-ctx-json" class="form-control" rows="4" placeholder='{"ntp_servers":["10.0.0.1"]}' style="font-family:monospace;font-size:11px"></textarea>
+                                    <div style="margin-top:6px;display:flex;gap:6px;align-items:center">
+                                        <button type="button" class="btn btn-primary btn-xs" id="nb-ctx-save"><i class="fa fa-save"></i> Save Local Context JSON</button>
+                                        <small class="text-muted">Leave blank to clear local config context.</small>
+                                    </div>
+                                    <div id="nb-ctx-msg" style="font-size:11px;margin-top:4px" hidden></div>
+                                </div>
+                            @endif
                             @if(count($contextInfo['dynamic_groups']) > 0)
                                 <div style="margin-bottom:8px;font-size:12px">
                                     <strong style="font-size:11px;color:var(--nb-muted);margin-right:6px">DYNAMIC GROUPS:</strong>
@@ -1027,12 +1079,12 @@
                         </div>
                     @endif
 
-                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0 || $canWrite)
+                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0 || $wNotes)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
-                            @if(count($notes) > 0 || count($changes) > 0 || $canWrite)
+                            @if(count($notes) > 0 || count($changes) > 0 || $wNotes)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4><span><i class="fa fa-history"></i> Recent Nautobot Notes &amp; Changes</span></h4>
-                                    @if($canWrite)
+                                    @if($wNotes)
                                         <div style="display:flex;gap:6px;margin-bottom:10px">
                                             <input type="text" class="form-control input-sm" id="nb-new-note" placeholder="Add a note to this device in Nautobot…">
                                             <button type="button" class="btn btn-primary btn-xs" id="nb-add-note-btn"><i class="fa fa-plus"></i> Add Note</button>
@@ -1341,7 +1393,97 @@
     const optionsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/options'));
     const photoBase = @json(url('/device/'.$device->device_id.'/nautobot/photo'));
     const contactEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/contact'));
+    const circuitBase = @json(url('/device/'.$device->device_id.'/nautobot/circuit'));
+    const fieldsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/fields'));
+    const contractBase = @json(url('/device/'.$device->device_id.'/nautobot/contract'));
+    const vpnBase = @json(url('/device/'.$device->device_id.'/nautobot/vpn'));
     const jobEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/job'));
+
+    async function patchJsonAndReload(url, body) {
+        const resp = await fetch(url, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            body: JSON.stringify(body),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.message || 'Update failed');
+        window.location.reload();
+    }
+
+    // Inline write handlers: Unassign Contact, Edit Custom Field, Local Config Context, Circuit, Contract, VPN
+    document.getElementById('nb-open-ctx-edit')?.addEventListener('click', () => {
+        const ed = document.getElementById('nb-ctx-editor');
+        if (ed) ed.hidden = !ed.hidden;
+    });
+    document.getElementById('nb-ctx-save')?.addEventListener('click', async () => {
+        const msg = document.getElementById('nb-ctx-msg');
+        try {
+            await patchJsonAndReload(fieldsEndpoint, { local_config_context_data: document.getElementById('nb-ctx-json').value });
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+        }
+    });
+
+    root.addEventListener('click', async (e) => {
+        const delCt = e.target.closest ? e.target.closest('[data-nb-del-contact]') : null;
+        if (delCt) {
+            if (!confirm('Unassign this contact from the device in Nautobot?')) return;
+            try {
+                const resp = await fetch(contactEndpoint + '/' + encodeURIComponent(delCt.dataset.nbDelContact), {
+                    method: 'DELETE',
+                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Remove failed');
+                window.location.reload();
+            } catch (err) { alert('Remove failed: ' + (err.message || 'error')); }
+            return;
+        }
+
+        const cfBtn = e.target.closest ? e.target.closest('[data-nb-edit-cf]') : null;
+        if (cfBtn) {
+            const key = cfBtn.dataset.nbEditCf;
+            const next = prompt('New value for custom field "' + key + '":', cfBtn.dataset.nbCfVal || '');
+            if (next === null) return;
+            try { await patchJsonAndReload(fieldsEndpoint, { custom_fields: { [key]: next } }); }
+            catch (err) { alert('Custom field update failed: ' + (err.message || 'error')); }
+            return;
+        }
+
+        const cirBtn = e.target.closest ? e.target.closest('[data-nb-edit-circuit]') : null;
+        if (cirBtn) {
+            const st = prompt('Circuit "' + (cirBtn.dataset.nbCirCid || '') + '" Status (e.g. Active, Planned, Decommissioning):', cirBtn.dataset.nbCirStatus || 'Active');
+            if (st === null) return;
+            const cr = prompt('Commit Rate in Kbps (e.g. 1000000 for 1 Gbps, or blank):', cirBtn.dataset.nbCirKbps || '');
+            if (cr === null) return;
+            const desc = prompt('Description:', cirBtn.dataset.nbCirDesc || '');
+            if (desc === null) return;
+            try { await patchJsonAndReload(circuitBase + '/' + encodeURIComponent(cirBtn.dataset.nbEditCircuit), { status: st, commit_rate: cr, description: desc }); }
+            catch (err) { alert('Circuit update failed: ' + (err.message || 'error')); }
+            return;
+        }
+
+        const cBtn = e.target.closest ? e.target.closest('[data-nb-edit-contract]') : null;
+        if (cBtn) {
+            const num = prompt('Contract Number:', cBtn.dataset.nbCNum || '');
+            if (num === null) return;
+            const end = prompt('Contract End Date (YYYY-MM-DD):', cBtn.dataset.nbCEnd || '');
+            if (end === null) return;
+            try { await patchJsonAndReload(contractBase + '/' + encodeURIComponent(cBtn.dataset.nbEditContract), { number: num, end }); }
+            catch (err) { alert('Contract update failed: ' + (err.message || 'error')); }
+            return;
+        }
+
+        const vBtn = e.target.closest ? e.target.closest('[data-nb-edit-vpn]') : null;
+        if (vBtn) {
+            const st = prompt('VPN Tunnel Status (e.g. Active, Planned, Disabled):', vBtn.dataset.nbVpnStatus || 'Active');
+            if (st === null) return;
+            const desc = prompt('VPN Tunnel Description:', vBtn.dataset.nbVpnDesc || '');
+            if (desc === null) return;
+            try { await patchJsonAndReload(vpnBase + '/' + encodeURIComponent(vBtn.dataset.nbEditVpn), { status: st, description: desc }); }
+            catch (err) { alert('VPN update failed: ' + (err.message || 'error')); }
+        }
+    });
 
     let cachedWriteOptions = null;
     async function loadWriteOptions() {

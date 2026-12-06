@@ -81,8 +81,16 @@
 
                 <div class="form-group">
                     <div style="padding:10px 12px;border:1px solid rgba(217,119,6,.45);border-radius:6px;background:rgba(217,119,6,.06)">
-                        <label style="margin:0"><input type="checkbox" name="enable_write_actions" value="1" {{ !empty($settings['enable_write_actions']) ? 'checked' : '' }}> <strong>Enable Write Actions (Admin Only)</strong> — Edit Cables &amp; Interface Descriptions, Change Device Status, and Add Notes directly from LibreNMS</label>
-                        <div class="text-muted" style="font-size:11px;margin-top:3px">Requires a Nautobot API token with write permissions. All changes are recorded in Nautobot's Change Log.</div>
+                        <label style="margin:0"><input type="checkbox" name="enable_write_actions" value="1" {{ !empty($settings['enable_write_actions']) ? 'checked' : '' }}> <strong>Enable Write Actions (Admin Only)</strong> — Always read-only for non-admin LibreNMS users</label>
+                        <div class="text-muted" style="font-size:11px;margin:3px 0 8px">Requires a read-write Nautobot API token. Choose which areas admins may modify directly from LibreNMS:</div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:5px 14px;font-size:12px">
+                            <label style="font-weight:normal;margin:0"><input type="checkbox" name="write_cables" value="1" {{ !empty($settings['write_cables']) ? 'checked' : '' }}> Cables &amp; Interface Descriptions (Device &amp; Port tabs)</label>
+                            <label style="font-weight:normal;margin:0"><input type="checkbox" name="write_device_rack" value="1" {{ !empty($settings['write_device_rack']) ? 'checked' : '' }}> Device Status, Rack/U, Serial, Asset &amp; Photos</label>
+                            <label style="font-weight:normal;margin:0"><input type="checkbox" name="write_contacts" value="1" {{ !empty($settings['write_contacts']) ? 'checked' : '' }}> Responsible &amp; Contacts (Assign / Remove)</label>
+                            <label style="font-weight:normal;margin:0"><input type="checkbox" name="write_circuits" value="1" {{ !empty($settings['write_circuits']) ? 'checked' : '' }}> WAN / ISP Circuits (Status, CIR, Description)</label>
+                            <label style="font-weight:normal;margin:0"><input type="checkbox" name="write_notes_fields" value="1" {{ !empty($settings['write_notes_fields']) ? 'checked' : '' }}> Notes, Custom Fields &amp; Local Config Context</label>
+                            <label style="font-weight:normal;margin:0"><input type="checkbox" name="write_contracts_vpn" value="1" {{ !empty($settings['write_contracts_vpn']) ? 'checked' : '' }}> Support Contracts &amp; VPN Tunnels</label>
+                        </div>
                     </div>
                 </div>
 

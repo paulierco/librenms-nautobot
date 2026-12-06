@@ -60,6 +60,30 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.contact.assign');
 
+    Route::delete('/device/{device}/nautobot/contact/{assocId}', [NautobotDeviceController::class, 'removeContact'])
+        ->whereNumber('device')
+        ->where('assocId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.contact.remove');
+
+    Route::patch('/device/{device}/nautobot/circuit/{circuitId}', [NautobotDeviceController::class, 'updateCircuit'])
+        ->whereNumber('device')
+        ->where('circuitId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.circuit.update');
+
+    Route::patch('/device/{device}/nautobot/fields', [NautobotDeviceController::class, 'updateFields'])
+        ->whereNumber('device')
+        ->name('device.nautobot.fields.update');
+
+    Route::patch('/device/{device}/nautobot/contract/{contractId}', [NautobotDeviceController::class, 'updateContract'])
+        ->whereNumber('device')
+        ->where('contractId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.contract.update');
+
+    Route::patch('/device/{device}/nautobot/vpn/{tunnelId}', [NautobotDeviceController::class, 'updateVpnTunnel'])
+        ->whereNumber('device')
+        ->where('tunnelId', '[a-f0-9-]{8,64}')
+        ->name('device.nautobot.vpn.update');
+
     Route::get('/plugin/nautobot', [NautobotOverviewController::class, 'index'])
         ->name('nautobot.overview');
 

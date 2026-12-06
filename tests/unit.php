@@ -362,6 +362,26 @@ ok($devPatch['rack'] === 'rack-uuid-1' && $devPatch['position'] === 20 && $devPa
     && $devPatch['serial'] === 'SN-12345' && $devPatch['asset_tag'] === null && $devPatch['comments'] === 'Core lab switch',
     'NautobotDataService::buildDevicePatchPayload sanitizes device/rack PATCH payload cleanly');
 
+// Per-module admin write scope checks (always false for non-admins or when master toggle is off).
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = true;
+$GLOBALS['nb_cfg']['nautobot.write_circuits'] = false;
+$GLOBALS['nb_cfg']['nautobot.write_cables'] = true;
+SettingsStore::clearMemo();
+ok(SettingsStore::canWrite($spatieAdmin, 'cables') === true
+    && SettingsStore::canWrite($spatieAdmin, 'circuits') === false
+    && SettingsStore::canWrite($normalUser, 'cables') === false,
+    'SettingsStore::canWrite enforces admin role and per-module write toggles');
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = false;
+SettingsStore::clearMemo();
+
+$cirPatch = NautobotDataService::buildCircuitPatchPayload(['status' => 'Active', 'commit_rate' => '1000000', 'description' => 'Primary DIA']);
+ok($cirPatch['status'] === 'Active' && $cirPatch['commit_rate'] === 1000000 && $cirPatch['description'] === 'Primary DIA',
+    'NautobotDataService::buildCircuitPatchPayload sanitizes circuit PATCH payload');
+
+$conPatch = NautobotDataService::buildContractPatchPayload(['number' => 'ALE-2026-002', 'end' => '2028-12-31']);
+ok($conPatch['number'] === 'ALE-2026-002' && $conPatch['end'] === '2028-12-31',
+    'NautobotDataService::buildContractPatchPayload sanitizes support contract PATCH payload');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
