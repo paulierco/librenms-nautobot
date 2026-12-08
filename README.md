@@ -1,6 +1,9 @@
 # LibreNMS Nautobot
 
-A native **LibreNMS 26.x** plugin that brings **Nautobot 2.x & 3.x Source-of-Truth** operational, physical, cabling, compliance, lifecycle, and automation context directly into LibreNMS—with optional admin-only two-way editing—without duplicating IPAM, VRFs, VLANs, or BGP already managed elsewhere.
+**A network Source-of-Truth reconciliation, infrastructure compliance, and operational context plugin for LibreNMS (24.x–26.x) and Nautobot (2.x & 3.x).**
+
+> *LibreNMS knows what is actually happening. Nautobot knows what should be happening.*  
+> `librenms-nautobot` continuously identifies the differences between live network state and intended documentation, helps engineers safely resolve drift (cables, hardware/RMA, interfaces, lifecycle, compliance, resilience), enriches alerts and AI/MCP workflows, and measures infrastructure documentation quality across hundreds of sites — without duplicating IPAM, VRFs, VLANs, or BGP already managed elsewhere.
 
 ## Screenshots
 
