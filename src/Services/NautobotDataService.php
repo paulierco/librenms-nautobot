@@ -779,6 +779,7 @@ final class NautobotDataService
             'configured' => true,
             'found_device' => true,
             'found_interface' => true,
+            'write_safe' => (bool) ($match['write_safe'] ?? false),
             'device' => $nbDev,
             'interface' => $iface,
             'cable' => $detail,
@@ -896,6 +897,12 @@ final class NautobotDataService
             return [
                 'configured' => true,
                 'found' => false,
+                'ambiguous' => ! empty($match['ambiguous']),
+                'candidates' => $match['candidates'] ?? [],
+                'confidence' => $match['confidence'] ?? 'none',
+                'confidence_reason' => $match['confidence_reason'] ?? '',
+                'write_safe' => false,
+                'pinned' => false,
                 'error' => null,
                 'baseUrl' => $this->client->baseUrl(),
             ];
@@ -978,6 +985,12 @@ final class NautobotDataService
             'found' => true,
             'error' => null,
             'matchedBy' => $match['matched_by'].($gqlBundle !== null ? ' · GraphQL' : ''),
+            'confidence' => $match['confidence'] ?? 'high',
+            'confidence_reason' => $match['confidence_reason'] ?? '',
+            'write_safe' => (bool) ($match['write_safe'] ?? false),
+            'pinned' => (bool) ($match['pinned'] ?? false),
+            'ambiguous' => false,
+            'candidates' => [],
             'baseUrl' => $baseUrl,
             'device' => $nb,
             'consolePorts' => $consolePorts,
@@ -2590,6 +2603,73 @@ GQL;
             'label' => $label,
             'status' => 'Connected',
         ], (int) ($lnmsDevice->device_id ?? 0));
+    }
+
+    /**
+     * Check whether the matched Nautobot device for this LibreNMS device is safe for write operations.
+     *
+     * @return array{ok:bool,confidence:string,reason:string}
+     */
+    public function checkWriteSafety(object $lnmsDevice): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if (! empty($match['write_safe']) && $match['device'] !== null) {
+            return [
+                'ok' => true,
+                'confidence' => (string) ($match['confidence'] ?? 'high'),
+                'reason' => (string) ($match['confidence_reason'] ?? ''),
+            ];
+        }
+
+        $reason = (string) ($match['confidence_reason'] ?? 'Device match is uncertain or ambiguous.');
+
+        return [
+            'ok' => false,
+            'confidence' => (string) ($match['confidence'] ?? 'none'),
+            'reason' => 'Write blocked: '.$reason,
+        ];
+    }
+
+    /**
+     * Persist an explicit LibreNMS device_id -> Nautobot device UUID binding (after verifying the UUID exists).
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function bindDevice(object $lnmsDevice, string $nautobotUuid): array
+    {
+        $uuid = trim($nautobotUuid);
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($deviceId <= 0 || ! DeviceMatcher::isUuid($uuid)) {
+            return ['ok' => false, 'message' => 'Invalid device ID or Nautobot UUID.'];
+        }
+        $check = $this->client->get('/api/dcim/devices/'.rawurlencode($uuid).'/', ['depth' => 1]);
+        if (! $check['ok'] || ! is_array($check['data']) || empty($check['data']['id'])) {
+            return ['ok' => false, 'message' => 'Nautobot device UUID not found: '.($check['error'] ?? 'not found')];
+        }
+        if (! SettingsStore::setDeviceBinding($deviceId, $uuid)) {
+            return ['ok' => false, 'message' => 'Failed to persist device binding in LibreNMS settings.'];
+        }
+        $this->forgetDeviceCache($deviceId);
+        $nbName = (string) ($check['data']['name'] ?? $uuid);
+
+        return ['ok' => true, 'message' => "Pinned to Nautobot device {$nbName}."];
+    }
+
+    /**
+     * Clear a persisted LibreNMS device_id -> Nautobot UUID binding.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function unbindDevice(object $lnmsDevice): array
+    {
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($deviceId <= 0) {
+            return ['ok' => false, 'message' => 'Invalid device ID.'];
+        }
+        SettingsStore::clearDeviceBinding($deviceId);
+        $this->forgetDeviceCache($deviceId);
+
+        return ['ok' => true, 'message' => 'Device UUID binding removed.'];
     }
 
     /**

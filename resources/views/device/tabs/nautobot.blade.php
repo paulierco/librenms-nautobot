@@ -27,13 +27,20 @@
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
+    $ambiguous = !empty($data['ambiguous']);
+    $candidates = is_array($data['candidates'] ?? null) ? $data['candidates'] : [];
+    $confidence = (string) ($data['confidence'] ?? 'none');
+    $confidenceReason = (string) ($data['confidence_reason'] ?? '');
+    $writeSafe = (bool) ($data['write_safe'] ?? false);
+    $pinned = (bool) ($data['pinned'] ?? false);
     $u = auth()->user();
-    $wCables = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'cables');
-    $wDevice = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack');
-    $wContacts = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contacts');
-    $wCircuits = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'circuits');
-    $wNotes = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'notes_fields');
-    $wContractsVpn = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contracts_vpn');
+    $isAdmin = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin($u);
+    $wCables = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'cables');
+    $wDevice = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack');
+    $wContacts = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contacts');
+    $wCircuits = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'circuits');
+    $wNotes = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'notes_fields');
+    $wContractsVpn = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contracts_vpn');
 @endphp
 <div class="row" data-nautobot-root>
     <div class="col-md-12">
@@ -87,7 +94,17 @@
                 <div>
                     <strong><i class="fa fa-sitemap"></i> Nautobot Source of Truth</strong>
                     @if($found && !empty($data['matchedBy']))
-                        <small class="text-muted" style="margin-left:6px">Matched by {{ $data['matchedBy'] }} · {{ $data['fetchedAt'] ?? '' }}</small>
+                        @php
+                            $confCls = in_array($confidence, ['exact', 'high'], true) ? 'label-success' : ($confidence === 'medium' ? 'label-warning' : 'label-danger');
+                        @endphp
+                        <small class="text-muted" style="margin-left:6px">
+                            Matched by {{ $data['matchedBy'] }}
+                            <span class="label {{ $confCls }}" style="margin-left:4px;font-size:10px" title="{{ $confidenceReason }}">{{ ucfirst($confidence) }}</span>
+                            @if($pinned && $isAdmin)
+                                <button type="button" class="btn btn-link btn-xs" id="nb-unbind-device" style="padding:0 4px;font-size:11px" title="Remove pinned Nautobot UUID binding">(Unbind)</button>
+                            @endif
+                            · {{ $data['fetchedAt'] ?? '' }}
+                        </small>
                     @endif
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -114,12 +131,77 @@
                     <div class="alert alert-danger" style="margin:0">
                         <strong>Nautobot API error:</strong> {{ $error }}
                     </div>
+                @elseif(!$found && $ambiguous && count($candidates) > 0)
+                    <div class="alert alert-danger" style="margin-bottom:12px">
+                        <strong><i class="fa fa-exclamation-triangle"></i> Ambiguous Nautobot Device Match ({{ count($candidates) }} candidates)</strong><br>
+                        <span style="font-size:12px">{{ $confidenceReason }} No device was selected automatically, and all write actions are disabled until an administrator binds the exact Nautobot device.</span>
+                    </div>
+                    <div class="nb-card">
+                        <h4><span><i class="fa fa-link"></i> Select the Matching Nautobot Device for <code>{{ $device->hostname }}</code></span></h4>
+                        <div id="nb-bind-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
+                        <div class="table-responsive">
+                            <table class="nb-table">
+                                <thead>
+                                    <tr>
+                                        <th>Nautobot Device</th>
+                                        <th>Location</th>
+                                        <th>Tenant</th>
+                                        <th>Primary IP</th>
+                                        <th>Serial</th>
+                                        <th>Role / Status</th>
+                                        @if($isAdmin)<th class="text-right">Action</th>@endif
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach($candidates as $cand)
+                                        <tr>
+                                            <td>
+                                                @if(!empty($cand['url']))
+                                                    <a href="{{ $cand['url'] }}" target="_blank" rel="noopener"><strong>{{ $cand['name'] }}</strong> ↗</a>
+                                                @else
+                                                    <strong>{{ $cand['name'] }}</strong>
+                                                @endif
+                                            </td>
+                                            <td>{{ $cand['location'] ?: '—' }}</td>
+                                            <td>{{ $cand['tenant'] ?: '—' }}</td>
+                                            <td><code>{{ $cand['primary_ip'] ?: '—' }}</code></td>
+                                            <td><code>{{ $cand['serial'] ?: '—' }}</code></td>
+                                            <td>{{ trim(($cand['role'] ?: '').' · '.($cand['status'] ?: ''), ' ·') ?: '—' }}</td>
+                                            @if($isAdmin)
+                                                <td class="text-right text-nowrap">
+                                                    <button type="button" class="btn btn-primary btn-xs" data-nb-bind-uuid="{{ $cand['id'] }}">
+                                                        <i class="fa fa-thumb-tack"></i> Bind This Device
+                                                    </button>
+                                                </td>
+                                            @endif
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
                 @elseif(!$found)
                     <div class="alert alert-warning" style="margin:0">
                         No matching device found in Nautobot for <code>{{ $device->hostname }}</code>.
                         You can map a custom name or UUID via <code>NAUTOBOT_DEVICE_MAP='{"{{ $device->device_id }}":"nautobot-device-name"}'</code> in <code>/opt/librenms/.env</code>.
                     </div>
                 @else
+                    {{-- Uncertain Match Guard Banner (writes disabled until bound) --}}
+                    @if(!$writeSafe)
+                        <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                            <div style="font-size:12px">
+                                <i class="fa fa-shield"></i>
+                                <strong>Uncertain Device Match ({{ ucfirst($confidence) }} confidence) — Write actions disabled:</strong>
+                                {{ $confidenceReason }}
+                            </div>
+                            @if($isAdmin && !empty($nb['id']))
+                                <button type="button" class="btn btn-warning btn-xs" data-nb-bind-uuid="{{ $nb['id'] }}">
+                                    <i class="fa fa-thumb-tack"></i> Confirm &amp; Pin Device Binding
+                                </button>
+                            @endif
+                        </div>
+                        <div id="nb-bind-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
+                    @endif
                     {{-- Non-Active Status Warning Banner --}}
                     @if(strcasecmp((string) ($nb['status'] ?? ''), 'Active') !== 0)
                         <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px">
@@ -1653,6 +1735,49 @@
     const peerPortsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/peer-ports'));
     const lldpCableEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable'));
     const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
+    const bindEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/bind'));
+
+    // Persistent LibreNMS device_id <-> Nautobot UUID binding (manual resolution & unbind)
+    root.addEventListener('click', async (e) => {
+        const bindBtn = e.target.closest ? e.target.closest('[data-nb-bind-uuid]') : null;
+        if (bindBtn) {
+            const uuid = bindBtn.dataset.nbBindUuid || '';
+            const msg = document.getElementById('nb-bind-msg');
+            bindBtn.disabled = true;
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span>Saving device UUID binding…</span>'; }
+            try {
+                const resp = await fetch(bindEndpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ nautobot_uuid: uuid }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Binding failed');
+                window.location.reload();
+            } catch (err) {
+                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+                bindBtn.disabled = false;
+            }
+            return;
+        }
+        const unbindBtn = e.target.closest ? e.target.closest('#nb-unbind-device') : null;
+        if (unbindBtn) {
+            if (!confirm('Remove the pinned Nautobot UUID binding for this device?')) return;
+            unbindBtn.disabled = true;
+            try {
+                const resp = await fetch(bindEndpoint, {
+                    method: 'DELETE',
+                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.message || 'Unbind failed');
+                window.location.reload();
+            } catch (err) {
+                alert(err.message || 'Unable to unbind device');
+                unbindBtn.disabled = false;
+            }
+        }
+    });
 
     // Collapsible LLDP/CDP Audit port list (hidden by default for large multi-unit switch stacks)
     const lldpToggle = document.getElementById('nb-lldp-toggle');

@@ -6,7 +6,8 @@
     $portDrift = $info['portDrift'] ?? [];
     $portCircuit = $info['circuit'] ?? null;
     $error = $info['error'] ?? null;
-    $canWriteCable = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite(auth()->user(), 'cables');
+    $writeSafe = (bool) ($info['write_safe'] ?? true);
+    $canWriteCable = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite(auth()->user(), 'cables');
 @endphp
 <div class="nb-port-wrap" data-nautobot-port-cable>
     <style>

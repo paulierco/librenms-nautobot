@@ -17,6 +17,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('interfaceId', '[a-f0-9-]{8,64}')
         ->name('device.nautobot.trace');
 
+    Route::post('/device/{device}/nautobot/bind', [NautobotDeviceController::class, 'bindDevice'])
+        ->whereNumber('device')
+        ->name('device.nautobot.bind');
+
+    Route::delete('/device/{device}/nautobot/bind', [NautobotDeviceController::class, 'unbindDevice'])
+        ->whereNumber('device')
+        ->name('device.nautobot.unbind');
+
     Route::post('/device/{device}/nautobot/job', [NautobotDeviceController::class, 'runJob'])
         ->whereNumber('device')
         ->name('device.nautobot.job');

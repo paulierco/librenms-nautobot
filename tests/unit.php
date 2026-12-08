@@ -477,6 +477,36 @@ ok(\LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::decideAlertAction('Main
     && \LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand::decideAlertAction('Active', true, $muteList, false) === 'noop',
     'SyncStatusCommand::decideAlertAction mutes non-active devices and only unmutes Active when opted in');
 
+// P0 DeviceMatcher ambiguity detection, serial/IP/location disambiguation, confidence levels & write safety.
+$dupCandidates = [
+    ['id' => '11111111-1111-1111-1111-111111111111', 'name' => 'core-sw01', 'location' => ['name' => 'Romania'], 'primary_ip4' => ['address' => '10.10.1.1/24'], 'serial' => 'SN-RO-1', 'status' => ['name' => 'Active']],
+    ['id' => '22222222-2222-2222-2222-222222222222', 'name' => 'core-sw01', 'location' => ['name' => 'Germany'], 'primary_ip4' => ['address' => '10.20.1.1/24'], 'serial' => 'SN-DE-2', 'status' => ['name' => 'Active']],
+    ['id' => '33333333-3333-3333-3333-333333333333', 'name' => 'core-sw01', 'location' => ['name' => 'Mexico'], 'primary_ip4' => ['address' => '10.30.1.1/24'], 'serial' => 'SN-MX-3', 'status' => ['name' => 'Active']],
+];
+$ambigRes = DeviceMatcher::evaluateCandidates($dupCandidates, (object) ['hostname' => 'core-sw01.corp', 'ip' => '10.99.99.99', 'serial' => ''], 'short hostname');
+ok($ambigRes['device'] === null && $ambigRes['ambiguous'] === true && $ambigRes['write_safe'] === false && count($ambigRes['candidates']) === 3,
+    'DeviceMatcher::evaluateCandidates refuses to pick first device on ambiguous core-sw01 matches');
+
+$byIpRes = DeviceMatcher::evaluateCandidates($dupCandidates, (object) ['hostname' => 'core-sw01.de', 'ip' => '10.20.1.1', 'serial' => ''], 'short hostname');
+ok(($byIpRes['device']['id'] ?? '') === '22222222-2222-2222-2222-222222222222' && $byIpRes['confidence'] === 'high' && $byIpRes['write_safe'] === true,
+    'DeviceMatcher::evaluateCandidates disambiguates duplicate names via primary IP');
+
+$bySerialRes = DeviceMatcher::evaluateCandidates($dupCandidates, (object) ['hostname' => 'core-sw01.mx', 'ip' => '10.99.1.1', 'serial' => 'SN-MX-3'], 'short hostname');
+ok(($bySerialRes['device']['id'] ?? '') === '33333333-3333-3333-3333-333333333333' && $bySerialRes['confidence'] === 'high' && $bySerialRes['write_safe'] === true,
+    'DeviceMatcher::evaluateCandidates disambiguates duplicate names via serial number');
+
+$byLocRes = DeviceMatcher::evaluateCandidates($dupCandidates, (object) ['hostname' => 'core-sw01.ro', 'ip' => '10.99.1.1', 'serial' => '', 'location' => (object) ['location' => 'Romania']], 'short hostname');
+ok(($byLocRes['device']['id'] ?? '') === '11111111-1111-1111-1111-111111111111' && $byLocRes['confidence'] === 'medium' && $byLocRes['write_safe'] === false,
+    'DeviceMatcher::evaluateCandidates narrows by location but keeps write_safe=false until pinned');
+
+$serialMismatchRes = DeviceMatcher::evaluateCandidates([$dupCandidates[0]], (object) ['hostname' => 'core-sw01', 'ip' => '10.10.1.1', 'serial' => 'WRONG-SN'], 'hostname', '', true);
+ok($serialMismatchRes['confidence'] === 'low' && $serialMismatchRes['write_safe'] === false,
+    'DeviceMatcher::evaluateCandidates disables writes on serial number mismatch');
+
+$weakShortRes = DeviceMatcher::evaluateCandidates([$dupCandidates[0]], (object) ['hostname' => 'core-sw01.corp', 'ip' => '', 'serial' => ''], 'short hostname', '', false);
+ok($weakShortRes['confidence'] === 'medium' && $weakShortRes['write_safe'] === false,
+    'DeviceMatcher::evaluateCandidates disables writes on uncorroborated short hostname match');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

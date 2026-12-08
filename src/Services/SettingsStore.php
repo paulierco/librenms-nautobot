@@ -206,6 +206,79 @@ final class SettingsStore
     }
 
     /**
+     * Get the persisted Nautobot UUID binding for a LibreNMS device_id (if pinned).
+     */
+    public static function getDeviceBinding(int|string $deviceId): ?string
+    {
+        $key = trim((string) $deviceId);
+        if ($key === '' || $key === '0') {
+            return null;
+        }
+        $stored = self::readRawDbSettings();
+        $bindings = is_array($stored['device_bindings'] ?? null) ? $stored['device_bindings'] : [];
+        $uuid = trim((string) ($bindings[$key] ?? ''));
+
+        return $uuid !== '' ? $uuid : null;
+    }
+
+    /**
+     * Persist an explicit LibreNMS device_id -> Nautobot device UUID mapping in `plugins.settings`.
+     */
+    public static function setDeviceBinding(int|string $deviceId, string $nautobotUuid): bool
+    {
+        $key = trim((string) $deviceId);
+        $uuid = trim($nautobotUuid);
+        if ($key === '' || $key === '0' || ! DeviceMatcher::isUuid($uuid) || ! class_exists(Plugin::class)) {
+            return false;
+        }
+        try {
+            $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->first();
+            if ($plugin === null) {
+                return false;
+            }
+            $settings = is_array($plugin->settings) ? $plugin->settings : [];
+            $bindings = is_array($settings['device_bindings'] ?? null) ? $settings['device_bindings'] : [];
+            $bindings[$key] = $uuid;
+            $settings['device_bindings'] = $bindings;
+            $plugin->settings = $settings;
+            $plugin->save();
+            self::$memo = null;
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Remove a persisted LibreNMS device_id -> Nautobot UUID binding.
+     */
+    public static function clearDeviceBinding(int|string $deviceId): bool
+    {
+        $key = trim((string) $deviceId);
+        if ($key === '' || $key === '0' || ! class_exists(Plugin::class)) {
+            return false;
+        }
+        try {
+            $plugin = Plugin::query()->where('plugin_name', self::PLUGIN_NAME)->first();
+            if ($plugin === null) {
+                return false;
+            }
+            $settings = is_array($plugin->settings) ? $plugin->settings : [];
+            $bindings = is_array($settings['device_bindings'] ?? null) ? $settings['device_bindings'] : [];
+            unset($bindings[$key]);
+            $settings['device_bindings'] = $bindings;
+            $plugin->settings = $settings;
+            $plugin->save();
+            self::$memo = null;
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
      * Check whether a LibreNMS User is an administrator across LibreNMS 24.x–26.x
      * (Spatie roles/permissions + legacy level/isAdmin fallback).
      */

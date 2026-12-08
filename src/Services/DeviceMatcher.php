@@ -15,9 +15,21 @@ final class DeviceMatcher
     }
 
     /**
-     * Find the matching Nautobot device record (depth=1) for a LibreNMS Device.
+     * Find the matching Nautobot device record (depth=1) for a LibreNMS Device,
+     * with ambiguity detection, serial/IP/location disambiguation, confidence levels,
+     * and persistent UUID binding support.
      *
-     * @return array{device:array<string,mixed>|null,matched_by:string|null,error:string|null}
+     * @return array{
+     *   device:array<string,mixed>|null,
+     *   matched_by:string|null,
+     *   confidence:string,
+     *   confidence_reason:string,
+     *   write_safe:bool,
+     *   pinned:bool,
+     *   ambiguous:bool,
+     *   candidates:list<array<string,string>>,
+     *   error:string|null
+     * }
      */
     public function find(object $device): array
     {
@@ -27,6 +39,25 @@ final class DeviceMatcher
         $sysName = trim((string) ($device->sysName ?? ''));
         $ip = self::extractIp($device);
 
+        // 0. Persistent LibreNMS device_id -> Nautobot UUID binding (highest confidence).
+        $pinnedUuid = $idKey !== '' ? SettingsStore::getDeviceBinding($idKey) : null;
+        if ($pinnedUuid !== null && self::isUuid($pinnedUuid)) {
+            $res = $this->client->get('/api/dcim/devices/'.$pinnedUuid.'/', ['depth' => 1]);
+            if ($res['ok'] && is_array($res['data']) && isset($res['data']['id'])) {
+                return [
+                    'device' => $res['data'],
+                    'matched_by' => 'pinned UUID binding',
+                    'confidence' => 'exact',
+                    'confidence_reason' => 'Explicitly bound to this Nautobot UUID.',
+                    'write_safe' => true,
+                    'pinned' => true,
+                    'ambiguous' => false,
+                    'candidates' => [],
+                    'error' => null,
+                ];
+            }
+        }
+
         // 1. Explicit NAUTOBOT_DEVICE_MAP override (UUID or exact device name).
         $override = $map[$idKey] ?? ($hostname !== '' ? ($map[$hostname] ?? null) : null);
         if (is_string($override) && trim($override) !== '') {
@@ -34,36 +65,49 @@ final class DeviceMatcher
             if (self::isUuid($ov)) {
                 $res = $this->client->get('/api/dcim/devices/'.$ov.'/', ['depth' => 1]);
                 if ($res['ok'] && is_array($res['data']) && isset($res['data']['id'])) {
-                    return ['device' => $res['data'], 'matched_by' => 'device map (UUID)', 'error' => null];
+                    return [
+                        'device' => $res['data'],
+                        'matched_by' => 'device map (UUID)',
+                        'confidence' => 'exact',
+                        'confidence_reason' => 'Matched via explicit device map UUID.',
+                        'write_safe' => true,
+                        'pinned' => false,
+                        'ambiguous' => false,
+                        'candidates' => [],
+                        'error' => null,
+                    ];
                 }
             } else {
-                $hit = $this->findByQuery(['name' => $ov, 'depth' => 1, 'limit' => 1]);
+                $hit = $this->findCandidates(['name' => $ov, 'depth' => 1, 'limit' => 10]);
                 if ($hit['error'] !== null) {
-                    return ['device' => null, 'matched_by' => null, 'error' => $hit['error']];
+                    return self::errorResult($hit['error']);
                 }
-                if ($hit['device'] !== null) {
-                    return ['device' => $hit['device'], 'matched_by' => 'device map', 'error' => null];
+                if (count($hit['items']) > 0) {
+                    return self::evaluateCandidates($hit['items'], $device, 'device map', $this->client->baseUrl(), true);
                 }
             }
         }
 
         // 2. Exact hostname match (when hostname is not an IP).
         if ($hostname !== '' && filter_var($hostname, FILTER_VALIDATE_IP) === false) {
-            $hit = $this->findByQuery(['name' => $hostname, 'depth' => 1, 'limit' => 1]);
+            $hit = $this->findCandidates(['name' => $hostname, 'depth' => 1, 'limit' => 10]);
             if ($hit['error'] !== null) {
-                return ['device' => null, 'matched_by' => null, 'error' => $hit['error']];
+                return self::errorResult($hit['error']);
             }
-            if ($hit['device'] !== null) {
-                return ['device' => $hit['device'], 'matched_by' => 'hostname', 'error' => null];
+            if (count($hit['items']) > 0) {
+                return self::evaluateCandidates($hit['items'], $device, 'hostname', $this->client->baseUrl(), true);
             }
 
             // 3. Short hostname (strip domain suffix, e.g. switch0-7.bocsig -> switch0-7).
             if (str_contains($hostname, '.')) {
                 $short = explode('.', $hostname, 2)[0];
                 if ($short !== '') {
-                    $hitShort = $this->findByQuery(['name' => $short, 'depth' => 1, 'limit' => 1]);
-                    if ($hitShort['device'] !== null) {
-                        return ['device' => $hitShort['device'], 'matched_by' => 'short hostname', 'error' => null];
+                    $hitShort = $this->findCandidates(['name' => $short, 'depth' => 1, 'limit' => 10]);
+                    if ($hitShort['error'] !== null) {
+                        return self::errorResult($hitShort['error']);
+                    }
+                    if (count($hitShort['items']) > 0) {
+                        return self::evaluateCandidates($hitShort['items'], $device, 'short hostname', $this->client->baseUrl(), false);
                     }
                 }
             }
@@ -71,16 +115,16 @@ final class DeviceMatcher
 
         // 4. SNMP sysName match.
         if ($sysName !== '' && $sysName !== $hostname) {
-            $hitSys = $this->findByQuery(['name' => $sysName, 'depth' => 1, 'limit' => 1]);
-            if ($hitSys['device'] !== null) {
-                return ['device' => $hitSys['device'], 'matched_by' => 'sysName', 'error' => null];
+            $hitSys = $this->findCandidates(['name' => $sysName, 'depth' => 1, 'limit' => 10]);
+            if (count($hitSys['items']) > 0) {
+                return self::evaluateCandidates($hitSys['items'], $device, 'sysName', $this->client->baseUrl(), false);
             }
             if (str_contains($sysName, '.')) {
                 $shortSys = explode('.', $sysName, 2)[0];
                 if ($shortSys !== '') {
-                    $hitShortSys = $this->findByQuery(['name' => $shortSys, 'depth' => 1, 'limit' => 1]);
-                    if ($hitShortSys['device'] !== null) {
-                        return ['device' => $hitShortSys['device'], 'matched_by' => 'short sysName', 'error' => null];
+                    $hitShortSys = $this->findCandidates(['name' => $shortSys, 'depth' => 1, 'limit' => 10]);
+                    if (count($hitShortSys['items']) > 0) {
+                        return self::evaluateCandidates($hitShortSys['items'], $device, 'short sysName', $this->client->baseUrl(), false);
                     }
                 }
             }
@@ -92,27 +136,254 @@ final class DeviceMatcher
             // Resolve the IPAM object first, then query devices carrying that IP.
             $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
                 'address' => $ip,
-                'limit' => 5,
+                'limit' => 10,
             ]);
+            $ipCandidates = [];
+            $seenIds = [];
             foreach ($ipRes['items'] as $ipObj) {
                 $ipId = (string) ($ipObj['id'] ?? '');
                 if ($ipId === '') {
                     continue;
                 }
-                $hitIp = $this->findByQuery(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 5]);
-                if ($hitIp['device'] !== null) {
-                    return ['device' => $hitIp['device'], 'matched_by' => 'IP address', 'error' => null];
+                $hitIp = $this->findCandidates(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                foreach ($hitIp['items'] as $cand) {
+                    $cid = (string) ($cand['id'] ?? '');
+                    if ($cid !== '' && ! isset($seenIds[$cid])) {
+                        $seenIds[$cid] = true;
+                        $ipCandidates[] = $cand;
+                    }
                 }
+            }
+            if (count($ipCandidates) > 0) {
+                return self::evaluateCandidates($ipCandidates, $device, 'IP address', $this->client->baseUrl(), true);
             }
 
             // Nautobot 2 fallback.
-            $hitIp = $this->findByQuery(['q' => $ip, 'depth' => 1, 'limit' => 5]);
-            if ($hitIp['device'] !== null) {
-                return ['device' => $hitIp['device'], 'matched_by' => 'IP address', 'error' => null];
+            $hitIp = $this->findCandidates(['q' => $ip, 'depth' => 1, 'limit' => 10]);
+            if (count($hitIp['items']) > 0) {
+                return self::evaluateCandidates($hitIp['items'], $device, 'IP address', $this->client->baseUrl(), true);
             }
         }
 
-        return ['device' => null, 'matched_by' => null, 'error' => null];
+        return [
+            'device' => null,
+            'matched_by' => null,
+            'confidence' => 'none',
+            'confidence_reason' => 'No matching device found in Nautobot.',
+            'write_safe' => false,
+            'pinned' => false,
+            'ambiguous' => false,
+            'candidates' => [],
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Evaluate 1 or more Nautobot device candidates against LibreNMS serial, primary IP, and location/tenant.
+     * Never silently picks the first device when multiple candidates are ambiguous; disables write_safe on uncertain matches.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return array{device:array<string,mixed>|null,matched_by:string|null,confidence:string,confidence_reason:string,write_safe:bool,pinned:bool,ambiguous:bool,candidates:list<array<string,string>>,error:string|null}
+     */
+    public static function evaluateCandidates(
+        array $items,
+        object $lnmsDevice,
+        string $matchedBy,
+        string $baseUrl = '',
+        bool $isStrongSelector = false
+    ): array {
+        $lnmsSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        $lnmsIp = self::extractIp($lnmsDevice) ?? '';
+        $lnmsLocation = self::extractLocation($lnmsDevice);
+
+        // Multiple candidates: attempt deterministic disambiguation before declaring ambiguity.
+        if (count($items) > 1) {
+            // 1. Disambiguate by exact Serial Number (strongest physical identifier).
+            if ($lnmsSerial !== '') {
+                $bySerial = array_values(array_filter(
+                    $items,
+                    static fn (array $c): bool => strcasecmp(trim((string) ($c['serial'] ?? '')), $lnmsSerial) === 0
+                ));
+                if (count($bySerial) === 1) {
+                    return [
+                        'device' => $bySerial[0],
+                        'matched_by' => $matchedBy.' + serial',
+                        'confidence' => 'high',
+                        'confidence_reason' => 'Disambiguated among '.count($items).' candidates via matching serial number.',
+                        'write_safe' => true,
+                        'pinned' => false,
+                        'ambiguous' => false,
+                        'candidates' => [],
+                        'error' => null,
+                    ];
+                }
+            }
+
+            // 2. Disambiguate by exact Primary Management IP.
+            if ($lnmsIp !== '') {
+                $byIp = array_values(array_filter(
+                    $items,
+                    static fn (array $c): bool => self::extractNautobotPrimaryIp($c) === $lnmsIp
+                ));
+                if (count($byIp) === 1) {
+                    return self::finalizeSingleCandidate($byIp[0], $lnmsDevice, $matchedBy.' + IP', true, true);
+                }
+            }
+
+            // 3. Disambiguate by Location / Tenant name (narrowing heuristic — read-only until pinned).
+            if ($lnmsLocation !== '') {
+                $locLower = strtolower($lnmsLocation);
+                $byLoc = array_values(array_filter($items, static function (array $c) use ($locLower): bool {
+                    $cLoc = strtolower(trim((string) ($c['location']['name'] ?? $c['location']['display'] ?? '')));
+                    $cTen = strtolower(trim((string) ($c['tenant']['name'] ?? '')));
+
+                    return ($cLoc !== '' && ($cLoc === $locLower || str_contains($locLower, $cLoc) || str_contains($cLoc, $locLower)))
+                        || ($cTen !== '' && ($cTen === $locLower || str_contains($locLower, $cTen)));
+                }));
+                if (count($byLoc) === 1) {
+                    return self::finalizeSingleCandidate($byLoc[0], $lnmsDevice, $matchedBy.' + location', false, false);
+                }
+            }
+
+            // Still ambiguous — do NOT pick items[0]! Return all candidates for manual admin binding.
+            return [
+                'device' => null,
+                'matched_by' => $matchedBy,
+                'confidence' => 'ambiguous',
+                'confidence_reason' => 'Multiple Nautobot devices ('.count($items).') matched "'.$matchedBy.'". Bind the exact Nautobot device manually.',
+                'write_safe' => false,
+                'pinned' => false,
+                'ambiguous' => true,
+                'candidates' => array_map(static fn (array $c): array => self::summarizeCandidate($c, $baseUrl), $items),
+                'error' => null,
+            ];
+        }
+
+        // Single candidate found: verify serial/IP corroboration and assign confidence.
+        return self::finalizeSingleCandidate($items[0], $lnmsDevice, $matchedBy, $isStrongSelector, false);
+    }
+
+    /**
+     * Assign confidence level and write_safe flag to a single candidate match.
+     *
+     * @param array<string, mixed> $cand
+     * @return array{device:array<string,mixed>|null,matched_by:string|null,confidence:string,confidence_reason:string,write_safe:bool,pinned:bool,ambiguous:bool,candidates:list<array<string,string>>,error:string|null}
+     */
+    private static function finalizeSingleCandidate(
+        array $cand,
+        object $lnmsDevice,
+        string $matchedBy,
+        bool $isStrongSelector,
+        bool $alreadyDisambiguatedByIp
+    ): array {
+        $lnmsSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        $nbSerial = trim((string) ($cand['serial'] ?? ''));
+        $lnmsIp = self::extractIp($lnmsDevice) ?? '';
+        $nbIp = self::extractNautobotPrimaryIp($cand);
+
+        $serialMatches = $lnmsSerial !== '' && $nbSerial !== '' && strcasecmp($lnmsSerial, $nbSerial) === 0;
+        $serialConflict = $lnmsSerial !== '' && $nbSerial !== '' && strcasecmp($lnmsSerial, $nbSerial) !== 0;
+        $ipMatches = $alreadyDisambiguatedByIp || ($lnmsIp !== '' && $nbIp !== '' && $lnmsIp === $nbIp);
+
+        if ($serialConflict) {
+            return [
+                'device' => $cand,
+                'matched_by' => $matchedBy,
+                'confidence' => 'low',
+                'confidence_reason' => "Serial mismatch (LibreNMS: {$lnmsSerial} vs Nautobot: {$nbSerial}). Writes disabled until device binding is confirmed.",
+                'write_safe' => false,
+                'pinned' => false,
+                'ambiguous' => false,
+                'candidates' => [],
+                'error' => null,
+            ];
+        }
+
+        if ($serialMatches || $ipMatches || $isStrongSelector) {
+            $reason = $serialMatches
+                ? 'Verified by matching serial number.'
+                : ($ipMatches ? 'Verified by matching primary management IP.' : 'Matched by unique '.$matchedBy.'.');
+
+            return [
+                'device' => $cand,
+                'matched_by' => $matchedBy,
+                'confidence' => 'high',
+                'confidence_reason' => $reason,
+                'write_safe' => true,
+                'pinned' => false,
+                'ambiguous' => false,
+                'candidates' => [],
+                'error' => null,
+            ];
+        }
+
+        // Weak heuristic match (e.g. short hostname / sysName without serial or IP confirmation): read-only until pinned.
+        return [
+            'device' => $cand,
+            'matched_by' => $matchedBy,
+            'confidence' => 'medium',
+            'confidence_reason' => 'Matched by '.$matchedBy.' without serial or IP confirmation. Pin device binding to enable writes.',
+            'write_safe' => false,
+            'pinned' => false,
+            'ambiguous' => false,
+            'candidates' => [],
+            'error' => null,
+        ];
+    }
+
+    /** @return array<string, string> */
+    private static function summarizeCandidate(array $raw, string $baseUrl): array
+    {
+        $id = (string) ($raw['id'] ?? '');
+
+        return [
+            'id' => $id,
+            'name' => (string) ($raw['name'] ?? ''),
+            'location' => (string) ($raw['location']['display'] ?? $raw['location']['name'] ?? ''),
+            'tenant' => (string) ($raw['tenant']['name'] ?? ''),
+            'primary_ip' => self::extractNautobotPrimaryIp($raw),
+            'serial' => (string) ($raw['serial'] ?? ''),
+            'role' => (string) ($raw['role']['name'] ?? ''),
+            'status' => (string) ($raw['status']['name'] ?? $raw['status']['label'] ?? ''),
+            'url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/dcim/devices/'.$id.'/' : '',
+        ];
+    }
+
+    private static function extractNautobotPrimaryIp(array $raw): string
+    {
+        $ip = trim((string) ($raw['primary_ip4']['address'] ?? $raw['primary_ip']['address'] ?? ''));
+
+        return str_contains($ip, '/') ? explode('/', $ip, 2)[0] : $ip;
+    }
+
+    private static function extractLocation(object $device): string
+    {
+        if (isset($device->location)) {
+            if (is_string($device->location)) {
+                return trim($device->location);
+            }
+            if (is_object($device->location) && isset($device->location->location)) {
+                return trim((string) $device->location->location);
+            }
+        }
+
+        return '';
+    }
+
+    /** @return array{device:null,matched_by:null,confidence:string,confidence_reason:string,write_safe:false,pinned:false,ambiguous:false,candidates:list<array<string,string>>,error:string} */
+    private static function errorResult(string $error): array
+    {
+        return [
+            'device' => null,
+            'matched_by' => null,
+            'confidence' => 'none',
+            'confidence_reason' => $error,
+            'write_safe' => false,
+            'pinned' => false,
+            'ambiguous' => false,
+            'candidates' => [],
+            'error' => $error,
+        ];
     }
 
     /**
@@ -279,14 +550,14 @@ final class DeviceMatcher
         return is_array($decoded) ? $decoded : [];
     }
 
-    /** @return array{device:array<string,mixed>|null,error:string|null} */
-    private function findByQuery(array $query): array
+    /** @return array{items:list<array<string,mixed>>,error:string|null} */
+    private function findCandidates(array $query): array
     {
         $res = $this->client->listEndpoint('/api/dcim/devices/', $query);
         if ($res['error'] !== null) {
-            return ['device' => null, 'error' => $res['error']];
+            return ['items' => [], 'error' => $res['error']];
         }
 
-        return ['device' => $res['items'][0] ?? null, 'error' => null];
+        return ['items' => $res['items'], 'error' => null];
     }
 }
