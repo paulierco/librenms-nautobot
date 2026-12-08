@@ -726,6 +726,32 @@ ok(count($recRows) === 9
     && $recMap['Cable Peer'] === 'drift',
     'NautobotDataService::reconcilePort verifies all 9 interface attributes accurately');
 
+// 3.4: Hardware replacement detection (serial change & model change).
+$rmaHit = NautobotDataService::detectHardwareReplacement(
+    ['model' => 'OmniSwitch 6860', 'serial' => 'A1234567'],
+    (object) ['hardware' => 'OmniSwitch 6860', 'serial' => 'B9876543']
+);
+$rmaNone = NautobotDataService::detectHardwareReplacement(
+    ['model' => 'OmniSwitch 6860', 'serial' => 'A1234567'],
+    (object) ['hardware' => 'OmniSwitch 6860N', 'serial' => 'A1234567']
+);
+ok($rmaHit !== null && $rmaHit['detected'] === true && $rmaHit['documented_serial'] === 'A1234567' && $rmaHit['detected_serial'] === 'B9876543' && $rmaNone === null,
+    'NautobotDataService::detectHardwareReplacement detects serial/model changes without false positives');
+
+// 3.6: Historical topology & neighbor changes (2-poll miss hysteresis prevents single-poll false disconnects).
+require_once __DIR__.'/../src/Services/TopologyHistoryStore.php';
+$t1 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot([], [['local_port' => '1/1/24', 'remote_device' => 'core-sw01', 'remote_port' => '1/1/1']], [], '2026-12-01 10:00');
+$t2 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot($t1['state'], [['local_port' => '1/1/24', 'remote_device' => 'core-sw02', 'remote_port' => '1/1/1']], $t1['events'], '2026-12-03 10:00');
+$t3 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot($t2['state'], [], $t2['events'], '2026-12-04 10:00'); // 1st miss: should NOT mark disappeared!
+$t4 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot($t3['state'], [], $t3['events'], '2026-12-04 10:05'); // 2nd miss: marks disappeared!
+$t5 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot($t4['state'], [['local_port' => '1/1/24', 'remote_device' => 'core-sw02', 'remote_port' => '1/1/1']], $t4['events'], '2026-12-05 10:00');
+ok(count($t3['events']) === 2
+    && count($t4['events']) === 3 && $t4['events'][0]['event'] === 'Neighbor disappeared'
+    && count($t5['events']) === 4 && $t5['events'][0]['event'] === 'Restored'
+    && $t5['events'][2]['event'] === 'Peer changed'
+    && $t5['events'][3]['event'] === 'Connected',
+    'TopologyHistoryStore tracks Connected/Peer changed/Neighbor disappeared (2-poll hysteresis)/Restored');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

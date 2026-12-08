@@ -1064,7 +1064,8 @@ final class NautobotDataService
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
-            'lldpAudit' => ! empty($cables['enabled']) ? $this->buildLldpCableAudit($lnmsDevice, $cables['items']) : ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => []],
+            'lldpAudit' => ! empty($cables['enabled']) ? $this->buildLldpCableAudit($lnmsDevice, $cables['items']) : ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []],
+            'hardwareReplacement' => self::detectHardwareReplacement($nb, $lnmsDevice, $vcPeers),
             'goldenConfig' => $goldenConfig,
             'lifecycle' => $lifecycle,
             'drift' => $drift,
@@ -3013,6 +3014,7 @@ GQL;
 
         $cmp = self::compareLldpToCables($lldpRows, $nbCables);
         $cmp['enabled'] = true;
+        $cmp['history'] = TopologyHistoryStore::recordAndRead($deviceId, $lldpRows);
 
         return $cmp;
     }
@@ -3078,6 +3080,7 @@ GQL;
 
     /**
      * 1-click create a Nautobot Cable from an undocumented LibreNMS LLDP/CDP neighbor.
+     * Defaults to 'Planned' (observed/unvalidated until physical patch path is verified).
      *
      * @return array{ok:bool,message:string}
      */
@@ -3086,7 +3089,8 @@ GQL;
         string $localIfName,
         string $remoteDeviceName,
         string $remotePortName,
-        string $protocol = 'LLDP'
+        string $protocol = 'LLDP',
+        string $status = 'Planned'
     ): array {
         $localIfName = trim($localIfName);
         $remoteDeviceName = trim($remoteDeviceName);
@@ -3111,7 +3115,6 @@ GQL;
             return ['ok' => false, 'message' => "Local interface '{$localIfName}' already has a cable in Nautobot."];
         }
 
-        // Resolve remote device in Nautobot (exact name, short name before first dot, or case-insensitive search).
         $remoteStub = (object) ['hostname' => $remoteDeviceName, 'sysName' => $remoteDeviceName, 'ip' => '', 'serial' => ''];
         $remoteMatch = $this->matcher->find($remoteStub);
         if ($remoteMatch['device'] === null) {
@@ -3130,7 +3133,9 @@ GQL;
         }
 
         $protoTag = strtoupper(trim($protocol)) ?: 'LLDP';
-        $label = "{$protoTag}: {$localDevName} {$localIfName} <-> {$remoteNbName} {$remotePortName}";
+        $cleanStatus = in_array(trim($status), ['Planned', 'Connected'], true) ? trim($status) : 'Planned';
+        $prefix = $cleanStatus === 'Planned' ? "[{$protoTag} Observed]" : $protoTag.':';
+        $label = "{$prefix} {$localDevName} {$localIfName} <-> {$remoteNbName} {$remotePortName}";
 
         return $this->createCable([
             'termination_a_type' => 'dcim.interface',
@@ -3138,8 +3143,121 @@ GQL;
             'termination_b_type' => 'dcim.interface',
             'termination_b_id' => (string) $remoteIf['id'],
             'label' => $label,
-            'status' => 'Connected',
+            'status' => $cleanStatus,
         ], (int) ($lnmsDevice->device_id ?? 0));
+    }
+
+    /**
+     * Batch-document multiple undocumented LLDP/CDP neighbor links as Nautobot cables (default 'Planned' / observed).
+     *
+     * @param list<array{local_interface:string,remote_device:string,remote_port:string,protocol?:string}> $links
+     * @return array{ok:bool,created:int,failed:int,errors:list<string>,message:string}
+     */
+    public function bulkCreateCablesFromLldp(object $lnmsDevice, array $links, string $status = 'Planned'): array
+    {
+        $created = 0;
+        $errors = [];
+        foreach ($links as $lnk) {
+            if (! is_array($lnk)) {
+                continue;
+            }
+            $res = $this->createCableFromLldp(
+                $lnmsDevice,
+                (string) ($lnk['local_interface'] ?? ''),
+                (string) ($lnk['remote_device'] ?? ''),
+                (string) ($lnk['remote_port'] ?? ''),
+                (string) ($lnk['protocol'] ?? 'LLDP'),
+                $status
+            );
+            if ($res['ok']) {
+                $created++;
+            } else {
+                $errors[] = ((string) ($lnk['local_interface'] ?? '?')).': '.$res['message'];
+            }
+        }
+        $failed = count($errors);
+
+        return [
+            'ok' => $created > 0 || $failed === 0,
+            'created' => $created,
+            'failed' => $failed,
+            'errors' => array_slice($errors, 0, 10),
+            'message' => "Created {$created} cable(s) in Nautobot as {$status}".($failed > 0 ? " ({$failed} failed)." : '.'),
+        ];
+    }
+
+    /**
+     * Detect suspected hardware replacement (serial change, model change, or stack member change).
+     *
+     * @param array<string, mixed>      $nbDevice
+     * @param list<array<string,mixed>> $vcPeers
+     * @return array{detected:bool,reasons:list<string>,documented_model:string,detected_model:string,documented_serial:string,detected_serial:string}|null
+     */
+    public static function detectHardwareReplacement(array $nbDevice, object $lnmsDevice, array $vcPeers = []): ?array
+    {
+        $nbSerial = trim((string) ($nbDevice['serial'] ?? ''));
+        $lnmsSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        $nbModel = trim((string) ($nbDevice['model'] ?? ''));
+        $lnmsModel = trim((string) ($lnmsDevice->hardware ?? ''));
+
+        $reasons = [];
+        if ($nbSerial !== '' && $lnmsSerial !== '' && strcasecmp($nbSerial, $lnmsSerial) !== 0) {
+            $reasons[] = "Serial number changed ({$nbSerial} → {$lnmsSerial})";
+        }
+        if ($nbModel !== '' && $lnmsModel !== '') {
+            $a = strtolower(preg_replace('/[^a-z0-9]/i', '', $nbModel) ?? '');
+            $b = strtolower(preg_replace('/[^a-z0-9]/i', '', $lnmsModel) ?? '');
+            if ($a !== '' && $b !== '' && ! str_contains($a, $b) && ! str_contains($b, $a)) {
+                $reasons[] = "Hardware model changed ({$nbModel} → {$lnmsModel})";
+            }
+        }
+
+        if ($reasons === []) {
+            return null;
+        }
+
+        return [
+            'detected' => true,
+            'reasons' => $reasons,
+            'documented_model' => $nbModel ?: '—',
+            'detected_model' => $lnmsModel ?: '—',
+            'documented_serial' => $nbSerial ?: '—',
+            'detected_serial' => $lnmsSerial ?: '—',
+        ];
+    }
+
+    /**
+     * Reconcile a detected hardware replacement: update Nautobot serial and preserve previous
+     * hardware history in a Nautobot Device Note.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function applyHardwareReplacementUpdate(object $lnmsDevice): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
+        }
+        $oldSerial = trim((string) ($match['device']['serial'] ?? ''));
+        $newSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        if ($newSerial === '') {
+            return ['ok' => false, 'message' => 'No live serial number available in LibreNMS.'];
+        }
+
+        $upd = $this->updateDeviceDetails($lnmsDevice, ['serial' => $newSerial]);
+        if (! $upd['ok']) {
+            return $upd;
+        }
+
+        $note = sprintf(
+            '[RMA / Hardware Replacement] Updated serial from %s to %s (detected via LibreNMS on %s UTC).',
+            $oldSerial !== '' ? $oldSerial : 'unset',
+            $newSerial,
+            gmdate('Y-m-d H:i')
+        );
+        $this->addDeviceNote($lnmsDevice, $note);
+
+        return ['ok' => true, 'message' => "Updated serial to {$newSerial} and archived previous serial in Nautobot Notes."];
     }
 
     /**

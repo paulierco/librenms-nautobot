@@ -23,7 +23,8 @@
     $allowedJobs = $data['allowedJobs'] ?? [];
     $circuits = $data['circuits'] ?? ['enabled' => false, 'items' => [], 'maintenances' => []];
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
-    $lldpAudit = $data['lldpAudit'] ?? ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => []];
+    $lldpAudit = $data['lldpAudit'] ?? ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []];
+    $hwReplacement = $data['hardwareReplacement'] ?? null;
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
@@ -257,6 +258,34 @@
                         </div>
                         <div id="nb-bind-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
                     @endif
+                    {{-- 3.4 Hardware Replacement Detection Card --}}
+                    @if(is_array($hwReplacement) && !empty($hwReplacement['detected']))
+                        <div class="alert alert-danger" style="padding:12px 14px;margin-bottom:12px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                                <strong><i class="fa fa-exclamation-triangle"></i> Hardware Replacement Detected</strong>
+                                @if($wDevice)
+                                    <button type="button" class="btn btn-danger btn-xs" id="nb-rma-update-btn">
+                                        <i class="fa fa-refresh"></i> Update Serial &amp; Archive RMA Note
+                                    </button>
+                                @endif
+                            </div>
+                            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;font-size:12px;margin-bottom:6px">
+                                <div style="padding:8px 10px;border-radius:6px;background:rgba(0,0,0,.06)">
+                                    <div style="font-size:10px;text-transform:uppercase;opacity:.75">Documented Hardware (Nautobot)</div>
+                                    <div><strong>{{ $hwReplacement['documented_model'] }}</strong></div>
+                                    <div>Serial: <code>{{ $hwReplacement['documented_serial'] }}</code></div>
+                                </div>
+                                <div style="padding:8px 10px;border-radius:6px;background:rgba(0,0,0,.06)">
+                                    <div style="font-size:10px;text-transform:uppercase;opacity:.75">Detected Hardware (LibreNMS)</div>
+                                    <div><strong>{{ $hwReplacement['detected_model'] }}</strong></div>
+                                    <div>Serial: <code>{{ $hwReplacement['detected_serial'] }}</code></div>
+                                </div>
+                            </div>
+                            <div style="font-size:11px">{{ implode(' · ', $hwReplacement['reasons'] ?? []) }}</div>
+                            <div id="nb-rma-msg" style="font-size:12px;margin-top:6px" hidden></div>
+                        </div>
+                    @endif
+
                     {{-- Non-Active Status Warning Banner --}}
                     @if(strcasecmp((string) ($nb['status'] ?? ''), 'Active') !== 0)
                         <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px">
@@ -1316,13 +1345,33 @@
                                         </div>
                                     @endif
                                     @if(count($lldpUndoc) > 0)
-                                        <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:4px">Undocumented Live Links (discovered via LLDP/CDP, missing in Nautobot)</div>
+                                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+                                            <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase">Undocumented Live Links (discovered via LLDP/CDP, missing in Nautobot)</div>
+                                            @if($wCables)
+                                                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                                                    <select id="nb-lldp-bulk-status" class="form-control input-sm" style="height:24px;padding:1px 6px;font-size:11px;width:auto">
+                                                        <option value="Planned">Planned (Observed / Unvalidated)</option>
+                                                        <option value="Connected">Connected (Direct Verified)</option>
+                                                    </select>
+                                                    <button type="button" class="btn btn-primary btn-xs" id="nb-lldp-bulk-btn"><i class="fa fa-files-o"></i> Document Selected</button>
+                                                </div>
+                                            @endif
+                                        </div>
                                         <div class="table-responsive" style="margin-bottom:{{ count($lldpMis) > 0 ? '12px' : '0' }}">
                                             <table class="nb-table">
-                                                <thead><tr><th>Local Interface</th><th>Protocol</th><th>Discovered Neighbor</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
+                                                <thead><tr>@if($wCables)<th style="width:26px"><input type="checkbox" id="nb-lldp-select-all" title="Select all"></th>@endif<th>Local Interface</th><th>Protocol</th><th>Discovered Neighbor</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
                                                 <tbody>
                                                     @foreach($lldpUndoc as $ul)
                                                         <tr data-nb-lldp-row>
+                                                            @if($wCables)
+                                                                <td>
+                                                                    <input type="checkbox" class="nb-lldp-chk"
+                                                                        data-nb-local-if="{{ $ul['local_port'] }}"
+                                                                        data-nb-remote-dev="{{ $ul['remote_device'] }}"
+                                                                        data-nb-remote-port="{{ $ul['remote_port'] }}"
+                                                                        data-nb-proto="{{ $ul['protocol'] }}">
+                                                                </td>
+                                                            @endif
                                                             <td>
                                                                 @if(!empty($ul['local_port_url']))
                                                                     <a href="{{ url($ul['local_port_url']) }}"><code>{{ $ul['local_port'] }}</code></a>
@@ -1379,6 +1428,35 @@
                                             </table>
                                         </div>
                                     @endif
+                                </div>
+                            @endif
+                            @php $topoHist = $lldpAudit['history'] ?? []; @endphp
+                            @if(count($topoHist) > 0)
+                                <div style="margin-top:10px;border-top:1px solid var(--nb-border);padding-top:8px">
+                                    <div style="display:flex;justify-content:space-between;align-items:center">
+                                        <strong style="font-size:12px"><i class="fa fa-history"></i> Historical Topology &amp; Neighbor Changes ({{ count($topoHist) }})</strong>
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-topo-hist-toggle">Show History</button>
+                                    </div>
+                                    <div id="nb-topo-hist-body" hidden style="margin-top:8px">
+                                        <div class="table-responsive">
+                                            <table class="nb-table">
+                                                <thead><tr><th>Date (UTC)</th><th>Local Port</th><th>Remote Neighbor</th><th>Event</th></tr></thead>
+                                                <tbody>
+                                                    @foreach(array_slice($topoHist, 0, 30) as $ev)
+                                                        @php
+                                                            $evCls = $ev['event'] === 'Connected' || $ev['event'] === 'Restored' ? 'label-success' : ($ev['event'] === 'Peer changed' ? 'label-warning' : 'label-danger');
+                                                        @endphp
+                                                        <tr>
+                                                            <td class="text-nowrap">{{ $ev['date'] }}</td>
+                                                            <td><code>{{ $ev['local_port'] }}</code></td>
+                                                            <td>{{ $ev['remote'] }}</td>
+                                                            <td><span class="label {{ $evCls }}">{{ $ev['event'] }}</span></td>
+                                                        </tr>
+                                                    @endforeach
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
                                 </div>
                             @endif
                         </div>
@@ -1789,7 +1867,73 @@
     const cableOptionsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/cable-options'));
     const peerPortsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/peer-ports'));
     const lldpCableEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable'));
+    const lldpBulkEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable/bulk'));
+    const rmaUpdateEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/rma-update'));
     const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
+
+    // 3.4 1-click RMA Serial Update + History Note
+    document.getElementById('nb-rma-update-btn')?.addEventListener('click', async (e) => {
+        if (!confirm('Update the Nautobot device serial to the live LibreNMS serial and record an RMA note?')) return;
+        const btn = e.currentTarget;
+        const msg = document.getElementById('nb-rma-msg');
+        btn.disabled = true;
+        if (msg) { msg.hidden = false; msg.textContent = 'Updating Nautobot serial & recording RMA note…'; }
+        try {
+            const resp = await fetch(rmaUpdateEndpoint, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'RMA update failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+            btn.disabled = false;
+        }
+    });
+
+    // 3.5 Bulk LLDP/CDP Cable Documentation + 3.6 Topology History Toggle
+    document.getElementById('nb-topo-hist-toggle')?.addEventListener('click', (e) => {
+        const body = document.getElementById('nb-topo-hist-body');
+        if (!body) return;
+        body.hidden = !body.hidden;
+        e.currentTarget.textContent = body.hidden ? 'Show History' : 'Hide History';
+    });
+    document.getElementById('nb-lldp-select-all')?.addEventListener('change', (e) => {
+        root.querySelectorAll('.nb-lldp-chk').forEach((c) => {
+            if (c.closest('tr')?.style.display !== 'none') c.checked = e.target.checked;
+        });
+    });
+    document.getElementById('nb-lldp-bulk-btn')?.addEventListener('click', async (e) => {
+        const links = Array.from(root.querySelectorAll('.nb-lldp-chk:checked')).map((c) => ({
+            local_interface: c.dataset.nbLocalIf || '',
+            remote_device: c.dataset.nbRemoteDev || '',
+            remote_port: c.dataset.nbRemotePort || '',
+            protocol: c.dataset.nbProto || 'LLDP',
+        }));
+        const msg = document.getElementById('nb-lldp-msg');
+        if (!links.length) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">Select at least one link first.</span>'; }
+            return;
+        }
+        const status = document.getElementById('nb-lldp-bulk-status')?.value || 'Planned';
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        if (msg) { msg.hidden = false; msg.textContent = 'Documenting ' + links.length + ' cable(s) as ' + status + '…'; }
+        try {
+            const resp = await fetch(lldpBulkEndpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ links, status }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Bulk creation failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+            btn.disabled = false;
+        }
+    });
     const bindEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/bind'));
     const proposeEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/propose'));
     const createDevEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/create'));

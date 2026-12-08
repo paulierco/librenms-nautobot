@@ -132,7 +132,7 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
-    /** 1-click document an undocumented LLDP/CDP neighbor as a Nautobot Cable. */
+    /** 1-click document an undocumented LLDP/CDP neighbor as a Nautobot Cable (default Planned/observed). */
     public function createLldpCable(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
         $this->authorizeWrite($device, $request, 'cables', $service);
@@ -142,8 +142,35 @@ final class NautobotDeviceController
             (string) $request->input('local_interface', ''),
             (string) $request->input('remote_device', ''),
             (string) $request->input('remote_port', ''),
-            (string) $request->input('protocol', 'lldp')
+            (string) $request->input('protocol', 'lldp'),
+            (string) $request->input('status', 'Planned')
         );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Batch-document selected undocumented LLDP/CDP links as Nautobot Cables. */
+    public function bulkCreateLldpCables(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables', $service);
+
+        $links = is_array($request->input('links')) ? $request->input('links') : [];
+        $status = (string) $request->input('status', 'Planned');
+        if ($links === []) {
+            return response()->json(['ok' => false, 'message' => 'Select at least one link to document.'], 422);
+        }
+
+        $res = $service->bulkCreateCablesFromLldp($device, $links, $status);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** Reconcile a detected hardware replacement: update Nautobot serial and preserve history in Notes. */
+    public function applyRmaUpdate(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'device_rack', $service);
+
+        $res = $service->applyHardwareReplacementUpdate($device);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }

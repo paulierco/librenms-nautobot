@@ -53,6 +53,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.lldp_cable.create');
 
+    Route::post('/device/{device}/nautobot/lldp-cable/bulk', [NautobotDeviceController::class, 'bulkCreateLldpCables'])
+        ->whereNumber('device')
+        ->name('device.nautobot.lldp_cable.bulk');
+
+    Route::post('/device/{device}/nautobot/rma-update', [NautobotDeviceController::class, 'applyRmaUpdate'])
+        ->whereNumber('device')
+        ->name('device.nautobot.rma_update');
+
     Route::post('/device/{device}/nautobot/sync-drift', [NautobotDeviceController::class, 'syncDrift'])
         ->whereNumber('device')
         ->name('device.nautobot.sync_drift');
