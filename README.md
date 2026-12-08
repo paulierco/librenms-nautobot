@@ -24,7 +24,7 @@ A native **LibreNMS 26.x** plugin that brings **Nautobot 2.x & 3.x Source-of-Tru
 
 ---
 
-## Feature List (`v1.9.3`)
+## Feature List (`v1.18.0`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -79,7 +79,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.9.3
+./lnms plugin:add community/librenms-nautobot 1.18.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
@@ -100,11 +100,14 @@ Configure via **Settings (`/plugin/nautobot/settings`)** or add to `/opt/librenm
 
 ```dotenv
 NAUTOBOT_URL=https://nautobot.example.com
-NAUTOBOT_TOKEN=<your-nautobot-api-token>
+NAUTOBOT_TOKEN=<your-read-only-nautobot-api-token>
+# NAUTOBOT_WRITE_TOKEN=<optional-dedicated-write-token>  # Used only for POST/PATCH/DELETE when Write Mode is enabled
 
-# Connection & Performance
+# Connection, TLS & Performance
 # NAUTOBOT_VERIFY_SSL=false              # Set false for lab self-signed certificates
+# NAUTOBOT_CA_BUNDLE=/etc/ssl/certs/internal-ca.pem      # Custom internal CA PEM bundle
 # NAUTOBOT_TIMEOUT=8                     # HTTP timeout in seconds (2-30)
+# NAUTOBOT_CONNECT_TIMEOUT=4             # TCP/TLS connect timeout in seconds (1-15)
 # NAUTOBOT_CACHE_TTL=60                  # Cache TTL in seconds (0 to disable)
 # NAUTOBOT_USE_GRAPHQL=false             # Single-request GraphQL mode (auto-fallback to REST)
 # NAUTOBOT_DEVICE_MAP='{"42":"core-sw01"}'
@@ -145,18 +148,35 @@ NAUTOBOT_TOKEN=<your-nautobot-api-token>
 4. SNMP `sysName` (and short `sysName`)
 5. Primary management IP address (Nautobot 3 IPAM lookup with Nautobot 2 `q` fallback)
 
+## Alert Integration with Nautobot (Templates, Teams, Email, ServiceNow & AI)
+
+Enrich any LibreNMS Alert Template with live (cache-backed) Nautobot Location, Rack/U-Position, Role, Maintenance status, Golden Config compliance, Support Contract, Responsible Contact, and Dependent Devices count:
+
+```blade
+@php
+    $nb = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::alertContextForDeviceId((int) $alert->device_id);
+@endphp
+@if(!empty($nb['found']))
+{{ $nb['text'] }}
+@endif
+```
+
+For webhooks, ServiceNow, Microsoft Teams, or AI troubleshooting workflows, fetch the same structured JSON payload (including pre-formatted `markdown` and `text`) from:
+`GET /device/{device_id}/nautobot/alert-context`
+
 ## Optional Artisan Automation Commands
 
 ```bash
-# Sync Nautobot Maintenance-status devices into LibreNMS alert maintenance windows:
-php artisan nautobot:sync-maintenance --hours=4 --dry-run
+# Sync Nautobot Maintenance-status devices into LibreNMS alert maintenance windows
+# (concurrency-locked, aborts on truncated inventory or >max-changes, tracks ownership):
+php artisan nautobot:sync-maintenance --hours=4 --expire-finished --max-changes=50 --dry-run
 
 # Sync Nautobot Locations & GPS coordinates into LibreNMS devices (for Geographic Map):
 php artisan nautobot:sync-locations --dry-run
 
 # Sync Nautobot Device operational statuses (Planned / Staged / Maintenance / Decommissioning / Offline)
-# into LibreNMS alert muting (disable_notify), with optional --unmute-active:
-php artisan nautobot:sync-status --dry-run
+# into LibreNMS alert muting (disable_notify) — never unmutes manually muted devices:
+php artisan nautobot:sync-status --unmute-active --max-changes=50 --dry-run
 ```
 
 ## Running Tests

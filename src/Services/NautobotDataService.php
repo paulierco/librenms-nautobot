@@ -42,13 +42,16 @@ final class NautobotDataService
         }
 
         $ttl = (int) SettingsStore::get('cache_ttl', 60);
-        $cacheKey = 'nautobot.device.'.((int) ($lnmsDevice->device_id ?? 0));
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        $cacheKey = 'nautobot.device.'.$deviceId;
         $staleKey = $cacheKey.'.stale';
 
         if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
                 if (is_array($cached)) {
+                    $cached['write_audit'] = WriteAuditStore::recentForDevice($deviceId, 20);
+
                     return $cached;
                 }
             } catch (Throwable) {
@@ -82,7 +85,224 @@ final class NautobotDataService
             }
         }
 
+        $data['write_audit'] = WriteAuditStore::recentForDevice($deviceId, 20);
+
         return $data;
+    }
+
+    /**
+     * Build a compact, cache-backed Nautobot enrichment payload for LibreNMS Alert Templates,
+     * Microsoft Teams, Email, ServiceNow incidents, and AI troubleshooting workflows.
+     *
+     * @return array{found:bool,device:string,location:string,rack:string,role:string,status:string,maintenance:string,golden_config:string,support_contract:string,responsible_contact:string,dependent_devices:int,nautobot_url:string,markdown:string,text:string}
+     */
+    public function buildAlertContext(object $lnmsDevice): array
+    {
+        $ctx = $this->buildDeviceContext($lnmsDevice, false);
+        $dependent = $this->countDependentDevices((int) ($lnmsDevice->device_id ?? 0));
+
+        return self::formatAlertContext($ctx, $dependent);
+    }
+
+    /**
+     * Static convenience helper for LibreNMS Blade Alert Templates:
+     *   @php($nb = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::alertContextForDeviceId((int) $alert->device_id))
+     *
+     * @return array{found:bool,device:string,location:string,rack:string,role:string,status:string,maintenance:string,golden_config:string,support_contract:string,responsible_contact:string,dependent_devices:int,nautobot_url:string,markdown:string,text:string}
+     */
+    public static function alertContextForDeviceId(int $deviceId): array
+    {
+        if ($deviceId <= 0 || ! class_exists(\App\Models\Device::class)) {
+            return self::formatAlertContext(['found' => false], 0);
+        }
+        try {
+            $device = \App\Models\Device::query()->find($deviceId);
+            if ($device === null) {
+                return self::formatAlertContext(['found' => false], 0);
+            }
+            $client = new NautobotClient();
+            if (! $client->isConfigured()) {
+                return self::formatAlertContext(['found' => false], 0);
+            }
+            $service = new self($client, new DeviceMatcher($client));
+
+            return $service->buildAlertContext($device);
+        } catch (Throwable) {
+            return self::formatAlertContext(['found' => false], 0);
+        }
+    }
+
+    /**
+     * Pure formatter converting a device context array into a standardized alert-enrichment payload.
+     *
+     * @param array<string, mixed> $ctx
+     * @return array{found:bool,device:string,location:string,rack:string,role:string,status:string,maintenance:string,golden_config:string,support_contract:string,responsible_contact:string,dependent_devices:int,nautobot_url:string,markdown:string,text:string}
+     */
+    public static function formatAlertContext(array $ctx, int $dependentDevices = 0): array
+    {
+        if (empty($ctx['found']) || ! is_array($ctx['device'] ?? null)) {
+            return [
+                'found' => false,
+                'device' => '',
+                'location' => '',
+                'rack' => '',
+                'role' => '',
+                'status' => '',
+                'maintenance' => 'None',
+                'golden_config' => 'N/A',
+                'support_contract' => 'Unknown',
+                'responsible_contact' => '',
+                'dependent_devices' => max(0, $dependentDevices),
+                'nautobot_url' => '',
+                'markdown' => '',
+                'text' => '',
+            ];
+        }
+
+        $d = $ctx['device'];
+        $name = (string) ($d['name'] ?? '');
+        $location = (string) ($d['location'] ?? '');
+        $rack = (string) ($d['rack'] ?? '');
+        $pos = $d['position'] ?? null;
+        $rackStr = $rack !== '' ? ($pos !== null && $pos !== '' ? $rack.' / U'.$pos : $rack) : 'Unracked';
+        $role = (string) ($d['role'] ?? '');
+        $status = (string) ($d['status'] ?? '');
+        $nautobotUrl = (string) ($d['url'] ?? '');
+
+        // Maintenance status (device status = Maintenance or active circuit maintenance)
+        $maintenance = 'None';
+        if (strtolower($status) === 'maintenance') {
+            $maintenance = 'Active (Device in Maintenance)';
+        } elseif (! empty($ctx['circuit_maintenances']) && is_array($ctx['circuit_maintenances'])) {
+            foreach ($ctx['circuit_maintenances'] as $m) {
+                if (! is_array($m)) {
+                    continue;
+                }
+                $mStatus = strtolower((string) ($m['status'] ?? ''));
+                if (in_array($mStatus, ['in-process', 'in process', 'confirmed', 'active'], true)) {
+                    $maintenance = trim((string) ($m['name'] ?? $m['description'] ?? 'Active Maintenance'));
+                    break;
+                }
+            }
+        }
+
+        // Golden Config compliance
+        $gcLabel = 'N/A';
+        $gc = is_array($ctx['golden_config'] ?? null) ? $ctx['golden_config'] : [];
+        if (! empty($gc['available']) && ! empty($gc['compliance']) && is_array($gc['compliance'])) {
+            $nonCompliant = 0;
+            foreach ($gc['compliance'] as $row) {
+                if (is_array($row) && isset($row['compliance']) && $row['compliance'] === false) {
+                    $nonCompliant++;
+                }
+            }
+            $gcLabel = $nonCompliant === 0 ? 'Compliant' : "Non-Compliant ({$nonCompliant})";
+        }
+
+        // Support contract status
+        $contractLabel = 'None';
+        $lc = is_array($ctx['lifecycle'] ?? null) ? $ctx['lifecycle'] : [];
+        $contracts = is_array($lc['contracts'] ?? null) ? $lc['contracts'] : [];
+        if ($contracts !== []) {
+            $hasValid = false;
+            $hasExpiring = false;
+            $hasExpired = false;
+            foreach ($contracts as $c) {
+                if (! is_array($c)) {
+                    continue;
+                }
+                if (! empty($c['expired'])) {
+                    $hasExpired = true;
+                } elseif (isset($c['days_left']) && is_numeric($c['days_left']) && (int) $c['days_left'] <= 90) {
+                    $hasExpiring = true;
+                } else {
+                    $hasValid = true;
+                }
+            }
+            $contractLabel = $hasValid ? 'Valid' : ($hasExpiring ? 'Expiring soon' : ($hasExpired ? 'Expired' : 'Valid'));
+        }
+
+        // Responsible contact / team
+        $contactLabel = '';
+        $contacts = is_array($ctx['contacts'] ?? null) ? $ctx['contacts'] : [];
+        if ($contacts !== []) {
+            $first = $contacts[0];
+            if (is_array($first)) {
+                $cName = trim((string) ($first['name'] ?? ''));
+                $cEmail = trim((string) ($first['email'] ?? ''));
+                $contactLabel = $cName.($cEmail !== '' ? " ({$cEmail})" : '');
+            }
+        }
+
+        $depCount = max(0, $dependentDevices);
+        $lines = [
+            'Location: '.($location !== '' ? $location : '—'),
+            'Rack: '.$rackStr,
+            'Device role: '.($role !== '' ? $role : '—'),
+            'Status: '.($status !== '' ? $status : '—'),
+            'Maintenance: '.$maintenance,
+            'Golden Config: '.$gcLabel,
+            'Support contract: '.$contractLabel,
+            'Dependent devices: '.$depCount,
+        ];
+        if ($contactLabel !== '') {
+            $lines[] = 'Responsible: '.$contactLabel;
+        }
+        if ($nautobotUrl !== '') {
+            $lines[] = 'Nautobot: '.$nautobotUrl;
+        }
+
+        $mdLines = [
+            '**Nautobot Context — '.$name.'**',
+            '- **Location:** '.($location !== '' ? $location : '—'),
+            '- **Rack:** '.$rackStr,
+            '- **Device role:** '.($role !== '' ? $role : '—'),
+            '- **Maintenance:** '.$maintenance,
+            '- **Golden Config:** '.$gcLabel,
+            '- **Support contract:** '.$contractLabel,
+            '- **Dependent devices:** '.$depCount,
+        ];
+        if ($contactLabel !== '') {
+            $mdLines[] = '- **Responsible:** '.$contactLabel;
+        }
+        if ($nautobotUrl !== '') {
+            $mdLines[] = '- [Open in Nautobot]('.$nautobotUrl.')';
+        }
+
+        return [
+            'found' => true,
+            'device' => $name,
+            'location' => $location,
+            'rack' => $rackStr,
+            'role' => $role,
+            'status' => $status,
+            'maintenance' => $maintenance,
+            'golden_config' => $gcLabel,
+            'support_contract' => $contractLabel,
+            'responsible_contact' => $contactLabel,
+            'dependent_devices' => $depCount,
+            'nautobot_url' => $nautobotUrl,
+            'markdown' => implode("\n", $mdLines),
+            'text' => implode("\n", $lines),
+        ];
+    }
+
+    /** Count distinct active LLDP/CDP neighbor devices connected to this LibreNMS device. */
+    private function countDependentDevices(int $deviceId): int
+    {
+        if ($deviceId <= 0 || ! class_exists(\App\Models\Link::class)) {
+            return 0;
+        }
+        try {
+            return (int) \App\Models\Link::query()
+                ->where('local_device_id', $deviceId)
+                ->where('active', 1)
+                ->where('remote_device_id', '>', 0)
+                ->distinct('remote_device_id')
+                ->count('remote_device_id');
+        } catch (Throwable) {
+            return 0;
+        }
     }
 
     /**

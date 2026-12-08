@@ -12,6 +12,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot');
 
+    Route::get('/device/{device}/nautobot/alert-context', [NautobotDeviceController::class, 'alertContext'])
+        ->whereNumber('device')
+        ->name('device.nautobot.alert_context');
+
     Route::get('/device/{device}/nautobot/trace/{interfaceId}', [NautobotDeviceController::class, 'trace'])
         ->whereNumber('device')
         ->where('interfaceId', '[a-f0-9-]{8,64}')

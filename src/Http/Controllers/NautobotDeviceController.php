@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
+use LibreNMS\Plugins\Nautobot\Services\WriteAuditStore;
 use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
 
 final class NautobotDeviceController
@@ -24,6 +25,15 @@ final class NautobotDeviceController
             'device' => $device,
             'data' => $tab->data($device, $request),
         ]);
+    }
+
+    /** Compact JSON Nautobot alert-enrichment payload for Alert Templates, Teams, ServiceNow, and AI workflows. */
+    public function alertContext(Device $device, NautobotDataService $service): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(NautobotServiceProvider::isEnabled(), 403);
+
+        return response()->json($service->buildAlertContext($device));
     }
 
     /** On-demand cable / patch panel trace for an interface UUID on this device. */
@@ -45,6 +55,7 @@ final class NautobotDeviceController
 
         $uuid = trim((string) $request->input('nautobot_uuid', ''));
         $res = $service->bindDevice($device, $uuid);
+        $this->audit($request, $device, 'bind_device', $uuid, [], ['nautobot_uuid' => $uuid], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -55,7 +66,9 @@ final class NautobotDeviceController
         Gate::authorize('view', $device);
         abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()), 403);
 
+        $prev = (string) (SettingsStore::getDeviceBinding((int) $device->device_id) ?? '');
         $res = $service->unbindDevice($device);
+        $this->audit($request, $device, 'unbind_device', $prev, ['nautobot_uuid' => $prev], [], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -73,10 +86,9 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'device_rack', $service, false);
 
-        $res = $service->createNautobotDeviceFromProposal(
-            $device,
-            $request->only(['name', 'device_type', 'role', 'location', 'platform', 'rack', 'position', 'serial', 'status', 'comments', 'import_interfaces'])
-        );
+        $payload = $request->only(['name', 'device_type', 'role', 'location', 'platform', 'rack', 'position', 'serial', 'status', 'comments', 'import_interfaces']);
+        $res = $service->createNautobotDeviceFromProposal($device, $payload);
+        $this->audit($request, $device, 'create_device', (string) ($res['device_id'] ?? ''), [], $payload, $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -85,7 +97,7 @@ final class NautobotDeviceController
     public function runJob(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
         Gate::authorize('view', $device);
-        abort_unless(NautobotServiceProvider::isEnabled(), 403);
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canRunJobs($request->user()), 403);
 
         $jobId = trim((string) $request->input('job', ''));
         if ($jobId === '') {
@@ -93,6 +105,7 @@ final class NautobotDeviceController
         }
 
         $res = $service->runAllowedJob($jobId, $device);
+        $this->audit($request, $device, 'run_job', $jobId, [], ['job' => $jobId], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 400);
     }
@@ -124,10 +137,9 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'cables', $service);
 
-        $res = $service->createCable(
-            $request->only(['termination_a_type', 'termination_a_id', 'termination_b_type', 'termination_b_id', 'label', 'label_a', 'label_b', 'type', 'color', 'length', 'length_unit', 'status']),
-            (int) $device->device_id
-        );
+        $payload = $request->only(['termination_a_type', 'termination_a_id', 'termination_b_type', 'termination_b_id', 'label', 'label_a', 'label_b', 'type', 'color', 'length', 'length_unit', 'status']);
+        $res = $service->createCable($payload, (int) $device->device_id);
+        $this->audit($request, $device, 'create_cable', '', [], $payload, $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -145,6 +157,7 @@ final class NautobotDeviceController
             (string) $request->input('protocol', 'lldp'),
             (string) $request->input('status', 'Planned')
         );
+        $this->audit($request, $device, 'create_lldp_cable', '', [], $request->only(['local_interface', 'remote_device', 'remote_port', 'status']), $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -161,6 +174,7 @@ final class NautobotDeviceController
         }
 
         $res = $service->bulkCreateCablesFromLldp($device, $links, $status);
+        $this->audit($request, $device, 'bulk_create_lldp_cables', '', [], ['count' => count($links), 'status' => $status], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -171,6 +185,7 @@ final class NautobotDeviceController
         $this->authorizeWrite($device, $request, 'device_rack', $service);
 
         $res = $service->applyHardwareReplacementUpdate($device);
+        $this->audit($request, $device, 'rma_update', '', [], ['observed_serial' => (string) ($device->serial ?? '')], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -188,6 +203,7 @@ final class NautobotDeviceController
             $request->has('interface_id') ? (string) $request->input('interface_id', '') : null,
             $request->has('value') ? (string) $request->input('value', '') : null
         );
+        $this->audit($request, $device, 'sync_drift', (string) $request->input('interface_id', ''), [], ['field' => $field, 'value' => (string) $request->input('value', '')], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -241,6 +257,7 @@ final class NautobotDeviceController
             $ifDesc,
             (int) $device->device_id
         );
+        $this->audit($request, $device, 'update_cable', $cableId, [], $request->only(['label', 'label_a', 'label_b', 'type', 'color', 'length', 'status', 'description']), $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -251,6 +268,7 @@ final class NautobotDeviceController
         $this->authorizeWrite($device, $request, 'cables', $service);
 
         $res = $service->deleteCable($cableId, (int) $device->device_id);
+        $this->audit($request, $device, 'delete_cable', $cableId, ['cable_id' => $cableId], ['deleted' => true], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -266,6 +284,7 @@ final class NautobotDeviceController
         }
 
         $res = $service->updateDeviceStatus($device, $status);
+        $this->audit($request, $device, 'update_status', '', [], ['status' => $status], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -275,7 +294,9 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'notes_fields', $service);
 
-        $res = $service->addDeviceNote($device, (string) $request->input('note', ''));
+        $note = (string) $request->input('note', '');
+        $res = $service->addDeviceNote($device, $note);
+        $this->audit($request, $device, 'add_note', '', [], ['note' => $note], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -330,10 +351,9 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'device_rack', $service);
 
-        $res = $service->updateDeviceDetails(
-            $device,
-            $request->only(['rack', 'position', 'face', 'serial', 'asset_tag', 'comments'])
-        );
+        $payload = $request->only(['rack', 'position', 'face', 'serial', 'asset_tag', 'comments']);
+        $res = $service->updateDeviceDetails($device, $payload);
+        $this->audit($request, $device, 'update_device', '', [], $payload, $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -445,5 +465,27 @@ final class NautobotDeviceController
                 ], 409));
             }
         }
+    }
+
+    /**
+     * Record a write operation in the zero-migration WriteAuditStore.
+     *
+     * @param array<string, mixed> $before
+     * @param array<string, mixed> $after
+     * @param array<string, mixed> $result
+     */
+    private function audit(Request $request, Device $device, string $action, string $objectUuid, array $before, array $after, array $result): void
+    {
+        WriteAuditStore::record(
+            $request->user(),
+            (int) $device->device_id,
+            (string) ($device->hostname ?? ''),
+            $action,
+            $objectUuid,
+            $before,
+            $after,
+            ! empty($result['ok']),
+            (string) ($result['message'] ?? '')
+        );
     }
 }

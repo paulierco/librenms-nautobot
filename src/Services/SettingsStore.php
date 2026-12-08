@@ -34,7 +34,9 @@ final class SettingsStore
         $defaults = [
             'url' => rtrim((string) config('nautobot.url', ''), '/'),
             'token' => trim((string) config('nautobot.token', '')),
+            'write_token' => trim((string) config('nautobot.write_token', '')),
             'verify_ssl' => (bool) config('nautobot.verify_ssl', true),
+            'ca_bundle' => trim((string) config('nautobot.ca_bundle', '')),
             'timeout' => (int) config('nautobot.timeout', 8),
             'cache_ttl' => (int) config('nautobot.cache_ttl', 60),
             'use_graphql' => (bool) config('nautobot.use_graphql', false),
@@ -66,6 +68,7 @@ final class SettingsStore
             'ai_url' => (string) config('nautobot.ai_url', ''),
             'custom_links' => (string) config('nautobot.custom_links', '[]'),
             'has_db_token' => false,
+            'has_db_write_token' => false,
         ];
 
         $stored = self::readRawDbSettings();
@@ -81,6 +84,13 @@ final class SettingsStore
             if ($decrypted !== '') {
                 $defaults['token'] = $decrypted;
                 $defaults['has_db_token'] = true;
+            }
+        }
+        if (! empty($stored['write_token_encrypted']) && is_string($stored['write_token_encrypted'])) {
+            $decryptedWrite = self::decryptToken($stored['write_token_encrypted']);
+            if ($decryptedWrite !== '') {
+                $defaults['write_token'] = $decryptedWrite;
+                $defaults['has_db_write_token'] = true;
             }
         }
 
@@ -126,7 +136,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -200,11 +210,20 @@ final class SettingsStore
             if (array_key_exists('custom_links', $input)) {
                 $next['custom_links'] = trim((string) $input['custom_links']) ?: '[]';
             }
+            if (array_key_exists('ca_bundle', $input)) {
+                $next['ca_bundle'] = trim((string) $input['ca_bundle']);
+            }
 
             if (! empty($input['clear_token'])) {
                 unset($next['token_encrypted']);
             } elseif (isset($input['token']) && trim((string) $input['token']) !== '') {
                 $next['token_encrypted'] = self::encryptToken(trim((string) $input['token']));
+            }
+
+            if (! empty($input['clear_write_token'])) {
+                unset($next['write_token_encrypted']);
+            } elseif (isset($input['write_token']) && trim((string) $input['write_token']) !== '') {
+                $next['write_token_encrypted'] = self::encryptToken(trim((string) $input['write_token']));
             }
 
             $plugin->settings = $next;
@@ -318,16 +337,51 @@ final class SettingsStore
     }
 
     /**
-     * Check whether the given user can perform a specific admin write scope
-     * (always false for non-admins or when master enable_write_actions is off).
+     * Check whether the given user can perform a specific write scope.
+     * Always false when master `enable_write_actions` or the specific scope toggle is off.
+     * Supports both LibreNMS global admins and granular Spatie permissions
+     * (`nautobot.write.<scope>` or `nautobot.write.*`) while keeping viewers read-only.
      */
     public static function canWrite(?object $user, string $scope): bool
     {
-        if (! self::isAdmin($user) || ! (bool) self::get('enable_write_actions', false)) {
+        if ($user === null || ! (bool) self::get('enable_write_actions', false)) {
             return false;
         }
+        if ($scope !== '' && ! (bool) self::get('write_'.$scope, true)) {
+            return false;
+        }
+        if (self::isAdmin($user)) {
+            return true;
+        }
+        if (method_exists($user, 'can')) {
+            if ($user->can('nautobot.write.*')) {
+                return true;
+            }
+            if ($scope !== '' && $user->can('nautobot.write.'.$scope)) {
+                return true;
+            }
+        }
 
-        return (bool) self::get('write_'.$scope, true);
+        return false;
+    }
+
+    /**
+     * Check whether the given user may trigger allowlisted Nautobot Jobs.
+     * Global admins are always permitted; non-admin engineers require `nautobot.jobs` or `nautobot.write.*`.
+     */
+    public static function canRunJobs(?object $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+        if (self::isAdmin($user)) {
+            return true;
+        }
+        if (method_exists($user, 'can')) {
+            return $user->can('nautobot.jobs') || $user->can('nautobot.write.*');
+        }
+
+        return false;
     }
 
     /** @return array<string, mixed> */

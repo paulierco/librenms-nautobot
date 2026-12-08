@@ -1498,6 +1498,42 @@
                     </div>
 
                     <div class="nb-pane" data-nb-pane="automation" hidden>
+                    {{-- 6a. Plugin Write Audit History (LibreNMS -> Nautobot writes) --}}
+                    @php
+                        $writeAudit = is_array($data['write_audit'] ?? null) ? $data['write_audit'] : [];
+                    @endphp
+                    @if(count($writeAudit) > 0)
+                        <div class="nb-card">
+                            <h4><span><i class="fa fa-shield"></i> Plugin Write Audit Log ({{ count($writeAudit) }})</span></h4>
+                            <div class="table-responsive">
+                                <table class="nb-table">
+                                    <thead><tr><th>Time (UTC)</th><th>User</th><th>Action</th><th>Changes</th><th>Result</th></tr></thead>
+                                    <tbody>
+                                        @foreach($writeAudit as $wa)
+                                            <tr>
+                                                <td class="text-nowrap">{{ $wa['timestamp'] ?? '—' }}</td>
+                                                <td class="text-nowrap"><strong>{{ $wa['username'] ?? 'unknown' }}</strong></td>
+                                                <td class="text-nowrap"><code>{{ $wa['action'] ?? '' }}</code></td>
+                                                <td style="font-size:11px">
+                                                    @if(!empty($wa['object_uuid']))<span class="text-muted">UUID: {{ substr((string) $wa['object_uuid'], 0, 8) }}…</span> @endif
+                                                    @if(!empty($wa['after']) && is_array($wa['after']))
+                                                        <code>{{ json_encode($wa['after'], JSON_UNESCAPED_SLASHES) }}</code>
+                                                    @else
+                                                        —
+                                                    @endif
+                                                </td>
+                                                <td class="text-nowrap">
+                                                    <span class="label {{ !empty($wa['ok']) ? 'label-success' : 'label-danger' }}">{{ !empty($wa['ok']) ? 'OK' : 'Failed' }}</span>
+                                                    @if(!empty($wa['message']))<span class="text-muted" style="font-size:11px">{{ $wa['message'] }}</span>@endif
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    @endif
+
                     {{-- 6. Nautobot Jobs / Playbook History, Recent Notes, Change Log & Optional Job Triggers --}}
                     @if(!empty($jobHistory['enabled']) && count($jobHistory['items']) > 0)
                         <div class="nb-card">

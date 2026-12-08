@@ -848,6 +848,125 @@ $labRisk = NautobotDataService::scoreCveRisk(8.5, false, 'Switch', 'IT', 'Labora
 ok($fwRisk['priority'] === 'P0 Critical' && $fwRisk['score'] >= 90 && $labRisk['score'] < $fwRisk['score'] && $labRisk['priority'] === 'P3 Low',
     'NautobotDataService::scoreCveRisk prioritizes internet-facing OT/Prod Firewalls over isolated Lab devices');
 
+// 5: Alert integration with Nautobot (rich context payload + Markdown/text formatting).
+$alertCtx = NautobotDataService::formatAlertContext([
+    'found' => true,
+    'device' => [
+        'name' => 'core-sw01',
+        'location' => 'Arad – Production',
+        'rack' => 'Rack 03',
+        'position' => 22,
+        'role' => 'Core switch',
+        'status' => 'Active',
+        'url' => 'https://nb.local/dcim/devices/u1/',
+    ],
+    'golden_config' => ['available' => true, 'compliance' => [['compliance' => true]]],
+    'lifecycle' => ['contracts' => [['expired' => false, 'days_left' => 200]]],
+    'contacts' => [['name' => 'NetOps Romania', 'email' => 'netops@example.com']],
+], 24);
+ok($alertCtx['found'] === true
+    && $alertCtx['location'] === 'Arad – Production'
+    && $alertCtx['rack'] === 'Rack 03 / U22'
+    && $alertCtx['role'] === 'Core switch'
+    && $alertCtx['maintenance'] === 'None'
+    && $alertCtx['golden_config'] === 'Compliant'
+    && $alertCtx['support_contract'] === 'Valid'
+    && $alertCtx['dependent_devices'] === 24
+    && str_contains($alertCtx['markdown'], 'Rack 03 / U22')
+    && str_contains($alertCtx['text'], 'Dependent devices: 24'),
+    'NautobotDataService::formatAlertContext builds enriched alert context for templates, Teams, Email, ServiceNow & AI');
+
+// 6: Security — separate Read/Write API tokens, custom CA bundle, granular Spatie RBAC, WriteAuditStore.
+$tmpCa = sys_get_temp_dir().'/nb-test-ca-'.getmypid().'.pem';
+file_put_contents($tmpCa, "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n");
+$cSplit = new NautobotClient('https://nb.local', 'read-tok', true, 8, 4, 'write-tok', $tmpCa);
+$cFallback = new NautobotClient('https://nb.local', 'read-tok', false, 8, 4, '', $tmpCa);
+ok($cSplit->hasDedicatedWriteToken() === true
+    && $cSplit->writeToken() === 'write-tok'
+    && $cSplit->effectiveVerifyOption() === $tmpCa
+    && $cFallback->hasDedicatedWriteToken() === false
+    && $cFallback->writeToken() === 'read-tok'
+    && $cFallback->effectiveVerifyOption() === false,
+    'NautobotClient supports separate Read/Write tokens and custom internal CA bundle');
+@unlink($tmpCa);
+
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = true;
+$GLOBALS['nb_cfg']['nautobot.write_cables'] = true;
+$GLOBALS['nb_cfg']['nautobot.write_device_rack'] = true;
+SettingsStore::clearMemo();
+$viewer = new class {
+    public int $level = 1;
+    public function can(string $p): bool { return false; }
+};
+$cableEng = new class {
+    public int $level = 1;
+    public function can(string $p): bool { return in_array($p, ['nautobot.write.cables', 'nautobot.jobs'], true); }
+};
+$globalAdmin = new class {
+    public int $level = 10;
+    public function can(string $p): bool { return $p === 'admin'; }
+};
+ok(! SettingsStore::canWrite($viewer, 'cables')
+    && ! SettingsStore::canRunJobs($viewer)
+    && SettingsStore::canWrite($cableEng, 'cables')
+    && ! SettingsStore::canWrite($cableEng, 'device_rack')
+    && SettingsStore::canRunJobs($cableEng)
+    && SettingsStore::canWrite($globalAdmin, 'device_rack')
+    && SettingsStore::canRunJobs($globalAdmin),
+    'SettingsStore enforces granular Spatie write/job permissions while keeping viewers read-only');
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = false;
+SettingsStore::clearMemo();
+
+require_once __DIR__.'/../src/Services/WriteAuditStore.php';
+$tmpAudit = sys_get_temp_dir().'/nb-test-audit-'.getmypid().'.jsonl';
+@unlink($tmpAudit);
+$audUser = (object) ['user_id' => 9, 'username' => 'alice'];
+\LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::record($audUser, 42, 'core-sw01', 'rma_update', 'uuid-42', ['serial' => 'OLD'], ['serial' => 'NEW', 'api_token' => 'SECRET'], true, 'Updated', $tmpAudit);
+$audRows = \LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::recentForDevice(42, 10, $tmpAudit);
+ok(count($audRows) === 1
+    && $audRows[0]['username'] === 'alice'
+    && $audRows[0]['action'] === 'rma_update'
+    && ($audRows[0]['after']['serial'] ?? '') === 'NEW'
+    && ! array_key_exists('api_token', $audRows[0]['after']),
+    'WriteAuditStore records user identity, before/after values, strips secrets, and retrieves per-device history');
+@unlink($tmpAudit);
+
+// 7: Safe maintenance & status suppression ownership + concurrency lock.
+require_once __DIR__.'/../src/Services/SuppressionStateStore.php';
+$tmpSup = sys_get_temp_dir().'/nb-test-sup-'.getmypid().'.json';
+@unlink($tmpSup);
+// 7a: Manually muted device (never tracked) must NEVER be unmuted.
+$manualEval = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::clearReason(101, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_STATUS, $tmpSup);
+ok($manualEval['was_owned'] === false && $manualEval['should_unmute'] === false,
+    'SuppressionStateStore never unmutes a manually muted device not owned by the plugin');
+// 7b: Pre-existing manual mute stays protected even if plugin later observes Maintenance status.
+\LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::recordMute(102, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_STATUS, true, ['status' => 'Maintenance'], $tmpSup);
+$preManualClear = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::clearReason(102, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_STATUS, $tmpSup);
+ok($preManualClear['manual_preexisting'] === true && $preManualClear['should_unmute'] === false,
+    'SuppressionStateStore preserves pre-existing manual mutes even after Nautobot status clears');
+// 7c: Multi-reason suppression — clearing maintenance does NOT unmute while status reason remains; clearing last reason DOES unmute.
+\LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::recordMute(103, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_STATUS, false, ['status' => 'Decommissioning'], $tmpSup);
+\LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::recordMute(103, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_MAINTENANCE, true, [], $tmpSup);
+$c1 = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::clearReason(103, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_MAINTENANCE, $tmpSup);
+$c2 = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::clearReason(103, \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::REASON_STATUS, $tmpSup);
+ok($c1['should_unmute'] === false && $c1['remaining_reasons'] === ['nautobot_status']
+    && $c2['should_unmute'] === true && $c2['remaining_reasons'] === [],
+    'SuppressionStateStore keeps alerts muted until all owned suppression reasons clear');
+// 7d: Concurrency lock prevents overlapping sync runs.
+$lockDir = sys_get_temp_dir().'/nb-test-lock-'.getmypid();
+$l1 = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::acquireLock('sync-test', $lockDir);
+$l1Ok = is_resource($l1);
+$l2 = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::acquireLock('sync-test', $lockDir);
+\LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::releaseLock($l1);
+$l3 = \LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::acquireLock('sync-test', $lockDir);
+$l3Ok = is_resource($l3);
+\LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore::releaseLock($l3);
+ok($l1Ok && $l2 === null && $l3Ok,
+    'SuppressionStateStore concurrency lock blocks overlapping sync jobs and releases cleanly');
+@unlink($tmpSup);
+@unlink($lockDir.'/sync-test.lock');
+@rmdir($lockDir);
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

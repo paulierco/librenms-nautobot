@@ -6,11 +6,18 @@ return [
     // Base URL of your Nautobot instance (e.g. https://nautobot.example.com).
     'url' => rtrim((string) env('NAUTOBOT_URL', ''), '/'),
 
-    // Nautobot API token (read-only token is sufficient).
+    // Nautobot API token (read-only token is sufficient for viewing).
     'token' => (string) env('NAUTOBOT_TOKEN', ''),
+
+    // Optional dedicated read-write Nautobot API token used exclusively for POST/PATCH/DELETE write operations.
+    // When empty, falls back to NAUTOBOT_TOKEN.
+    'write_token' => (string) env('NAUTOBOT_WRITE_TOKEN', ''),
 
     // Set to false in labs with self-signed TLS certificates.
     'verify_ssl' => filter_var(env('NAUTOBOT_VERIFY_SSL', true), FILTER_VALIDATE_BOOL),
+
+    // Optional path to a custom internal CA certificate bundle (PEM) for verifying Nautobot TLS.
+    'ca_bundle' => (string) env('NAUTOBOT_CA_BUNDLE', ''),
 
     // HTTP timeout in seconds per Nautobot API request.
     'timeout' => max(2, min(30, (int) env('NAUTOBOT_TIMEOUT', 8))),

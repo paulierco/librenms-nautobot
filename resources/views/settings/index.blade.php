@@ -20,40 +20,55 @@
             <form method="POST" action="{{ route('nautobot.settings.save') }}" id="nb-settings-form">
                 @csrf
                 <div class="row">
-                    <div class="col-md-7">
+                    <div class="col-md-4">
                         <div class="form-group">
                             <label for="nb-url">Nautobot Base URL</label>
                             <input type="url" class="form-control" id="nb-url" name="url" value="{{ $settings['url'] ?? '' }}" placeholder="https://nautobot.example.com" required>
                         </div>
                     </div>
-                    <div class="col-md-5">
+                    <div class="col-md-4">
                         <div class="form-group">
-                            <label for="nb-token">API Token (encrypted at rest)</label>
+                            <label for="nb-token">Read-Only API Token (encrypted at rest)</label>
                             <input type="password" class="form-control" id="nb-token" name="token" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_token']) ? '•••••••• (saved in DB — leave blank to keep)' : (!empty($settings['token']) ? 'Using NAUTOBOT_TOKEN from .env' : 'Paste Nautobot API token') }}">
                             @if(!empty($settings['has_db_token']))
                                 <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_token" value="1"> Clear saved DB token (fall back to .env)</label>
                             @endif
                         </div>
                     </div>
+                    <div class="col-md-4">
+                        <div class="form-group">
+                            <label for="nb-write-token">Write API Token <small class="text-muted">(optional, encrypted)</small></label>
+                            <input type="password" class="form-control" id="nb-write-token" name="write_token" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_write_token']) ? '•••••••• (dedicated write token saved)' : (!empty($settings['write_token']) ? 'Using NAUTOBOT_WRITE_TOKEN from .env' : 'Optional — falls back to Read token') }}">
+                            @if(!empty($settings['has_db_write_token']))
+                                <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_write_token" value="1"> Clear saved write token</label>
+                            @endif
+                        </div>
+                    </div>
                 </div>
 
                 <div class="row">
-                    <div class="col-md-3">
+                    <div class="col-md-2">
                         <div class="form-group">
                             <label for="nb-timeout">HTTP Timeout (s)</label>
                             <input type="number" class="form-control" id="nb-timeout" name="timeout" min="2" max="30" value="{{ $settings['timeout'] ?? 8 }}">
                         </div>
                     </div>
-                    <div class="col-md-3">
+                    <div class="col-md-2">
                         <div class="form-group">
                             <label for="nb-ttl">Cache TTL (s)</label>
                             <input type="number" class="form-control" id="nb-ttl" name="cache_ttl" min="0" max="3600" value="{{ $settings['cache_ttl'] ?? 60 }}">
                         </div>
                     </div>
-                    <div class="col-md-6">
-                        <div class="form-group" style="margin-top:24px">
-                            <label style="margin-right:16px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS Certificate</label>
-                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (Nautobot 2.x &amp; 3.x, auto-fallback to REST)</label>
+                    <div class="col-md-4">
+                        <div class="form-group">
+                            <label for="nb-ca-bundle">Custom CA Bundle Path <small class="text-muted">(PEM, optional)</small></label>
+                            <input type="text" class="form-control" id="nb-ca-bundle" name="ca_bundle" value="{{ $settings['ca_bundle'] ?? '' }}" placeholder="/etc/ssl/certs/internal-ca.pem">
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="form-group" style="margin-top:22px">
+                            <label style="margin-right:12px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS</label>
+                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> GraphQL Mode</label>
                         </div>
                     </div>
                 </div>

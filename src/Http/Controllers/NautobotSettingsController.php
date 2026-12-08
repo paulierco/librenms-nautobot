@@ -55,8 +55,9 @@ final class NautobotSettingsController
             ? filter_var($request->input('verify_ssl'), FILTER_VALIDATE_BOOL)
             : (bool) ($current['verify_ssl'] ?? true);
         $timeout = (int) $request->input('timeout', $current['timeout'] ?? 8);
+        $caBundle = trim((string) $request->input('ca_bundle', $current['ca_bundle'] ?? ''));
 
-        $client = new NautobotClient($url, $token, $verifySsl, max(2, min(30, $timeout)));
+        $client = new NautobotClient($url, $token, $verifySsl, max(2, min(30, $timeout)), null, null, $caBundle);
         $res = $client->testConnection();
 
         return response()->json($res, $res['ok'] ? 200 : 502);

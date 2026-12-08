@@ -23,7 +23,9 @@ class NautobotClient
 
     private string $baseUrl;
     private string $token;
+    private string $writeToken;
     private bool $verifySsl;
+    private string $caBundle;
     private int $timeout;
     private int $connectTimeout;
 
@@ -33,12 +35,41 @@ class NautobotClient
         ?bool $verifySsl = null,
         ?int $timeout = null,
         ?int $connectTimeout = null,
+        ?string $writeToken = null,
+        ?string $caBundle = null,
     ) {
         $this->baseUrl = rtrim($baseUrl ?? (string) SettingsStore::get('url', ''), '/');
         $this->token = trim($token ?? (string) SettingsStore::get('token', ''));
+        $this->writeToken = trim($writeToken ?? (string) SettingsStore::get('write_token', ''));
         $this->verifySsl = $verifySsl ?? (bool) SettingsStore::get('verify_ssl', true);
+        $this->caBundle = trim($caBundle ?? (string) SettingsStore::get('ca_bundle', ''));
         $this->timeout = $timeout ?? (int) SettingsStore::get('timeout', 8);
         $this->connectTimeout = $connectTimeout ?? min($this->timeout, (int) config('nautobot.connect_timeout', 4));
+    }
+
+    /** Effective token for write operations (uses dedicated NAUTOBOT_WRITE_TOKEN when configured, else read token). */
+    public function writeToken(): string
+    {
+        return $this->writeToken !== '' ? $this->writeToken : $this->token;
+    }
+
+    /** Whether a separate write API token is configured. */
+    public function hasDedicatedWriteToken(): bool
+    {
+        return $this->writeToken !== '' && $this->writeToken !== $this->token;
+    }
+
+    /** Effective Guzzle TLS `verify` option: false, custom CA PEM path, or true. */
+    public function effectiveVerifyOption(): bool|string
+    {
+        if (! $this->verifySsl) {
+            return false;
+        }
+        if ($this->caBundle !== '' && is_file($this->caBundle) && is_readable($this->caBundle)) {
+            return $this->caBundle;
+        }
+
+        return true;
     }
 
     public function isConfigured(): bool
@@ -76,7 +107,7 @@ class NautobotClient
             try {
                 $resp = Http::connectTimeout($this->connectTimeout)
                     ->timeout($this->timeout)
-                    ->withOptions(['verify' => $this->verifySsl])
+                    ->withOptions(['verify' => $this->effectiveVerifyOption()])
                     ->withHeaders([
                         'Authorization' => 'Token '.$this->token,
                         'Accept' => 'application/json',
@@ -251,9 +282,9 @@ class NautobotClient
         try {
             $resp = Http::connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl])
+                ->withOptions(['verify' => $this->effectiveVerifyOption()])
                 ->withHeaders([
-                    'Authorization' => 'Token '.$this->token,
+                    'Authorization' => 'Token '.$this->writeToken(),
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json',
                     'X-Request-ID' => self::newCorrelationId(),
@@ -290,9 +321,9 @@ class NautobotClient
         $url = $this->baseUrl.'/'.ltrim($path, '/');
         try {
             $resp = Http::timeout(max($this->timeout, 20))
-                ->withOptions(['verify' => $this->verifySsl])
+                ->withOptions(['verify' => $this->effectiveVerifyOption()])
                 ->withHeaders([
-                    'Authorization' => 'Token '.$this->token,
+                    'Authorization' => 'Token '.$this->writeToken(),
                     'Accept' => 'application/json',
                 ])
                 ->attach($fileField, $fileContents, $fileName)
@@ -328,9 +359,9 @@ class NautobotClient
         try {
             $resp = Http::connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl])
+                ->withOptions(['verify' => $this->effectiveVerifyOption()])
                 ->withHeaders([
-                    'Authorization' => 'Token '.$this->token,
+                    'Authorization' => 'Token '.$this->writeToken(),
                     'Accept' => 'application/json',
                     'X-Request-ID' => self::newCorrelationId(),
                 ])
@@ -683,19 +714,20 @@ class NautobotClient
      * @param array<string, mixed> $payload
      * @return array{ok:bool,status:int,data:mixed,error:string|null}
      */
-    public function post(string $path, array $payload = []): array
+    public function post(string $path, array $payload = [], bool $useWriteToken = true): array
     {
         if (! $this->isConfigured()) {
             return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot URL or API token is not configured.'];
         }
 
         $url = $this->baseUrl.'/'.ltrim($path, '/');
+        $tok = $useWriteToken ? $this->writeToken() : $this->token;
         try {
             $resp = Http::connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl])
+                ->withOptions(['verify' => $this->effectiveVerifyOption()])
                 ->withHeaders([
-                    'Authorization' => 'Token '.$this->token,
+                    'Authorization' => 'Token '.$tok,
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json',
                     'X-Request-ID' => self::newCorrelationId(),
@@ -738,7 +770,7 @@ class NautobotClient
 
         try {
             $resp = Http::timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl, 'allow_redirects' => false, 'stream' => true])
+                ->withOptions(['verify' => $this->effectiveVerifyOption(), 'allow_redirects' => false, 'stream' => true])
                 ->withHeaders(['Authorization' => 'Token '.$this->token])
                 ->get($url);
 
@@ -802,7 +834,7 @@ class NautobotClient
         $res = $this->post('/api/graphql/', [
             'query' => $query,
             'variables' => $variables === [] ? new \stdClass() : $variables,
-        ]);
+        ], false);
         if (! $res['ok'] || ! is_array($res['data'])) {
             return ['ok' => false, 'data' => null, 'error' => $res['error'] ?? 'GraphQL request failed'];
         }
