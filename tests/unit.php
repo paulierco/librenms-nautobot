@@ -781,6 +781,31 @@ ok(count($devSpof) === 2
     && $fleetSpof['findings'][0]['target'] === 'Mexico',
     'NautobotDataService detects single-PDU, single-uplink, and single-WAN SPOFs');
 
+// 3.9: Device 360° context-aware deep links (auto-detected plugins + ServiceNow/AI templates).
+$GLOBALS['nb_cfg']['nautobot.servicenow_url'] = 'https://snow.example.com/ci?name={hostname}';
+$GLOBALS['nb_cfg']['nautobot.ai_url'] = '/plugin/ai?device={device_id}';
+SettingsStore::clearMemo();
+$d360 = NautobotDataService::buildDevice360Links(
+    (object) ['device_id' => 7, 'hostname' => 'switch0-7.bocsig', 'ip' => '10.0.0.7', 'serial' => 'SN7'],
+    ['id' => 'uuid-7', 'ui_url' => 'https://nb.local/dcim/devices/uuid-7/'],
+    ['overview', 'showconfig', 'graylog', 'akvorado', 'ssh', 'automation', 'latency']
+);
+$d360Labels = array_column($d360, 'label');
+ok(in_array('LibreNMS', $d360Labels, true)
+    && in_array('Nautobot', $d360Labels, true)
+    && in_array('Oxidized', $d360Labels, true)
+    && in_array('Graylog', $d360Labels, true)
+    && in_array('Akvorado', $d360Labels, true)
+    && in_array('WebSSH', $d360Labels, true)
+    && in_array('Semaphore', $d360Labels, true)
+    && in_array('MTR / Latency', $d360Labels, true)
+    && in_array('ServiceNow', $d360Labels, true)
+    && in_array('LibreNMS AI', $d360Labels, true),
+    'NautobotDataService::buildDevice360Links builds context-aware links for all installed plugins & external tools');
+$GLOBALS['nb_cfg']['nautobot.servicenow_url'] = '';
+$GLOBALS['nb_cfg']['nautobot.ai_url'] = '';
+SettingsStore::clearMemo();
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

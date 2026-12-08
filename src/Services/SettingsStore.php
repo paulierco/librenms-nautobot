@@ -62,6 +62,9 @@ final class SettingsStore
             'write_notes_fields' => (bool) config('nautobot.write_notes_fields', true),
             'write_contracts_vpn' => (bool) config('nautobot.write_contracts_vpn', true),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
+            'servicenow_url' => (string) config('nautobot.servicenow_url', ''),
+            'ai_url' => (string) config('nautobot.ai_url', ''),
+            'custom_links' => (string) config('nautobot.custom_links', '[]'),
             'has_db_token' => false,
         ];
 
@@ -123,6 +126,11 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
+        foreach (['servicenow_url', 'ai_url', 'custom_links'] as $strKey) {
+            if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
+                $defaults[$strKey] = $stored[$strKey];
+            }
+        }
 
         return self::$memo = $defaults;
     }
@@ -183,6 +191,15 @@ final class SettingsStore
             $next['write_contracts_vpn'] = ! empty($input['write_contracts_vpn']);
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
+            if (array_key_exists('servicenow_url', $input)) {
+                $next['servicenow_url'] = trim((string) $input['servicenow_url']);
+            }
+            if (array_key_exists('ai_url', $input)) {
+                $next['ai_url'] = trim((string) $input['ai_url']);
+            }
+            if (array_key_exists('custom_links', $input)) {
+                $next['custom_links'] = trim((string) $input['custom_links']) ?: '[]';
+            }
 
             if (! empty($input['clear_token'])) {
                 unset($next['token_encrypted']);

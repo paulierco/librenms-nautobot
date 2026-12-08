@@ -26,6 +26,7 @@
     $lldpAudit = $data['lldpAudit'] ?? ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []];
     $hwReplacement = $data['hardwareReplacement'] ?? null;
     $resilienceChecks = $data['resilienceChecks'] ?? [];
+    $device360Links = $data['device360Links'] ?? [];
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
@@ -467,6 +468,26 @@
                         $autoCount = count($jobHistory['items'] ?? []) + count($notes) + count($changes);
                         $gcFailed = !empty($gc['installed']) && ($gc['compliant'] === false);
                     @endphp
+                    {{-- 3.9 Device 360° Troubleshooting Strip --}}
+                    @if(count($device360Links) > 0)
+                        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 12px;padding:7px 10px;border:1px solid var(--nb-border);border-radius:8px;background:var(--nb-card)">
+                            <span style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;letter-spacing:.03em;margin-right:4px">
+                                <i class="fa fa-compass"></i> Device 360°:
+                            </span>
+                            @foreach($device360Links as $dl)
+                                <a href="{{ $dl['external'] ? $dl['url'] : url($dl['url']) }}"
+                                   @if($dl['external']) target="_blank" rel="noopener" @endif
+                                   title="{{ $dl['context'] }}"
+                                   class="btn btn-default btn-xs"
+                                   style="display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 9px">
+                                    <i class="fa {{ $dl['icon'] }}"></i>
+                                    <span>{{ $dl['label'] }}</span>
+                                    @if($dl['external'])<span style="opacity:.6;font-size:10px">↗</span>@endif
+                                </a>
+                            @endforeach
+                        </div>
+                    @endif
+
                     <div class="nb-subtabs" role="tablist" aria-label="Nautobot sections">
                         <button type="button" class="nb-subtab is-active" data-nb-tab="overview">
                             <i class="fa fa-server"></i> Overview &amp; Rack

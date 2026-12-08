@@ -21,6 +21,11 @@ return [
     // Optional JSON status reconciliation matrix mapping lowercase Nautobot status -> 'ok'|'info'|'warning'|'danger' when LibreNMS sees device UP.
     'status_matrix' => (string) env('NAUTOBOT_STATUS_MATRIX', ''),
 
+    // Optional external deep-link templates for Device 360° bar ({hostname}, {short_hostname}, {ip}, {serial}, {device_id}, {nautobot_id}).
+    'servicenow_url' => (string) env('NAUTOBOT_SERVICENOW_URL', ''),
+    'ai_url' => (string) env('NAUTOBOT_AI_URL', ''),
+    'custom_links' => (string) env('NAUTOBOT_CUSTOM_LINKS', '[]'),
+
     // Cache TTL in seconds for Nautobot device/fleet responses (0 to disable).
     'cache_ttl' => max(0, min(3600, (int) env('NAUTOBOT_CACHE_TTL', 60))),
 

@@ -1067,6 +1067,7 @@ final class NautobotDataService
             'lldpAudit' => ! empty($cables['enabled']) ? $this->buildLldpCableAudit($lnmsDevice, $cables['items']) : ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []],
             'hardwareReplacement' => self::detectHardwareReplacement($nb, $lnmsDevice, $vcPeers),
             'resilienceChecks' => self::evaluateDeviceResilience($cables['items'] ?? [], $powerPorts, $lnmsDevice),
+            'device360Links' => self::buildDevice360Links($lnmsDevice, $nb),
             'goldenConfig' => $goldenConfig,
             'lifecycle' => $lifecycle,
             'drift' => $drift,
@@ -5241,6 +5242,144 @@ GQL;
         }
 
         return $checks;
+    }
+
+    /**
+     * 3.9 Device 360° View: build context-aware deep links to installed LibreNMS plugins/tabs
+     * (Oxidized, Graylog, Akvorado, WebSSH, Semaphore/Automation, Latency/MTR, NAC) plus
+     * optional external tools (ServiceNow, LibreNMS AI, custom URL templates).
+     *
+     * @param array<string, mixed> $nbDevice
+     * @param list<string>|null    $availableTabs Optional override of installed LibreNMS tab slugs (for testing)
+     * @return list<array{label:string,context:string,icon:string,url:string,external:bool}>
+     */
+    public static function buildDevice360Links(object $lnmsDevice, array $nbDevice = [], ?array $availableTabs = null): array
+    {
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        $hostname = trim((string) ($lnmsDevice->hostname ?? ''));
+        $shortHost = str_contains($hostname, '.') ? explode('.', $hostname, 2)[0] : $hostname;
+        $ip = DeviceMatcher::extractIp($lnmsDevice) ?? '';
+        $serial = trim((string) ($lnmsDevice->serial ?? ($nbDevice['serial'] ?? '')));
+        $nbId = (string) ($nbDevice['id'] ?? '');
+        $location = (string) ($nbDevice['location'] ?? '');
+
+        $tabs = $availableTabs;
+        if ($tabs === null) {
+            $tabs = [];
+            if (class_exists(\App\View\Components\Device\PageTabs::class) && property_exists(\App\View\Components\Device\PageTabs::class, 'tabsClasses')) {
+                $tabs = array_keys(\App\View\Components\Device\PageTabs::$tabsClasses);
+            }
+        }
+        $tabSet = array_fill_keys(array_map('strtolower', $tabs), true);
+
+        $links = [];
+        if ($deviceId > 0) {
+            $links[] = [
+                'label' => 'LibreNMS',
+                'context' => 'Health, alerts & metrics',
+                'icon' => 'fa-heartbeat',
+                'url' => '/device/device='.$deviceId.'/tab=overview/',
+                'external' => false,
+            ];
+        }
+        if (! empty($nbDevice['ui_url'])) {
+            $links[] = [
+                'label' => 'Nautobot',
+                'context' => 'Intended state & physical infrastructure',
+                'icon' => 'fa-sitemap',
+                'url' => (string) $nbDevice['ui_url'],
+                'external' => true,
+            ];
+        }
+
+        // Map installed LibreNMS device tabs to context-aware 360° links.
+        $pluginTabMap = [
+            'showconfig' => ['label' => 'Oxidized', 'context' => 'Configuration & change history', 'icon' => 'fa-file-code-o'],
+            'graylog' => ['label' => 'Graylog', 'context' => 'Device logs', 'icon' => 'fa-align-left'],
+            'akvorado' => ['label' => 'Akvorado', 'context' => 'Traffic flows', 'icon' => 'fa-area-chart'],
+            'ssh' => ['label' => 'WebSSH', 'context' => 'Direct troubleshooting', 'icon' => 'fa-terminal'],
+            'automation' => ['label' => 'Semaphore', 'context' => 'Automation playbooks', 'icon' => 'fa-cogs'],
+            'latency' => ['label' => 'MTR / Latency', 'context' => 'Network path diagnostics', 'icon' => 'fa-tachometer'],
+            'nac' => ['label' => 'NAC', 'context' => 'Network access control', 'icon' => 'fa-lock'],
+        ];
+        if ($deviceId > 0) {
+            foreach ($pluginTabMap as $slug => $meta) {
+                if (isset($tabSet[$slug])) {
+                    $links[] = [
+                        'label' => $meta['label'],
+                        'context' => $meta['context'],
+                        'icon' => $meta['icon'],
+                        'url' => '/device/device='.$deviceId.'/tab='.$slug.'/',
+                        'external' => false,
+                    ];
+                }
+            }
+        }
+
+        $vars = [
+            '{hostname}' => rawurlencode($hostname),
+            '{short_hostname}' => rawurlencode($shortHost),
+            '{ip}' => rawurlencode($ip),
+            '{serial}' => rawurlencode($serial),
+            '{device_id}' => (string) $deviceId,
+            '{nautobot_id}' => rawurlencode($nbId),
+            '{location}' => rawurlencode($location),
+        ];
+        $expand = static function (string $tpl) use ($vars): string {
+            $url = strtr(trim($tpl), $vars);
+            if ($url === '' || ! preg_match('/\A(?:https?:\/\/|\/)/i', $url)) {
+                return '';
+            }
+
+            return $url;
+        };
+
+        $snowTpl = (string) SettingsStore::get('servicenow_url', '');
+        if ($snowTpl !== '' && ($u = $expand($snowTpl)) !== '') {
+            $links[] = [
+                'label' => 'ServiceNow',
+                'context' => 'Incidents & changes',
+                'icon' => 'fa-ticket',
+                'url' => $u,
+                'external' => str_starts_with(strtolower($u), 'http'),
+            ];
+        }
+
+        $aiTpl = (string) SettingsStore::get('ai_url', '');
+        if ($aiTpl !== '' && ($u = $expand($aiTpl)) !== '') {
+            $links[] = [
+                'label' => 'LibreNMS AI',
+                'context' => 'Correlated investigation',
+                'icon' => 'fa-magic',
+                'url' => $u,
+                'external' => str_starts_with(strtolower($u), 'http'),
+            ];
+        }
+
+        $customJson = trim((string) SettingsStore::get('custom_links', '[]'));
+        if ($customJson !== '' && $customJson !== '[]') {
+            $decoded = json_decode($customJson, true);
+            if (is_array($decoded)) {
+                foreach ($decoded as $cl) {
+                    if (! is_array($cl) || empty($cl['label']) || empty($cl['url'])) {
+                        continue;
+                    }
+                    $u = $expand((string) $cl['url']);
+                    if ($u === '') {
+                        continue;
+                    }
+                    $links[] = [
+                        'label' => trim((string) $cl['label']),
+                        'context' => trim((string) ($cl['context'] ?? 'External tool')),
+                        'icon' => preg_replace('/[^a-z0-9-]/i', '', (string) ($cl['icon'] ?? 'fa-external-link')) ?: 'fa-external-link',
+                        'url' => $u,
+                        'external' => str_starts_with(strtolower($u), 'http'),
+                    ];
+                }
+            }
+        }
+
+        return $links;
     }
 
     public static function formatKbps(int $kbps): string

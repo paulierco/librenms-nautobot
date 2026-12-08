@@ -115,6 +115,23 @@
                     </div>
                 </div>
 
+                <div class="row" style="margin-top:6px">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-snow-url">Device 360° — ServiceNow URL Template (optional)</label>
+                            <input type="text" class="form-control input-sm" id="nb-snow-url" name="servicenow_url" value="{{ $settings['servicenow_url'] ?? '' }}" placeholder="https://instance.service-now.com/nav_to.do?uri=task_list.do?sysparm_query=cmdb_ci.name={hostname}">
+                            <small class="text-muted">Placeholders: <code>{hostname}</code>, <code>{short_hostname}</code>, <code>{ip}</code>, <code>{serial}</code>, <code>{device_id}</code>, <code>{nautobot_id}</code>.</small>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-ai-url">Device 360° — LibreNMS AI / Investigation URL Template (optional)</label>
+                            <input type="text" class="form-control input-sm" id="nb-ai-url" name="ai_url" value="{{ $settings['ai_url'] ?? '' }}" placeholder="/plugin/ai?device={device_id}">
+                            <small class="text-muted">Installed LibreNMS tabs (Oxidized, Graylog, Akvorado, WebSSH, Semaphore, Latency/MTR, NAC) are detected automatically.</small>
+                        </div>
+                    </div>
+                </div>
+
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                     <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save Settings</button>
                     <button type="button" class="btn btn-default" id="nb-test-btn"><i class="fa fa-plug"></i> Test Connection</button>
