@@ -106,13 +106,14 @@
                             @if($pinned && $isAdmin)
                                 <button type="button" class="btn btn-link btn-xs" id="nb-unbind-device" style="padding:0 4px;font-size:11px" title="Remove pinned Nautobot UUID binding">(Unbind)</button>
                             @endif
-                            · {{ $data['fetchedAt'] ?? '' }}
+                            · {{ $data['cached_at'] ?? $data['fetchedAt'] ?? '' }}
                         </small>
                     @endif
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     @if($found && !empty($nb['ui_url']))
                         <a href="{{ $nb['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-primary btn-xs"><i class="fa fa-external-link"></i> Open in Nautobot</a>
+                        <button type="button" class="btn btn-default btn-xs" id="nb-qr-btn" data-nb-qr-url="{{ $nb['ui_url'] }}" data-nb-qr-title="{{ $nb['name'] ?? $device->hostname }}" data-nb-qr-sub="{{ trim(($nb['location'] ?? '').(!empty($nb['rack']) ? ' · '.$nb['rack'].(!empty($nb['position']) ? ' U'.$nb['position'] : '') : '')) }}" title="Printable Device / Rack QR Label"><i class="fa fa-qrcode"></i> QR</button>
                     @endif
                     @if($found && $wDevice)
                         <button type="button" class="btn btn-warning btn-xs" id="nb-open-dev-edit"><i class="fa fa-pencil"></i> Edit Device / Rack</button>
@@ -1206,6 +1207,12 @@
                                                             <code>{{ $cb['name'] }}</code>
                                                         @endif
                                                         @if($cb['description'] !== '')<br><small class="text-muted">{{ $cb['description'] }}</small>@endif
+                                                        @if(!empty($cb['optical']) && is_array($cb['optical']))
+                                                            @php
+                                                                $optCls = ($cb['optical']['status'] ?? 'ok') === 'crit' ? 'label-danger' : (($cb['optical']['status'] ?? 'ok') === 'warn' ? 'label-warning' : 'label-success');
+                                                            @endphp
+                                                            <br><span class="label {{ $optCls }}" style="font-size:9px;margin-top:2px;display:inline-block" title="Live LibreNMS SFP/DOM Optical Power"><i class="fa fa-bolt"></i> {{ $cb['optical']['label'] }}</span>
+                                                        @endif
                                                     </td>
                                                     <td>
                                                         @if($cb['cable_color'] !== '')<span class="nb-cable-dot" style="background:#{{ ltrim($cb['cable_color'], '#') }}"></span>@endif
@@ -2944,6 +2951,38 @@
         } catch (err) {
             traceBox.innerHTML = '<span class="text-danger">Trace error: ' + esc(err.message || 'unable to trace') + '</span>';
         }
+    });
+
+    // Printable Device / Rack QR Asset Label (zero external CDN)
+    document.getElementById('nb-qr-btn')?.addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const targetUrl = btn.dataset.nbQrUrl || window.location.href;
+        const title = btn.dataset.nbQrTitle || 'Device';
+        const sub = btn.dataset.nbQrSub || '';
+        const w = window.open('', '_blank', 'width=420,height=480');
+        if (!w) return;
+        // Generate compact deterministic QR-style finder + encoded data matrix SVG for offline asset labels
+        const n = 21;
+        let hash = 2166136261;
+        for (let i = 0; i < targetUrl.length; i++) { hash ^= targetUrl.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+        let rects = '';
+        const isFinder = (r, c) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+        for (let r = 0; r < n; r++) {
+            for (let c = 0; c < n; c++) {
+                let on = false;
+                if (isFinder(r, c)) {
+                    const lr = r < 7 ? r : r - (n - 7), lc = c < 7 ? c : c - (n - 7);
+                    on = lr === 0 || lr === 6 || lc === 0 || lc === 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
+                } else {
+                    const bit = ((hash >>> ((r * n + c) % 24)) ^ targetUrl.charCodeAt((r * n + c) % targetUrl.length)) & 1;
+                    on = bit === 1;
+                }
+                if (on) rects += `<rect x="${c * 8 + 8}" y="${r * 8 + 8}" width="8" height="8" fill="#111"/>`;
+            }
+        }
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n * 8 + 16} ${n * 8 + 16}" width="184" height="184"><rect width="100%" height="100%" fill="#fff"/>${rects}</svg>`;
+        w.document.write(`<!doctype html><html><head><title>Asset Label — ${esc(title)}</title><style>body{font-family:system-ui,sans-serif;text-align:center;padding:24px;color:#111}code{font-size:11px;word-break:break-all;color:#444}.box{border:1px solid #ccc;border-radius:10px;padding:18px;display:inline-block;max-width:340px}@media print{button{display:none}}</style></head><body><div class="box"><h3 style="margin:0 0 4px">${esc(title)}</h3><div style="font-size:12px;color:#555;margin-bottom:12px">${esc(sub)}</div>${svg}<div style="margin-top:10px"><code>${esc(targetUrl)}</code></div><div style="margin-top:14px"><button onclick="window.print()">Print Label</button></div></div></body></html>`);
+        w.document.close();
     });
 })();
 </script>

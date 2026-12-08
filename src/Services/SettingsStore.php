@@ -37,6 +37,7 @@ final class SettingsStore
             'write_token' => trim((string) config('nautobot.write_token', '')),
             'verify_ssl' => (bool) config('nautobot.verify_ssl', true),
             'ca_bundle' => trim((string) config('nautobot.ca_bundle', '')),
+            'webhook_secret' => trim((string) config('nautobot.webhook_secret', '')),
             'timeout' => (int) config('nautobot.timeout', 8),
             'cache_ttl' => (int) config('nautobot.cache_ttl', 60),
             'use_graphql' => (bool) config('nautobot.use_graphql', false),
@@ -136,7 +137,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'webhook_secret'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -212,6 +213,9 @@ final class SettingsStore
             }
             if (array_key_exists('ca_bundle', $input)) {
                 $next['ca_bundle'] = trim((string) $input['ca_bundle']);
+            }
+            if (array_key_exists('webhook_secret', $input)) {
+                $next['webhook_secret'] = trim((string) $input['webhook_secret']);
             }
 
             if (! empty($input['clear_token'])) {

@@ -50,6 +50,7 @@ final class NautobotDataService
             try {
                 $cached = Cache::get($cacheKey);
                 if (is_array($cached)) {
+                    ApiMetricsStore::recordCache(true);
                     $cached['write_audit'] = WriteAuditStore::recentForDevice($deviceId, 20);
 
                     return $cached;
@@ -58,7 +59,9 @@ final class NautobotDataService
             }
         }
 
+        ApiMetricsStore::recordCache(false);
         $data = $this->loadDeviceUncached($lnmsDevice);
+        $data['cached_at'] = gmdate('Y-m-d H:i:s').' UTC';
         if (! empty($data['error']) && class_exists(Cache::class)) {
             try {
                 $stale = Cache::get($staleKey);
@@ -4478,12 +4481,18 @@ GQL;
      */
     private function enrichCablesWithLocalLinks(array $items, int $localDeviceId = 0): array
     {
+        $opticalSensors = $localDeviceId > 0 ? self::loadDeviceOpticalSensors($localDeviceId) : [];
+
         foreach ($items as &$item) {
             $item['local_port_url'] = '';
+            $item['optical'] = null;
             if ($localDeviceId > 0 && ! empty($item['name'])) {
                 $localPortId = self::lookupLocalPortId($localDeviceId, (string) $item['name']);
                 if ($localPortId !== null) {
                     $item['local_port_url'] = '/device/device='.$localDeviceId.'/tab=port/port='.$localPortId.'/';
+                }
+                if ($opticalSensors !== []) {
+                    $item['optical'] = self::matchOpticalSensorsToPort((string) $item['name'], $opticalSensors);
                 }
             }
             $item['remote_device_name'] = '';
@@ -4504,6 +4513,130 @@ GQL;
         unset($item);
 
         return $items;
+    }
+
+    /**
+     * Load optical transceiver (dBm) sensors for a LibreNMS device in a single lightweight query.
+     *
+     * @return list<array{descr:string,current:float,low_limit:?float,low_warn:?float}>
+     */
+    private static function loadDeviceOpticalSensors(int $deviceId): array
+    {
+        if ($deviceId <= 0 || ! class_exists(\App\Models\Sensor::class)) {
+            return [];
+        }
+        try {
+            $rows = \App\Models\Sensor::query()
+                ->where('device_id', $deviceId)
+                ->where('sensor_class', 'dbm')
+                ->where('sensor_deleted', 0)
+                ->get(['sensor_descr', 'sensor_current', 'sensor_limit_low', 'sensor_limit_low_warn']);
+            $out = [];
+            foreach ($rows as $r) {
+                if (! is_numeric($r->sensor_current ?? null)) {
+                    continue;
+                }
+                $out[] = [
+                    'descr' => (string) ($r->sensor_descr ?? ''),
+                    'current' => (float) $r->sensor_current,
+                    'low_limit' => is_numeric($r->sensor_limit_low ?? null) ? (float) $r->sensor_limit_low : null,
+                    'low_warn' => is_numeric($r->sensor_limit_low_warn ?? null) ? (float) $r->sensor_limit_low_warn : null,
+                ];
+            }
+
+            return $out;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Match LibreNMS dBm optical power sensors (TX/RX) to a Nautobot interface name.
+     *
+     * @param list<array{descr:string,current:float,low_limit:?float,low_warn:?float}> $sensors
+     * @return array{tx:?float,rx:?float,status:string,label:string}|null
+     */
+    public static function matchOpticalSensorsToPort(string $ifName, array $sensors): ?array
+    {
+        $canon = static function (string $s): string {
+            $s = strtolower(trim($s));
+            $map = [
+                'twentyfivegige' => 'twe',
+                'hundredgige' => 'hu',
+                'fortygige' => 'fo',
+                'tengigabitethernet' => 'te',
+                'gigabitethernet' => 'gi',
+                'fastethernet' => 'fa',
+                'ethernet' => 'et',
+            ];
+            foreach ($map as $long => $short) {
+                $s = str_replace($long, $short, $s);
+            }
+
+            return preg_replace('/\s+/', '', $s) ?? $s;
+        };
+
+        $needle = strtolower(trim($ifName));
+        if ($needle === '' || $sensors === []) {
+            return null;
+        }
+        $normNeedle = $canon($needle);
+        $tx = null;
+        $rx = null;
+        $status = 'ok';
+
+        foreach ($sensors as $s) {
+            $descr = strtolower(trim((string) ($s['descr'] ?? '')));
+            if ($descr === '') {
+                continue;
+            }
+            $firstTok = preg_split('/\s+/', $descr)[0] ?? '';
+            $matches = str_contains($descr, $needle)
+                || ($normNeedle !== '' && str_contains($canon($descr), $normNeedle))
+                || ($normNeedle !== '' && $firstTok !== '' && $canon($firstTok) === $normNeedle);
+            if (! $matches) {
+                continue;
+            }
+            $val = round((float) $s['current'], 1);
+            $isTx = (bool) preg_match('/\b(tx|transmit|output)\b/i', $descr);
+            $isRx = (bool) preg_match('/\b(rx|receive|input)\b/i', $descr);
+            if ($isTx && $tx === null) {
+                $tx = $val;
+            } elseif ($isRx && $rx === null) {
+                $rx = $val;
+            } elseif ($rx === null) {
+                $rx = $val;
+            }
+
+            if ($s['low_limit'] !== null && $val <= (float) $s['low_limit']) {
+                $status = 'crit';
+            } elseif ($s['low_warn'] !== null && $val <= (float) $s['low_warn'] && $status !== 'crit') {
+                $status = 'warn';
+            } elseif ($val <= -25.0) {
+                $status = 'crit';
+            } elseif ($val <= -18.0 && $status !== 'crit') {
+                $status = 'warn';
+            }
+        }
+
+        if ($tx === null && $rx === null) {
+            return null;
+        }
+
+        $parts = [];
+        if ($tx !== null) {
+            $parts[] = 'TX '.$tx;
+        }
+        if ($rx !== null) {
+            $parts[] = 'RX '.$rx;
+        }
+
+        return [
+            'tx' => $tx,
+            'rx' => $rx,
+            'status' => $status,
+            'label' => implode(' / ', $parts).' dBm',
+        ];
     }
 
     /** @return array{device_url:string,port_url:string} */

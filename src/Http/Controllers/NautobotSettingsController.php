@@ -9,6 +9,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
@@ -71,6 +72,76 @@ final class NautobotSettingsController
         $res = $service->listAvailableJobs();
 
         return response()->json($res, $res['ok'] ? 200 : 502);
+    }
+
+    /** Render the API Health & Scalability Dashboard. */
+    public function health(Request $request, NautobotClient $client): mixed
+    {
+        $this->authorizeAdmin($request);
+
+        return view('nautobot::health.index', [
+            'health' => $this->buildHealthPayload($client),
+        ]);
+    }
+
+    /** JSON API Health metrics endpoint for external monitoring & automation. */
+    public function healthJson(Request $request, NautobotClient $client): JsonResponse
+    {
+        $this->authorizeAdmin($request);
+
+        return response()->json($this->buildHealthPayload($client));
+    }
+
+    /** @return array<string, mixed> */
+    private function buildHealthPayload(NautobotClient $client): array
+    {
+        $metrics = ApiMetricsStore::summary();
+        $probe = $client->isConfigured() ? $client->testConnection() : [
+            'ok' => false,
+            'version' => '',
+            'latency_ms' => 0,
+            'graphql_ok' => false,
+            'apps' => [],
+            'error' => 'Not configured',
+        ];
+        $circuit = $client->circuitState();
+
+        $unresolvedCount = 0;
+        try {
+            $fleet = Cache::get('nautobot.fleet.overview');
+            if (is_array($fleet) && is_array($fleet['audit'] ?? null)) {
+                $unresolvedCount = count($fleet['audit']['shadow_devices'] ?? []) + count($fleet['audit']['ambiguous_matches'] ?? []);
+            }
+        } catch (\Throwable) {
+        }
+
+        return [
+            'configured' => $client->isConfigured(),
+            'base_url' => $client->baseUrl(),
+            'auth_ok' => (bool) ($probe['ok'] ?? false),
+            'error' => $probe['error'] ?? null,
+            'nautobot_version' => (string) ($probe['version'] ?? ''),
+            'probe_latency_ms' => (int) ($probe['latency_ms'] ?? 0),
+            'graphql_ok' => (bool) ($probe['graphql_ok'] ?? false),
+            'installed_apps' => is_array($probe['apps'] ?? null) ? $probe['apps'] : [],
+            'dedicated_write_token' => $client->hasDedicatedWriteToken(),
+            'webhook_enabled' => trim((string) SettingsStore::get('webhook_secret', '')) !== '',
+            'cache_driver' => (string) config('cache.default', 'file'),
+            'cache_ttl' => (int) SettingsStore::get('cache_ttl', 60),
+            'circuit' => $circuit,
+            'metrics' => $metrics,
+            'unresolved_devices' => $unresolvedCount,
+            'freshness_policy' => [
+                ['module' => 'Device mapping', 'recommended' => '15–60 minutes'],
+                ['module' => 'Rack information', 'recommended' => '1 hour'],
+                ['module' => 'Cable documentation', 'recommended' => '15 minutes'],
+                ['module' => 'Contacts', 'recommended' => '1 hour'],
+                ['module' => 'Lifecycle information', 'recommended' => '6–24 hours'],
+                ['module' => 'Compliance status', 'recommended' => '5–15 minutes'],
+                ['module' => 'Active jobs', 'recommended' => '10–30 seconds'],
+                ['module' => 'Maintenance windows', 'recommended' => '1–5 minutes'],
+            ],
+        ];
     }
 
     private function authorizeAdmin(Request $request): void

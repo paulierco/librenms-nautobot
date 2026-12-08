@@ -967,6 +967,43 @@ ok($l1Ok && $l2 === null && $l3Ok,
 @unlink($lockDir.'/sync-test.lock');
 @rmdir($lockDir);
 
+// 8: Performance & Scalability — ApiMetricsStore, NautobotWebhookController HMAC-SHA512, and Optical Power matching.
+require_once __DIR__.'/../src/Services/ApiMetricsStore.php';
+$tmpMet = sys_get_temp_dir().'/nb-test-metrics-'.getmypid().'.json';
+@unlink($tmpMet);
+\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordRequest(120, true, 200, $tmpMet);
+\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordRequest(380, false, 502, $tmpMet);
+\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordCache(true, $tmpMet);
+\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordCache(true, $tmpMet);
+\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordCache(false, $tmpMet);
+\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordSync('fleet_cache', 150, true, $tmpMet);
+$mSum = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::summary($tmpMet);
+ok($mSum['avg_latency_ms'] === 250
+    && $mSum['rpm'] === 2
+    && $mSum['error_count'] === 1
+    && $mSum['cache_hits'] === 2
+    && $mSum['cache_misses'] === 1
+    && $mSum['cache_hit_rate_pct'] === 66.7
+    && $mSum['last_sync_processed'] === 150,
+    'ApiMetricsStore tracks latency, RPM, error count, cache hit rate, and last sync');
+@unlink($tmpMet);
+
+require_once __DIR__.'/../src/Http/Controllers/NautobotWebhookController.php';
+$whBody = '{"event":"updated","model":"cable","data":{"termination_a":{"device":{"name":"core-sw01"}},"termination_b":{"device":{"name":"edge-fw01"}}}}';
+$whSig = hash_hmac('sha512', $whBody, 'top-secret');
+$whNames = \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotWebhookController::extractDeviceNames(json_decode($whBody, true));
+ok(\LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotWebhookController::verifySignature($whBody, $whSig, 'top-secret') === true
+    && \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotWebhookController::verifySignature($whBody, 'bad-sig', 'top-secret') === false
+    && $whNames === ['core-sw01', 'edge-fw01'],
+    'NautobotWebhookController verifies HMAC-SHA512 signatures and extracts affected device names');
+
+$opt = NautobotDataService::matchOpticalSensorsToPort('TenGigabitEthernet1/1/1', [
+    ['descr' => 'Te1/1/1 Transceiver Tx Power', 'current' => -2.14, 'low_limit' => -15.0, 'low_warn' => -10.0],
+    ['descr' => 'Te1/1/1 Transceiver Rx Power', 'current' => -19.5, 'low_limit' => -25.0, 'low_warn' => -18.0],
+]);
+ok($opt !== null && $opt['tx'] === -2.1 && $opt['rx'] === -19.5 && $opt['status'] === 'warn' && str_contains($opt['label'], 'TX -2.1 / RX -19.5 dBm'),
+    'NautobotDataService::matchOpticalSensorsToPort maps LibreNMS TX/RX dBm sensors to fiber cables with health status');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

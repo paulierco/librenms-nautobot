@@ -6,6 +6,7 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong><i class="fa fa-cog"></i> Nautobot Plugin Settings</strong>
             <div style="display:flex;gap:8px">
+                <a href="{{ route('nautobot.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> API Health</a>
                 <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-arrow-left"></i> Back to Overview</a>
             </div>
         </div>
@@ -66,9 +67,17 @@
                         </div>
                     </div>
                     <div class="col-md-4">
-                        <div class="form-group" style="margin-top:22px">
-                            <label style="margin-right:12px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS</label>
-                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> GraphQL Mode</label>
+                        <div class="form-group">
+                            <label for="nb-webhook-secret">Webhook HMAC-SHA512 Secret <small class="text-muted">(optional)</small></label>
+                            <input type="password" class="form-control" id="nb-webhook-secret" name="webhook_secret" value="{{ $settings['webhook_secret'] ?? '' }}" autocomplete="new-password" placeholder="Optional — enables /plugin/nautobot/webhook">
+                        </div>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-12">
+                        <div class="form-group" style="margin-top:0">
+                            <label style="margin-right:16px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS Certificate</label>
+                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (Nautobot 2.x &amp; 3.x, auto-fallback to REST)</label>
                         </div>
                     </div>
                 </div>

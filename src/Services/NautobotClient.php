@@ -104,6 +104,7 @@ class NautobotClient
         $lastStatus = 0;
 
         for ($attempt = 0; $attempt <= self::MAX_GET_RETRIES; $attempt++) {
+            $t0 = microtime(true);
             try {
                 $resp = Http::connectTimeout($this->connectTimeout)
                     ->timeout($this->timeout)
@@ -115,9 +116,11 @@ class NautobotClient
                     ])
                     ->get($url, $query);
 
+                $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
                 $lastStatus = $resp->status();
                 if ($resp->ok()) {
                     $this->recordSuccess();
+                    ApiMetricsStore::recordRequest($elapsedMs, true, $lastStatus);
 
                     return ['ok' => true, 'status' => $lastStatus, 'data' => $resp->json(), 'error' => null];
                 }
@@ -139,6 +142,7 @@ class NautobotClient
                 if ($lastStatus >= 500) {
                     $this->recordFailure($reqId, $path, $lastStatus, $lastError);
                 }
+                ApiMetricsStore::recordRequest($elapsedMs, false, $lastStatus);
 
                 return [
                     'ok' => false,
@@ -147,6 +151,7 @@ class NautobotClient
                     'error' => $lastError,
                 ];
             } catch (Throwable $e) {
+                $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
                 $lastStatus = 0;
                 $lastError = $e->getMessage();
                 if ($attempt < self::MAX_GET_RETRIES) {
@@ -161,6 +166,7 @@ class NautobotClient
                     usleep($delayMs * 1000);
                     continue;
                 }
+                ApiMetricsStore::recordRequest($elapsedMs, false, 0);
                 $this->recordFailure($reqId, $path, 0, $lastError);
             }
         }
@@ -202,6 +208,29 @@ class NautobotClient
         } catch (Throwable) {
             return 'nb-'.substr(md5((string) microtime(true)), 0, 12);
         }
+    }
+
+    /** Return current circuit breaker state for the API Health Dashboard. @return array{open:bool,failures:int,open_until:int} */
+    public function circuitState(): array
+    {
+        if (! class_exists(Cache::class)) {
+            return ['open' => false, 'failures' => 0, 'open_until' => 0];
+        }
+        try {
+            $state = Cache::get(self::CIRCUIT_KEY);
+            if (is_array($state)) {
+                $openUntil = (int) ($state['open_until'] ?? 0);
+
+                return [
+                    'open' => time() < $openUntil,
+                    'failures' => (int) ($state['failures'] ?? 0),
+                    'open_until' => $openUntil,
+                ];
+            }
+        } catch (Throwable) {
+        }
+
+        return ['open' => false, 'failures' => 0, 'open_until' => 0];
     }
 
     private function isCircuitOpen(): bool

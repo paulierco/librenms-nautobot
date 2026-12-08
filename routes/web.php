@@ -6,6 +6,11 @@ use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotDeviceController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotSettingsController;
+use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotWebhookController;
+
+// Nautobot Webhook receiver (HMAC-SHA512 verified via X-Hook-Signature; no session/CSRF middleware).
+Route::post('/plugin/nautobot/webhook', [NautobotWebhookController::class, 'receive'])
+    ->name('nautobot.webhook');
 
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/device/{device}/nautobot', [NautobotDeviceController::class, 'show'])
@@ -15,6 +20,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/device/{device}/nautobot/alert-context', [NautobotDeviceController::class, 'alertContext'])
         ->whereNumber('device')
         ->name('device.nautobot.alert_context');
+
+    Route::get('/device/{device}/nautobot/api', [NautobotDeviceController::class, 'apiShow'])
+        ->whereNumber('device')
+        ->name('device.nautobot.api');
 
     Route::get('/device/{device}/nautobot/trace/{interfaceId}', [NautobotDeviceController::class, 'trace'])
         ->whereNumber('device')
@@ -159,6 +168,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::get('/plugin/nautobot/settings/jobs', [NautobotSettingsController::class, 'listJobs'])
         ->name('nautobot.settings.jobs');
+
+    Route::get('/plugin/nautobot/health', [NautobotSettingsController::class, 'health'])
+        ->name('nautobot.health');
+
+    Route::get('/plugin/nautobot/api/health', [NautobotSettingsController::class, 'healthJson'])
+        ->name('nautobot.api.health');
 
     Route::get('/plugin/nautobot/export-eol', [NautobotOverviewController::class, 'exportEolCsv'])
         ->name('nautobot.export.eol');

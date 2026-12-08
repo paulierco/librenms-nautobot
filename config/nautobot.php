@@ -36,6 +36,9 @@ return [
     // Cache TTL in seconds for Nautobot device/fleet responses (0 to disable).
     'cache_ttl' => max(0, min(3600, (int) env('NAUTOBOT_CACHE_TTL', 60))),
 
+    // Optional HMAC-SHA512 shared secret for Nautobot Webhook cache invalidation (POST /plugin/nautobot/webhook).
+    'webhook_secret' => (string) env('NAUTOBOT_WEBHOOK_SECRET', ''),
+
     // Use Nautobot GraphQL (/api/graphql/) for single-request device loading (falls back to REST on error).
     'use_graphql' => filter_var(env('NAUTOBOT_USE_GRAPHQL', false), FILTER_VALIDATE_BOOL),
 

@@ -36,6 +36,17 @@ final class NautobotDeviceController
         return response()->json($service->buildAlertContext($device));
     }
 
+    /** Read-only Integration REST API endpoint returning normalized Nautobot device context JSON. */
+    public function apiShow(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(NautobotServiceProvider::isEnabled(), 403);
+
+        $ctx = $service->buildDeviceContext($device, $request->boolean('refresh'));
+
+        return response()->json($ctx);
+    }
+
     /** On-demand cable / patch panel trace for an interface UUID on this device. */
     public function trace(Device $device, string $interfaceId, NautobotDataService $service): JsonResponse
     {

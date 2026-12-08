@@ -24,7 +24,7 @@ A native **LibreNMS 26.x** plugin that brings **Nautobot 2.x & 3.x Source-of-Tru
 
 ---
 
-## Feature List (`v1.18.0`)
+## Feature List (`v1.19.0`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -79,7 +79,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.18.0
+./lnms plugin:add community/librenms-nautobot 1.19.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
@@ -109,6 +109,7 @@ NAUTOBOT_TOKEN=<your-read-only-nautobot-api-token>
 # NAUTOBOT_TIMEOUT=8                     # HTTP timeout in seconds (2-30)
 # NAUTOBOT_CONNECT_TIMEOUT=4             # TCP/TLS connect timeout in seconds (1-15)
 # NAUTOBOT_CACHE_TTL=60                  # Cache TTL in seconds (0 to disable)
+# NAUTOBOT_WEBHOOK_SECRET=               # Optional HMAC-SHA512 secret for POST /plugin/nautobot/webhook
 # NAUTOBOT_USE_GRAPHQL=false             # Single-request GraphQL mode (auto-fallback to REST)
 # NAUTOBOT_DEVICE_MAP='{"42":"core-sw01"}'
 
@@ -167,6 +168,9 @@ For webhooks, ServiceNow, Microsoft Teams, or AI troubleshooting workflows, fetc
 ## Optional Artisan Automation Commands
 
 ```bash
+# Pre-warm shared Fleet & Device caches in the background (ideal for cron on distributed installs):
+php artisan nautobot:sync-cache --limit=250
+
 # Sync Nautobot Maintenance-status devices into LibreNMS alert maintenance windows
 # (concurrency-locked, aborts on truncated inventory or >max-changes, tracks ownership):
 php artisan nautobot:sync-maintenance --hours=4 --expire-finished --max-changes=50 --dry-run

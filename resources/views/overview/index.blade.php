@@ -91,6 +91,7 @@
                 @endif
                 <a href="{{ route('nautobot.overview', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
                 @if(!empty($isAdmin))
+                    <a href="{{ route('nautobot.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> API Health</a>
                     <a href="{{ route('nautobot.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog"></i> Settings</a>
                 @endif
             </div>
@@ -270,8 +271,18 @@
                             <option value="status_reconciliation">Lifecycle Status Drift</option>
                         </select>
                     </div>
-                    <div style="display:flex;align-items:flex-end">
-                        <button type="button" class="btn btn-default btn-sm" id="nb-fleet-reset" style="width:100%"><i class="fa fa-times"></i> Reset Filters</button>
+                    <div style="display:flex;align-items:flex-end;gap:4px">
+                        <button type="button" class="btn btn-default btn-sm" id="nb-fleet-reset" style="flex:1"><i class="fa fa-times"></i> Reset</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="nb-fleet-save-preset" title="Save current filter preset"><i class="fa fa-bookmark"></i></button>
+                    </div>
+                    <div>
+                        <label>Saved Presets</label>
+                        <div style="display:flex;gap:4px">
+                            <select class="form-control input-sm" id="nb-fleet-presets" style="flex:1">
+                                <option value="">— Saved Filters —</option>
+                            </select>
+                            <button type="button" class="btn btn-default btn-sm" id="nb-fleet-del-preset" title="Delete selected preset"><i class="fa fa-trash"></i></button>
+                        </div>
                     </div>
                 </div>
 
@@ -810,44 +821,55 @@
     fltBar?.addEventListener('change', applyFleetFilters);
     document.getElementById('nb-fleet-reset')?.addEventListener('click', () => {
         fltBar?.querySelectorAll('[data-nb-flt]').forEach((sel) => { sel.value = ''; });
+        const ps = document.getElementById('nb-fleet-presets');
+        if (ps) ps.value = '';
         applyFleetFilters();
+    });
 
-    // 4.2 Firmware Upgrade Campaign live filter + CSV export
-    function applyFwCampaign() {
-        const q = (document.getElementById('nb-fw-search')?.value || '').trim().toLowerCase();
-        const unapp = !!document.getElementById('nb-fw-unapproved')?.checked;
-        const noMaint = !!document.getElementById('nb-fw-no-maint')?.checked;
-        let visible = 0;
-        document.querySelectorAll('[data-nb-fw-row]').forEach((row) => {
-            let show = true;
-            if (unapp && row.dataset.fwApproved === '1') show = false;
-            if (noMaint && row.dataset.fwMaint === '1') show = false;
-            if (show && q !== '' && !row.textContent.toLowerCase().includes(q)) show = false;
-            row.style.display = show ? '' : 'none';
-            if (show) visible++;
-        });
-        const cntEl = document.getElementById('nb-fw-count');
-        if (cntEl) cntEl.textContent = String(visible);
+    // Saved Fleet Filter Presets (localStorage)
+    const PRESET_KEY = 'librenms_nautobot_fleet_presets_v1';
+    const presetSel = document.getElementById('nb-fleet-presets');
+    function loadPresets() {
+        try { return JSON.parse(localStorage.getItem(PRESET_KEY) || '{}') || {}; } catch (e) { return {}; }
     }
-    document.getElementById('nb-fw-search')?.addEventListener('input', applyFwCampaign);
-    document.getElementById('nb-fw-unapproved')?.addEventListener('change', applyFwCampaign);
-    document.getElementById('nb-fw-no-maint')?.addEventListener('change', applyFwCampaign);
-    document.getElementById('nb-fw-export-csv')?.addEventListener('click', () => {
-        const lines = ['Device,Site,Model,Current_FW,Target_FW'];
-        document.querySelectorAll('[data-nb-fw-row]').forEach((r) => {
-            if (r.style.display === 'none') return;
-            const cells = [r.dataset.fwDevice, r.dataset.fwSite, r.dataset.fwModel, r.dataset.fwCur, r.dataset.fwTgt]
-                .map((v) => '"' + String(v || '').replace(/"/g, '""') + '"');
-            lines.push(cells.join(','));
+    function renderPresets(selected) {
+        if (!presetSel) return;
+        const map = loadPresets();
+        presetSel.innerHTML = '<option value="">— Saved Filters —</option>';
+        Object.keys(map).sort().forEach((name) => {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            if (name === selected) opt.selected = true;
+            presetSel.appendChild(opt);
         });
-        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'nautobot-firmware-campaign.csv';
-        a.click();
+    }
+    document.getElementById('nb-fleet-save-preset')?.addEventListener('click', () => {
+        const name = (window.prompt('Name this fleet filter preset (e.g. "OT Switches Romania"):') || '').trim();
+        if (!name || !fltBar) return;
+        const vals = {};
+        fltBar.querySelectorAll('[data-nb-flt]').forEach((sel) => { if (sel.value) vals[sel.dataset.nbFlt] = sel.value; });
+        const map = loadPresets();
+        map[name] = vals;
+        try { localStorage.setItem(PRESET_KEY, JSON.stringify(map)); } catch (e) {}
+        renderPresets(name);
     });
-    applyFwCampaign();
+    presetSel?.addEventListener('change', () => {
+        const name = presetSel.value;
+        const map = loadPresets();
+        if (!name || !map[name] || !fltBar) return;
+        fltBar.querySelectorAll('[data-nb-flt]').forEach((sel) => { sel.value = map[name][sel.dataset.nbFlt] || ''; });
+        applyFleetFilters();
     });
+    document.getElementById('nb-fleet-del-preset')?.addEventListener('click', () => {
+        const name = presetSel?.value || '';
+        if (!name) return;
+        const map = loadPresets();
+        delete map[name];
+        try { localStorage.setItem(PRESET_KEY, JSON.stringify(map)); } catch (e) {}
+        renderPresets('');
+    });
+    renderPresets('');
     applyFleetFilters();
 
     // 4.2 Firmware Upgrade Campaign live filter + CSV export
