@@ -752,6 +752,35 @@ ok(count($t3['events']) === 2
     && $t5['events'][3]['event'] === 'Connected',
     'TopologyHistoryStore tracks Connected/Peer changed/Neighbor disappeared (2-poll hysteresis)/Restored');
 
+// 3.7: Circuit health & CIR utilization / sizing classification.
+$cUp = NautobotDataService::evaluateCircuitUtilization(1_000_000, 420_000_000.0, 100_000_000.0, true);
+$cCong = NautobotDataService::evaluateCircuitUtilization(200_000, 188_000_000.0, 50_000_000.0, true);
+$cOver = NautobotDataService::evaluateCircuitUtilization(1_000_000, 50_000_000.0, 10_000_000.0, true);
+$cDown = NautobotDataService::evaluateCircuitUtilization(1_000_000, 0.0, 0.0, false);
+ok($cUp['health'] === 'Up' && $cUp['utilization_pct'] === 42
+    && $cCong['health'] === 'Congested' && $cCong['utilization_pct'] === 94
+    && str_contains($cOver['sizing'], 'Oversized')
+    && $cDown['health'] === 'Down',
+    'NautobotDataService::evaluateCircuitUtilization classifies Up, Congested, Oversized, and Down circuits');
+
+// 3.8: Device & Fleet Redundancy / SPOF detection.
+$devSpof = NautobotDataService::evaluateDeviceResilience(
+    [['remote' => 'core-sw01 : 1/1/1'], ['remote' => 'core-sw01 : 1/1/2']],
+    [['peer' => 'pdu-01 : Outlet 1'], ['peer' => 'pdu-01 : Outlet 2']],
+    (object) ['device_id' => 1, 'hostname' => 'access-sw01']
+);
+$fleetSpof = NautobotDataService::buildFleetResilienceAudit(
+    [
+        ['location' => 'Mexico', 'cid' => 'ISP-MX-1', 'provider' => 'Provider C', 'redundant' => false, 'site_circuit_count' => 1, 'url' => ''],
+        ['location' => 'Romania', 'cid' => 'ISP-RO-1', 'provider' => 'Provider A', 'redundant' => true, 'site_circuit_count' => 2, 'url' => ''],
+    ],
+    []
+);
+ok(count($devSpof) === 2
+    && count($fleetSpof['findings']) === 1
+    && $fleetSpof['findings'][0]['target'] === 'Mexico',
+    'NautobotDataService detects single-PDU, single-uplink, and single-WAN SPOFs');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

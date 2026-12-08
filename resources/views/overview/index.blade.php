@@ -10,6 +10,8 @@
     $siteScores = $audit['siteScores'] ?? [];
     $facets = $audit['facets'] ?? [];
     $ambiguousDevices = $audit['ambiguousDevices'] ?? [];
+    $circuitHealth = $fleet['circuitHealth'] ?? [];
+    $resilienceAudit = $fleet['resilienceAudit'] ?? ['findings' => []];
     $filterOpts = $fleet['filterOptions'] ?? ['locations' => [], 'roles' => [], 'tags' => []];
     $selLoc = (string) ($filterLocation ?? '');
     $selRole = (string) ($filterRole ?? '');
@@ -441,6 +443,81 @@
                                 </div>
                             </div>
                         @endif
+                    </div>
+                @endif
+
+                {{-- 3.7 WAN Circuit Health Dashboard --}}
+                @if(count($circuitHealth) > 0)
+                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
+                        <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-globe"></i> WAN Circuit Health Dashboard ({{ count($circuitHealth) }})</h4>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:12px">
+                            @foreach($circuitHealth as $ch)
+                                @php
+                                    $cPct = (int) ($ch['utilization_pct'] ?? 0);
+                                    $cBarCol = $ch['health'] === 'Down' || $ch['health'] === 'Congested' ? '#ef4444' : ($ch['health'] === 'High' ? '#f59e0b' : '#22c55e');
+                                    $cBadge = $ch['health'] === 'Down' || $ch['health'] === 'Congested' ? 'label-danger' : ($ch['health'] === 'High' ? 'label-warning' : ($ch['health'] === 'Up' ? 'label-success' : 'label-default'));
+                                @endphp
+                                <div style="border:1px solid var(--nb-border);border-radius:8px;padding:10px 12px">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px">
+                                        <div>
+                                            @if(!empty($ch['url']))
+                                                <a href="{{ $ch['url'] }}" target="_blank" rel="noopener"><strong>{{ $ch['location'] ? $ch['location'].' — ' : '' }}{{ $ch['cid'] }}</strong></a>
+                                            @else
+                                                <strong>{{ $ch['location'] ? $ch['location'].' — ' : '' }}{{ $ch['cid'] }}</strong>
+                                            @endif
+                                        </div>
+                                        <span class="label {{ $cBadge }}">{{ $ch['health'] }}</span>
+                                    </div>
+                                    <div style="font-size:11px;color:var(--nb-muted);margin-bottom:6px">
+                                        {{ $ch['provider'] }} · {{ $ch['type'] }} · CIR: <strong>{{ $ch['cir_label'] }}</strong>
+                                        @if(!empty($ch['port_url']))
+                                            · <a href="{{ url($ch['port_url']) }}">{{ $ch['device_name'] }}:{{ $ch['port_name'] }}</a>
+                                        @endif
+                                    </div>
+                                    <div class="nb-q-bar-wrap"><div class="nb-q-bar" style="width:{{ $cPct }}%;background:{{ $cBarCol }}"></div></div>
+                                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:5px;flex-wrap:wrap;gap:6px">
+                                        <span><strong>{{ $cPct }}%</strong> utilization ({{ $ch['live_label'] }})</span>
+                                        <span style="display:flex;gap:4px;flex-wrap:wrap">
+                                            <span class="label {{ $ch['redundant'] ? 'label-success' : 'label-warning' }}" style="font-size:10px">{{ $ch['redundant'] ? 'Redundant ('.$ch['site_circuit_count'].')' : 'Single WAN' }}</span>
+                                            @if($ch['sizing'] !== '—' && $ch['sizing'] !== 'Right-sized')
+                                                <span class="label label-default" style="font-size:10px">{{ $ch['sizing'] }}</span>
+                                            @endif
+                                            @if(!empty($ch['maintenance']))
+                                                <span class="label label-warning" style="font-size:10px" title="{{ $ch['maintenance'] }}"><i class="fa fa-wrench"></i> Maint</span>
+                                            @endif
+                                        </span>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
+
+                {{-- 3.8 Network Resilience & Single-Point-of-Failure (SPOF) Audit --}}
+                @if(count($resilienceAudit['findings'] ?? []) > 0)
+                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
+                        <h4 style="font-size:14px;font-weight:700;margin:0 0 8px"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit ({{ count($resilienceAudit['findings']) }} findings)</h4>
+                        <div class="table-responsive">
+                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                <thead><tr><th>SPOF Category</th><th>Target</th><th>Detail</th><th class="text-right">Severity</th></tr></thead>
+                                <tbody>
+                                    @foreach($resilienceAudit['findings'] as $rf)
+                                        <tr>
+                                            <td><strong>{{ $rf['type'] }}</strong></td>
+                                            <td>
+                                                @if(!empty($rf['url']))
+                                                    <a href="{{ str_starts_with($rf['url'], 'http') ? $rf['url'] : url($rf['url']) }}" @if(str_starts_with($rf['url'], 'http')) target="_blank" rel="noopener" @endif><strong>{{ $rf['target'] }}</strong></a>
+                                                @else
+                                                    <strong>{{ $rf['target'] }}</strong>
+                                                @endif
+                                            </td>
+                                            <td>{{ $rf['detail'] }}</td>
+                                            <td class="text-right"><span class="label {{ $rf['severity'] === 'danger' ? 'label-danger' : 'label-warning' }}">{{ ucfirst($rf['severity']) }}</span></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 @endif
 

@@ -25,6 +25,7 @@
     $cables = $data['cables'] ?? ['enabled' => false, 'items' => []];
     $lldpAudit = $data['lldpAudit'] ?? ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []];
     $hwReplacement = $data['hardwareReplacement'] ?? null;
+    $resilienceChecks = $data['resilienceChecks'] ?? [];
     $gc = $data['goldenConfig'] ?? ['enabled' => false, 'installed' => false, 'items' => [], 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0]];
     $dlm = $data['lifecycle'] ?? ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
     $drift = $data['drift'] ?? [];
@@ -309,6 +310,18 @@
                                 @endforeach
                             </ul>
                             <div id="nb-drift-msg" style="font-size:11px;margin-top:4px" hidden></div>
+                        </div>
+                    @endif
+
+                    {{-- 3.8 Device Redundancy & SPOF Checks --}}
+                    @if(count($resilienceChecks) > 0)
+                        <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                            <strong><i class="fa fa-shield"></i> Redundancy &amp; SPOF Checks ({{ count($resilienceChecks) }}):</strong>
+                            <ul style="margin:4px 0 0 18px;padding:0">
+                                @foreach($resilienceChecks as $rc)
+                                    <li><strong>{{ $rc['type'] }}:</strong> {{ $rc['detail'] }}</li>
+                                @endforeach
+                            </ul>
                         </div>
                     @endif
 

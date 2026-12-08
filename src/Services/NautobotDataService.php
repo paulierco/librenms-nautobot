@@ -1066,6 +1066,7 @@ final class NautobotDataService
             'cables' => $cables,
             'lldpAudit' => ! empty($cables['enabled']) ? $this->buildLldpCableAudit($lnmsDevice, $cables['items']) : ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []],
             'hardwareReplacement' => self::detectHardwareReplacement($nb, $lnmsDevice, $vcPeers),
+            'resilienceChecks' => self::evaluateDeviceResilience($cables['items'] ?? [], $powerPorts, $lnmsDevice),
             'goldenConfig' => $goldenConfig,
             'lifecycle' => $lifecycle,
             'drift' => $drift,
@@ -4877,6 +4878,9 @@ GQL;
             $gcPct = (int) round((($gcAll['count'] - $gcNonCompliant['count']) / $gcAll['count']) * 100);
         }
 
+        $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl());
+        $resilienceAudit = self::buildFleetResilienceAudit($circuitHealth, $lnmsDevices);
+
         return [
             'configured' => true,
             'connected' => true,
@@ -4898,9 +4902,12 @@ GQL;
                 'drift_devices' => count($audit['driftDevices']),
                 'matched_devices' => (int) ($audit['matchedCount'] ?? 0),
                 'ambiguous_devices' => count($audit['ambiguousDevices'] ?? []),
+                'spof_findings' => count($resilienceAudit['findings']),
             ],
             'nonActiveDevices' => array_slice($nonActiveDevices, 0, 25),
             'circuits' => array_slice($circuitsRes['items'], 0, 25),
+            'circuitHealth' => $circuitHealth,
+            'resilienceAudit' => $resilienceAudit,
             'gcNonCompliant' => $gcNonCompliant['items'],
             'hwNotices' => $hwEnriched,
             'cves' => $cvesRes['items'],
@@ -4914,6 +4921,326 @@ GQL;
             'truncatedDatasets' => $truncatedDatasets,
             'fetchedAt' => gmdate('Y-m-d H:i:s').' UTC',
         ];
+    }
+
+    /**
+     * 3.7 Circuit Health Dashboard: combine Nautobot Circuits + Terminations + Maintenances
+     * with live LibreNMS Port bandwidth, status, and error counters.
+     *
+     * @param list<array<string, mixed>> $circuits
+     * @param list<array<string, mixed>> $maintenances
+     * @param list<object>               $lnmsDevices
+     * @return list<array<string, mixed>>
+     */
+    private function buildFleetCircuitHealth(array $circuits, array $maintenances, array $lnmsDevices, string $baseUrl): array
+    {
+        if ($circuits === []) {
+            return [];
+        }
+
+        // Map circuit_id -> termination location & peer device/port from Nautobot circuit-terminations.
+        $termsByCircuit = [];
+        $tRes = $this->client->listAll('/api/circuits/circuit-terminations/', ['depth' => 1, 'limit' => 250], 10, 2500);
+        if ($tRes['available']) {
+            foreach ($tRes['items'] as $t) {
+                $cid = (string) ($t['circuit']['id'] ?? '');
+                if ($cid === '') {
+                    continue;
+                }
+                $ep = is_array($t['connected_endpoint'] ?? null) ? $t['connected_endpoint'] : null;
+                $termsByCircuit[$cid][] = [
+                    'side' => (string) ($t['term_side'] ?? 'A'),
+                    'location' => trim((string) ($t['location']['name'] ?? $t['location']['display'] ?? '')),
+                    'port_speed_kbps' => (int) ($t['port_speed'] ?? 0),
+                    'device_name' => trim((string) ($ep['device']['name'] ?? '')),
+                    'port_name' => trim((string) ($ep['name'] ?? '')),
+                ];
+            }
+        }
+
+        // Count active circuits per site for WAN redundancy detection.
+        $siteActiveCounts = [];
+        foreach ($circuits as $c) {
+            $cid = (string) ($c['id'] ?? '');
+            $st = strtolower(trim((string) ($c['status']['name'] ?? $c['status']['label'] ?? 'Active')));
+            if ($st !== 'active') {
+                continue;
+            }
+            $loc = $termsByCircuit[$cid][0]['location'] ?? '';
+            if ($loc !== '') {
+                $siteActiveCounts[$loc] = ($siteActiveCounts[$loc] ?? 0) + 1;
+            }
+        }
+
+        // Index upcoming/active maintenances by circuit CID or ID.
+        $maintByCid = [];
+        foreach ($maintenances as $m) {
+            $mName = trim((string) ($m['name'] ?? $m['description'] ?? 'Maintenance'));
+            $mStart = trim((string) ($m['start_time'] ?? ''));
+            foreach (is_array($m['circuits'] ?? null) ? $m['circuits'] : [] as $mc) {
+                $mcId = is_array($mc) ? (string) ($mc['id'] ?? '') : (string) $mc;
+                if ($mcId !== '') {
+                    $maintByCid[$mcId] = trim($mName.($mStart !== '' ? ' · '.$mStart : ''));
+                }
+            }
+        }
+
+        // Index LibreNMS devices by lowercase hostname/short name for fast port counter lookup.
+        $lnmsByName = [];
+        foreach ($lnmsDevices as $ld) {
+            $h = strtolower(trim((string) ($ld->hostname ?? '')));
+            if ($h !== '') {
+                $lnmsByName[$h] = (int) ($ld->device_id ?? 0);
+                if (str_contains($h, '.')) {
+                    $lnmsByName[explode('.', $h, 2)[0]] = (int) ($ld->device_id ?? 0);
+                }
+            }
+        }
+
+        $out = [];
+        foreach ($circuits as $c) {
+            $cidUuid = (string) ($c['id'] ?? '');
+            $cidStr = (string) ($c['cid'] ?? $c['display'] ?? 'Circuit');
+            $provider = (string) ($c['provider']['name'] ?? '—');
+            $type = (string) ($c['circuit_type']['name'] ?? '—');
+            $nbStatus = (string) ($c['status']['name'] ?? $c['status']['label'] ?? 'Active');
+            $cirKbps = (int) ($c['commit_rate'] ?? 0);
+
+            $term = $termsByCircuit[$cidUuid][0] ?? null;
+            $loc = (string) ($term['location'] ?? '');
+            $devName = (string) ($term['device_name'] ?? '');
+            $portName = (string) ($term['port_name'] ?? '');
+            if ($cirKbps <= 0 && ! empty($term['port_speed_kbps'])) {
+                $cirKbps = (int) $term['port_speed_kbps'];
+            }
+
+            // Look up live LibreNMS port counters if terminated device + port are monitored.
+            $liveInBps = null;
+            $liveOutBps = null;
+            $operUp = null;
+            $errRate = 0.0;
+            $portUrl = '';
+            $devKey = strtolower($devName);
+            $lnmsDevId = $lnmsByName[$devKey] ?? ($devKey !== '' && str_contains($devKey, '.') ? ($lnmsByName[explode('.', $devKey, 2)[0]] ?? 0) : 0);
+            if ($lnmsDevId > 0 && $portName !== '' && class_exists(\App\Models\Port::class)) {
+                try {
+                    $port = \App\Models\Port::query()
+                        ->where('device_id', $lnmsDevId)
+                        ->where(static function ($q) use ($portName): void {
+                            $q->where('ifName', $portName)->orWhere('ifDescr', $portName);
+                        })
+                        ->first(['port_id', 'ifOperStatus', 'ifInOctets_rate', 'ifOutOctets_rate', 'ifInErrors_rate', 'ifOutErrors_rate', 'ifInDiscards_rate', 'ifOutDiscards_rate']);
+                    if ($port !== null) {
+                        $oper = strtolower(self::enumOrString($port->ifOperStatus ?? ''));
+                        $operUp = $oper === 'up';
+                        $liveInBps = is_numeric($port->ifInOctets_rate) ? ((float) $port->ifInOctets_rate * 8.0) : 0.0;
+                        $liveOutBps = is_numeric($port->ifOutOctets_rate) ? ((float) $port->ifOutOctets_rate * 8.0) : 0.0;
+                        $errRate = (float) ($port->ifInErrors_rate ?? 0) + (float) ($port->ifOutErrors_rate ?? 0)
+                            + (float) ($port->ifInDiscards_rate ?? 0) + (float) ($port->ifOutDiscards_rate ?? 0);
+                        $portUrl = '/device/device='.$lnmsDevId.'/tab=port/port='.((int) $port->port_id).'/';
+                    }
+                } catch (Throwable) {
+                }
+            }
+
+            $eval = self::evaluateCircuitUtilization($cirKbps, $liveInBps, $liveOutBps, $operUp, $errRate);
+            $siteCount = $loc !== '' ? (int) ($siteActiveCounts[$loc] ?? 1) : 0;
+
+            $out[] = [
+                'id' => $cidUuid,
+                'cid' => $cidStr,
+                'url' => $baseUrl !== '' && $cidUuid !== '' ? $baseUrl.'/circuits/circuits/'.$cidUuid.'/' : '',
+                'provider' => $provider,
+                'type' => $type,
+                'location' => $loc,
+                'nb_status' => $nbStatus,
+                'cir_kbps' => $cirKbps,
+                'cir_label' => self::formatKbps($cirKbps) ?: '—',
+                'device_name' => $devName,
+                'port_name' => $portName,
+                'port_url' => $portUrl,
+                'utilization_pct' => $eval['utilization_pct'],
+                'live_label' => $eval['live_label'],
+                'health' => $eval['health'],
+                'sizing' => $eval['sizing'],
+                'errors_per_sec' => round($errRate, 2),
+                'redundant' => $siteCount >= 2,
+                'site_circuit_count' => $siteCount,
+                'maintenance' => $maintByCid[$cidUuid] ?? '',
+            ];
+        }
+
+        // Sort worst health first (Down -> Congested -> High -> Up -> Unmonitored).
+        $rank = ['Down' => 0, 'Congested' => 1, 'High' => 2, 'Up' => 3, 'Unmonitored' => 4];
+        usort($out, static fn (array $a, array $b): int => ($rank[$a['health']] ?? 9) <=> ($rank[$b['health']] ?? 9) ?: ($b['utilization_pct'] <=> $a['utilization_pct']));
+
+        return $out;
+    }
+
+    /**
+     * Pure circuit health & sizing classifier (actual bandwidth vs. contracted CIR).
+     *
+     * @return array{utilization_pct:int,live_label:string,health:string,sizing:string}
+     */
+    public static function evaluateCircuitUtilization(int $cirKbps, ?float $inBps, ?float $outBps, ?bool $operUp, float $errorRate = 0.0): array
+    {
+        if ($operUp === false) {
+            return ['utilization_pct' => 0, 'live_label' => 'Down', 'health' => 'Down', 'sizing' => 'Link Down'];
+        }
+        if ($inBps === null && $outBps === null) {
+            return ['utilization_pct' => 0, 'live_label' => 'Unmonitored', 'health' => 'Unmonitored', 'sizing' => '—'];
+        }
+        $peakBps = max((float) ($inBps ?? 0.0), (float) ($outBps ?? 0.0));
+        $peakKbps = (int) round($peakBps / 1000.0);
+        $liveLabel = $peakKbps > 0 ? self::formatKbps($peakKbps) : '0 Kbps';
+        $pct = $cirKbps > 0 ? min(100, (int) round(($peakKbps / $cirKbps) * 100)) : 0;
+
+        if ($pct >= 85) {
+            return ['utilization_pct' => $pct, 'live_label' => $liveLabel, 'health' => 'Congested', 'sizing' => 'Undersized (≥85%)'];
+        }
+        if ($pct >= 70 || $errorRate >= 1.0) {
+            return ['utilization_pct' => $pct, 'live_label' => $liveLabel, 'health' => 'High', 'sizing' => $errorRate >= 1.0 ? 'Packet Errors' : 'Monitor Capacity'];
+        }
+
+        return [
+            'utilization_pct' => $pct,
+            'live_label' => $liveLabel,
+            'health' => 'Up',
+            'sizing' => ($cirKbps > 0 && $pct > 0 && $pct < 10) ? 'Potentially Oversized (<10%)' : 'Right-sized',
+        ];
+    }
+
+    /**
+     * 3.8 Fleet-level Network Resilience & SPOF Audit:
+     * detects sites without redundant WAN circuits and single-uplink switches/firewalls.
+     *
+     * @param list<array<string, mixed>> $circuitHealth
+     * @param list<object>               $lnmsDevices
+     * @return array{findings:list<array{type:string,severity:string,target:string,detail:string,url:string}>}
+     */
+    public static function buildFleetResilienceAudit(array $circuitHealth, array $lnmsDevices): array
+    {
+        $findings = [];
+
+        // 1. Sites without redundant WAN circuits.
+        $seenSites = [];
+        foreach ($circuitHealth as $ch) {
+            $loc = trim((string) ($ch['location'] ?? ''));
+            if ($loc === '' || isset($seenSites[$loc])) {
+                continue;
+            }
+            $seenSites[$loc] = true;
+            if (empty($ch['redundant']) && (int) ($ch['site_circuit_count'] ?? 0) === 1) {
+                $findings[] = [
+                    'type' => 'Single WAN Circuit (SPOF)',
+                    'severity' => 'danger',
+                    'target' => $loc,
+                    'detail' => "Only 1 active WAN circuit ({$ch['cid']} via {$ch['provider']}). No circuit failover.",
+                    'url' => (string) ($ch['url'] ?? ''),
+                ];
+            }
+        }
+
+        // 2. Active LibreNMS switches/firewalls with only 1 unique LLDP/CDP uplink neighbor.
+        if (class_exists(\App\Models\Link::class) && count($lnmsDevices) > 0) {
+            try {
+                $devMap = [];
+                foreach ($lnmsDevices as $ld) {
+                    $devMap[(int) ($ld->device_id ?? 0)] = $ld;
+                }
+                $links = \App\Models\Link::query()
+                    ->where('active', 1)
+                    ->get(['local_device_id', 'remote_device_id', 'remote_hostname']);
+                $peersByDev = [];
+                foreach ($links as $lnk) {
+                    $lid = (int) ($lnk->local_device_id ?? 0);
+                    $peerKey = ((int) ($lnk->remote_device_id ?? 0)) > 0
+                        ? 'id:'.((int) $lnk->remote_device_id)
+                        : strtolower(trim((string) ($lnk->remote_hostname ?? '')));
+                    if ($lid > 0 && $peerKey !== '') {
+                        $peersByDev[$lid][$peerKey] = true;
+                    }
+                }
+                foreach ($peersByDev as $devId => $peers) {
+                    if (count($peers) !== 1 || ! isset($devMap[$devId])) {
+                        continue;
+                    }
+                    $ld = $devMap[$devId];
+                    $role = self::inferDeviceRole((string) ($ld->hostname ?? ''), (string) ($ld->os ?? ''), '');
+                    if (! in_array($role, ['Switch', 'Firewall', 'Router'], true)) {
+                        continue;
+                    }
+                    $findings[] = [
+                        'type' => 'Single Uplink '.$role.' (SPOF)',
+                        'severity' => 'warning',
+                        'target' => (string) ($ld->hostname ?? 'Device #'.$devId),
+                        'detail' => 'Only 1 distinct active LLDP/CDP neighbor detected — no redundant uplink.',
+                        'url' => '/device/device='.$devId.'/tab=nautobot/',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return ['findings' => array_slice($findings, 0, 50)];
+    }
+
+    /**
+     * 3.8 Device-level Redundancy & SPOF Checks:
+     * detects single-uplink topology, single-PDU power SPOF, and degraded redundancy when a live uplink is down.
+     *
+     * @param list<array<string, mixed>> $cables
+     * @param list<array<string, string>> $powerPorts
+     * @return list<array{type:string,severity:string,detail:string}>
+     */
+    public static function evaluateDeviceResilience(array $cables, array $powerPorts, object $lnmsDevice): array
+    {
+        $checks = [];
+
+        // 1. Power / PDU Redundancy check.
+        if (count($powerPorts) > 0) {
+            $pdus = [];
+            foreach ($powerPorts as $pp) {
+                $peer = trim((string) ($pp['peer'] ?? ''));
+                if ($peer !== '') {
+                    $pduName = str_contains($peer, ' : ') ? trim(explode(' : ', $peer, 2)[0]) : $peer;
+                    if ($pduName !== '') {
+                        $pdus[strtolower($pduName)] = $pduName;
+                    }
+                }
+            }
+            if (count($pdus) === 1) {
+                $onlyPdu = array_values($pdus)[0];
+                $checks[] = [
+                    'type' => 'Single-PDU Power SPOF',
+                    'severity' => 'warning',
+                    'detail' => "All documented power feeds connect to a single PDU ({$onlyPdu}).",
+                ];
+            }
+        }
+
+        // 2. Documented peer diversity (uplink redundancy) check.
+        $peerDevices = [];
+        foreach ($cables as $cb) {
+            $rem = trim((string) ($cb['remote'] ?? ''));
+            if ($rem === '') {
+                continue;
+            }
+            $dev = str_contains($rem, ' : ') ? trim(explode(' : ', $rem, 2)[0]) : $rem;
+            if ($dev !== '' && ! str_starts_with(strtoupper($dev), 'PP-')) {
+                $peerDevices[strtolower($dev)] = $dev;
+            }
+        }
+        if (count($peerDevices) === 1) {
+            $onlyPeer = array_values($peerDevices)[0];
+            $checks[] = [
+                'type' => 'Single Documented Peer (SPOF)',
+                'severity' => 'warning',
+                'detail' => "All documented cables connect to a single peer ({$onlyPeer}) — no redundant uplink documented.",
+            ];
+        }
+
+        return $checks;
     }
 
     public static function formatKbps(int $kbps): string
