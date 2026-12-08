@@ -824,6 +824,30 @@ $trend = \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::mergeSnapshot
 ok(count($catSum) === 2 && $catSum[0]['category'] === 'NTP' && $catSum[0]['pct'] === 50 && count($trend) === 2 && $trend[1]['pct'] === 85,
     'ComplianceTrendStore computes per-category compliance % and merges daily trend snapshots');
 
+// 4.2: Firmware upgrade campaign planner (unapproved detection, target preferred version, maintenance flag).
+$fwCamp = NautobotDataService::buildFirmwareCampaign(
+    [
+        ['id' => 'd1', 'name' => 'sw-ro-1', 'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'Bocsig'], 'device_type' => ['id' => 'dt1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']], 'platform' => ['name' => 'AOS8'], 'software_version' => ['version' => '8.9.100.R01']],
+        ['id' => 'd2', 'name' => 'sw-de-1', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => 'l2', 'name' => 'Munich'], 'device_type' => ['id' => 'dt1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']], 'platform' => ['name' => 'AOS8'], 'software_version' => ['version' => '8.10.93.R03']],
+    ],
+    [
+        ['preferred' => true, 'software' => ['version' => '8.10.93.R03', 'platform' => ['name' => 'AOS8']], 'device_types' => [['id' => 'dt1']]],
+    ],
+    [['name' => 'CVE-2026-0001', 'affected_softwares' => [['version' => '8.9.100.R01']]]],
+    ['l1' => ['country' => 'Romania'], 'l2' => ['country' => 'Germany']],
+    'https://nb.local'
+);
+ok(count($fwCamp) === 2
+    && $fwCamp[0]['name'] === 'sw-ro-1' && $fwCamp[0]['approved'] === false && $fwCamp[0]['target_fw'] === '8.10.93.R03' && $fwCamp[0]['cve_count'] === 1 && $fwCamp[0]['in_maintenance'] === false
+    && $fwCamp[1]['name'] === 'sw-de-1' && $fwCamp[1]['approved'] === true && $fwCamp[1]['in_maintenance'] === true,
+    'NautobotDataService::buildFirmwareCampaign identifies unapproved devices, preferred target FW, CVEs, and maintenance sites');
+
+// 4.3: Risk-based CVE exposure prioritization (internet-facing Production Firewall >> isolated Lab Switch).
+$fwRisk = NautobotDataService::scoreCveRisk(8.5, true, 'Firewall', 'OT', 'Production', true);
+$labRisk = NautobotDataService::scoreCveRisk(8.5, false, 'Switch', 'IT', 'Laboratory', false);
+ok($fwRisk['priority'] === 'P0 Critical' && $fwRisk['score'] >= 90 && $labRisk['score'] < $fwRisk['score'] && $labRisk['priority'] === 'P3 Low',
+    'NautobotDataService::scoreCveRisk prioritizes internet-facing OT/Prod Firewalls over isolated Lab devices');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

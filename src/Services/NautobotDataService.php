@@ -4888,6 +4888,21 @@ GQL;
 
         $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl());
         $resilienceAudit = self::buildFleetResilienceAudit($circuitHealth, $lnmsDevices);
+        $validatedSwRes = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/', ['depth' => 1, 'limit' => 250], 10, 2500);
+        $firmwareCampaign = self::buildFirmwareCampaign(
+            $devicesRes['items'],
+            $validatedSwRes['items'],
+            $cvesRes['items'],
+            $locHierarchy,
+            $this->client->baseUrl()
+        );
+        $cveExposure = self::prioritizeCveExposure(
+            $cvesRes['items'],
+            $devicesRes['items'],
+            $validatedSwRes['items'],
+            $locHierarchy,
+            $this->client->baseUrl()
+        );
 
         return [
             'configured' => true,
@@ -4916,6 +4931,8 @@ GQL;
             'circuits' => array_slice($circuitsRes['items'], 0, 25),
             'circuitHealth' => $circuitHealth,
             'resilienceAudit' => $resilienceAudit,
+            'firmwareCampaign' => $firmwareCampaign,
+            'cveExposure' => $cveExposure,
             'gcNonCompliant' => $gcNonCompliant['items'],
             'gcCategories' => $gcCategories,
             'gcTrend' => $gcTrend,
@@ -5389,6 +5406,276 @@ GQL;
         }
 
         return $links;
+    }
+
+    /**
+     * 4.2 Firmware Upgrade Campaign Planner: identify devices running unapproved/outdated firmware,
+     * match preferred target firmware, count applicable CVEs, and flag maintenance sites.
+     *
+     * @param list<array<string, mixed>>        $nbDevices
+     * @param list<array<string, mixed>>        $validatedSw
+     * @param list<array<string, mixed>>        $cves
+     * @param array<string, array<string,string>> $locHierarchy
+     * @return list<array<string, mixed>>
+     */
+    public static function buildFirmwareCampaign(
+        array $nbDevices,
+        array $validatedSw,
+        array $cves,
+        array $locHierarchy,
+        string $baseUrl
+    ): array {
+        // Map platform/device_type -> preferred & valid versions.
+        $preferredByKey = [];
+        $validSetByKey = [];
+        foreach ($validatedSw as $vs) {
+            if (! is_array($vs)) {
+                continue;
+            }
+            $ver = trim((string) ($vs['software']['version'] ?? $vs['software_version']['version'] ?? $vs['software']['display'] ?? ''));
+            if ($ver === '') {
+                continue;
+            }
+            $keys = [];
+            foreach (is_array($vs['device_types'] ?? null) ? $vs['device_types'] : [] as $dt) {
+                if (is_array($dt) && ! empty($dt['id'])) {
+                    $keys[] = 'dt:'.$dt['id'];
+                }
+            }
+            $platName = strtolower(trim((string) ($vs['software']['platform']['name'] ?? $vs['platform']['name'] ?? '')));
+            if ($platName !== '') {
+                $keys[] = 'plat:'.$platName;
+            }
+            foreach ($keys as $k) {
+                $validSetByKey[$k][strtolower($ver)] = true;
+                if (! empty($vs['preferred'])) {
+                    $preferredByKey[$k] = $ver;
+                }
+            }
+        }
+
+        // Count CVEs by affected software version string.
+        $cveByVer = [];
+        foreach ($cves as $cve) {
+            foreach (is_array($cve['affected_softwares'] ?? null) ? $cve['affected_softwares'] : [] as $sw) {
+                $v = strtolower(trim((string) ($sw['version'] ?? $sw['display'] ?? '')));
+                if ($v !== '') {
+                    $cveByVer[$v] = ($cveByVer[$v] ?? 0) + 1;
+                }
+            }
+        }
+
+        // Detect sites currently having devices in Maintenance status.
+        $maintSites = [];
+        foreach ($nbDevices as $raw) {
+            $st = strtolower(trim((string) ($raw['status']['name'] ?? $raw['status']['label'] ?? '')));
+            $loc = trim((string) ($raw['location']['name'] ?? $raw['location']['display'] ?? ''));
+            if ($st === 'maintenance' && $loc !== '') {
+                $maintSites[$loc] = true;
+            }
+        }
+
+        $rows = [];
+        foreach ($nbDevices as $raw) {
+            $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
+            $dtKey = $norm['device_type_id'] !== '' ? 'dt:'.$norm['device_type_id'] : '';
+            $platKey = $norm['platform'] !== '' ? 'plat:'.strtolower($norm['platform']) : '';
+            $target = ($dtKey !== '' && isset($preferredByKey[$dtKey])) ? $preferredByKey[$dtKey] : ($preferredByKey[$platKey] ?? '');
+            $validSet = ($dtKey !== '' && isset($validSetByKey[$dtKey])) ? $validSetByKey[$dtKey] : ($validSetByKey[$platKey] ?? []);
+            if ($target === '' && $validSet === []) {
+                continue;
+            }
+
+            $curVer = trim((string) $norm['software_version']);
+            $isApproved = $curVer !== '' && (isset($validSet[strtolower($curVer)]) || ($target !== '' && DeviceMatcher::versionsMatch($target, $curVer)));
+            $locId = (string) ($norm['location_id'] ?? '');
+            $country = $locHierarchy[$locId]['country'] ?? '';
+            $inMaint = strcasecmp((string) $norm['status'], 'Maintenance') === 0 || isset($maintSites[$norm['location']]);
+
+            $rows[] = [
+                'name' => $norm['name'],
+                'url' => $norm['ui_url'],
+                'vendor' => $norm['manufacturer'],
+                'model' => $norm['model'],
+                'location' => $norm['location'],
+                'country' => $country,
+                'status' => $norm['status'],
+                'in_maintenance' => $inMaint,
+                'current_fw' => $curVer !== '' ? $curVer : 'Unknown',
+                'target_fw' => $target !== '' ? $target : '—',
+                'approved' => $isApproved,
+                'cve_count' => $curVer !== '' ? (int) ($cveByVer[strtolower($curVer)] ?? 0) : 0,
+            ];
+        }
+
+        // Unapproved first, then highest CVE count, then site name.
+        usort($rows, static fn (array $a, array $b): int => ((int) $a['approved'] <=> (int) $b['approved'])
+            ?: ($b['cve_count'] <=> $a['cve_count'])
+            ?: strcasecmp($a['location'], $b['location']));
+
+        return $rows;
+    }
+
+    /**
+     * 4.3 Risk-Based CVE Exposure Prioritization: scores CVEs by CVSS, known exploitation,
+     * device role/internet exposure, IT/OT & production/lab criticality, and fix availability.
+     *
+     * @param list<array<string, mixed>>          $cves
+     * @param list<array<string, mixed>>          $nbDevices
+     * @param list<array<string, mixed>>          $validatedSw
+     * @param array<string, array<string,string>> $locHierarchy
+     * @return list<array<string, mixed>>
+     */
+    public static function prioritizeCveExposure(
+        array $cves,
+        array $nbDevices,
+        array $validatedSw,
+        array $locHierarchy,
+        string $baseUrl
+    ): array {
+        if ($cves === []) {
+            return [];
+        }
+
+        // Index normalized devices by lowercase software version (and keep all for fallback).
+        $devsBySw = [];
+        foreach ($nbDevices as $raw) {
+            $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
+            $locId = (string) ($norm['location_id'] ?? '');
+            $meta = self::extractFleetDeviceMetadata($norm, $locHierarchy[$locId] ?? [], '');
+            $norm = array_merge($norm, $meta);
+            $sw = strtolower(trim((string) $norm['software_version']));
+            if ($sw !== '') {
+                $devsBySw[$sw][] = $norm;
+            }
+        }
+
+        $preferredPlatforms = [];
+        foreach ($validatedSw as $vs) {
+            if (! empty($vs['preferred'])) {
+                $p = strtolower(trim((string) ($vs['software']['platform']['name'] ?? $vs['platform']['name'] ?? '')));
+                $v = trim((string) ($vs['software']['version'] ?? $vs['software_version']['version'] ?? ''));
+                if ($p !== '' && $v !== '') {
+                    $preferredPlatforms[$p] = $v;
+                }
+            }
+        }
+
+        $findings = [];
+        foreach ($cves as $cve) {
+            $cveName = trim((string) ($cve['name'] ?? $cve['display'] ?? 'CVE'));
+            $cvss = is_numeric($cve['cvss'] ?? null) ? (float) $cve['cvss'] : 5.0;
+            $desc = strtolower(trim((string) ($cve['description'] ?? '').' '.(string) ($cve['comments'] ?? '')));
+            $knownExploited = str_contains($desc, 'kev') || str_contains($desc, 'exploited') || ! empty($cve['known_exploited']);
+            $fixAvailable = ! empty($cve['fix']) || ! empty($cve['fixed_software']);
+
+            $affectedDevs = [];
+            foreach (is_array($cve['affected_softwares'] ?? null) ? $cve['affected_softwares'] : [] as $sw) {
+                $v = strtolower(trim((string) ($sw['version'] ?? $sw['display'] ?? '')));
+                if ($v !== '' && isset($devsBySw[$v])) {
+                    foreach ($devsBySw[$v] as $d) {
+                        $affectedDevs[$d['id'] ?: $d['name']] = $d;
+                    }
+                }
+            }
+
+            if ($affectedDevs === []) {
+                // Still prioritize the CVE at fleet level even if software links aren't expanded.
+                $scored = self::scoreCveRisk($cvss, $knownExploited, '', '', '', $fixAvailable);
+                $findings[] = [
+                    'cve' => $cveName,
+                    'cvss' => $cvss,
+                    'device' => 'Fleet advisory',
+                    'device_url' => '',
+                    'role' => '—',
+                    'environment' => '—',
+                    'score' => $scored['score'],
+                    'priority' => $scored['priority'],
+                    'factors' => $scored['factors'],
+                    'fix_available' => $fixAvailable,
+                ];
+                continue;
+            }
+
+            foreach ($affectedDevs as $dev) {
+                $hasPrefFix = $fixAvailable || isset($preferredPlatforms[strtolower((string) $dev['platform'])]);
+                $scored = self::scoreCveRisk(
+                    $cvss,
+                    $knownExploited,
+                    (string) $dev['role'],
+                    (string) $dev['domain'],
+                    (string) $dev['environment'],
+                    $hasPrefFix
+                );
+                $findings[] = [
+                    'cve' => $cveName,
+                    'cvss' => $cvss,
+                    'device' => $dev['name'],
+                    'device_url' => $dev['ui_url'],
+                    'role' => $dev['role'] ?: '—',
+                    'environment' => trim(($dev['domain'] ?: '').' '.($dev['environment'] ?: '')) ?: '—',
+                    'score' => $scored['score'],
+                    'priority' => $scored['priority'],
+                    'factors' => $scored['factors'],
+                    'fix_available' => $hasPrefFix,
+                ];
+            }
+        }
+
+        usort($findings, static fn (array $a, array $b): int => ($b['score'] <=> $a['score']) ?: ($b['cvss'] <=> $a['cvss']));
+
+        return array_slice($findings, 0, 50);
+    }
+
+    /**
+     * Pure risk scoring function (0-100) for a CVE on a specific device context.
+     *
+     * @return array{score:int,priority:string,factors:list<string>}
+     */
+    public static function scoreCveRisk(
+        float $cvss,
+        bool $knownExploited,
+        string $role,
+        string $domain,
+        string $environment,
+        bool $fixAvailable
+    ): array {
+        $score = (int) round(min(10.0, max(0.0, $cvss)) * 6.0); // 0..60
+        $factors = ['CVSS '.number_format($cvss, 1)];
+
+        if ($knownExploited) {
+            $score += 15;
+            $factors[] = 'Known Exploited';
+        }
+        $r = strtolower(trim($role));
+        if (str_contains($r, 'firewall') || str_contains($r, 'edge') || str_contains($r, 'wan') || str_contains($r, 'border')) {
+            $score += 15;
+            $factors[] = 'Internet/Edge Exposure';
+        } elseif (str_contains($r, 'router') || str_contains($r, 'core')) {
+            $score += 8;
+            $factors[] = 'Core/Router Role';
+        }
+        if (strcasecmp($domain, 'OT') === 0) {
+            $score += 8;
+            $factors[] = 'OT Criticality';
+        }
+        $env = strtolower(trim($environment));
+        if ($env === 'production') {
+            $score += 5;
+            $factors[] = 'Production';
+        } elseif ($env === 'laboratory' || $env === 'lab' || $env === 'staging') {
+            $score -= 15;
+            $factors[] = 'Isolated Lab (-15)';
+        }
+        if ($fixAvailable) {
+            $score += 5;
+            $factors[] = 'Fix Available';
+        }
+
+        $score = max(0, min(100, $score));
+        $priority = $score >= 80 ? 'P0 Critical' : ($score >= 60 ? 'P1 High' : ($score >= 40 ? 'P2 Medium' : 'P3 Low'));
+
+        return ['score' => $score, 'priority' => $priority, 'factors' => $factors];
     }
 
     public static function formatKbps(int $kbps): string
