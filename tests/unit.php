@@ -806,6 +806,24 @@ $GLOBALS['nb_cfg']['nautobot.servicenow_url'] = '';
 $GLOBALS['nb_cfg']['nautobot.ai_url'] = '';
 SettingsStore::clearMemo();
 
+// 4.1: Golden Config compliance categories & daily trend snapshots.
+require_once __DIR__.'/../src/Services/ComplianceTrendStore.php';
+ok(\LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::classifyCategory('Alcatel AOS 8 - NTP Configuration') === 'NTP'
+    && \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::classifyCategory('SNMPv3 Hardening') === 'SNMPv3'
+    && \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::classifyCategory('RADIUS and TACACS+ Servers') === 'RADIUS / TACACS+'
+    && \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::classifyCategory('802.1X Port Security') === '802.1X'
+    && \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::classifyCategory('Spanning Tree BPDU Guard') === 'Spanning Tree',
+    'ComplianceTrendStore::classifyCategory maps Golden Config rules into security/ops categories');
+
+$catSum = \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::summarizeByCategory([
+    ['rule' => ['feature' => ['name' => 'NTP Configuration']], 'compliance' => false],
+    ['rule' => ['feature' => ['name' => 'NTP Servers']], 'compliance' => true],
+    ['rule' => ['feature' => ['name' => 'SSH Hardening']], 'compliance' => true],
+]);
+$trend = \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::mergeSnapshot([['date' => '2026-12-01', 'pct' => 70]], 85, '2026-12-08');
+ok(count($catSum) === 2 && $catSum[0]['category'] === 'NTP' && $catSum[0]['pct'] === 50 && count($trend) === 2 && $trend[1]['pct'] === 85,
+    'ComplianceTrendStore computes per-category compliance % and merges daily trend snapshots');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

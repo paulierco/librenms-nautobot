@@ -12,6 +12,8 @@
     $ambiguousDevices = $audit['ambiguousDevices'] ?? [];
     $circuitHealth = $fleet['circuitHealth'] ?? [];
     $resilienceAudit = $fleet['resilienceAudit'] ?? ['findings' => []];
+    $gcCategories = $fleet['gcCategories'] ?? [];
+    $gcTrend = $fleet['gcTrend'] ?? [];
     $filterOpts = $fleet['filterOptions'] ?? ['locations' => [], 'roles' => [], 'tags' => []];
     $selLoc = (string) ($filterLocation ?? '');
     $selRole = (string) ($filterRole ?? '');
@@ -517,6 +519,64 @@
                                     @endforeach
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                @endif
+
+                {{-- 4.1 Golden Config Compliance Trends & Category Breakdown --}}
+                @if(count($gcCategories) > 0 || count($gcTrend) > 0)
+                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
+                        <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-line-chart"></i> Golden Config Compliance Trends &amp; Categories</h4>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:16px;align-items:start">
+                            @if(count($gcTrend) > 0)
+                                @php
+                                    $svgW = 460; $svgH = 160; $padL = 36; $padR = 14; $padT = 14; $padB = 26;
+                                    $plotW = $svgW - $padL - $padR; $plotH = $svgH - $padT - $padB;
+                                    $ptCount = count($gcTrend);
+                                    $polyPts = [];
+                                    $circles = [];
+                                    foreach ($gcTrend as $idx => $tp) {
+                                        $x = $ptCount > 1 ? $padL + ($idx * ($plotW / ($ptCount - 1))) : ($padL + ($plotW / 2));
+                                        $y = $padT + $plotH - (($tp['pct'] / 100) * $plotH);
+                                        $polyPts[] = round($x, 1).','.round($y, 1);
+                                        $circles[] = ['x' => round($x, 1), 'y' => round($y, 1), 'date' => $tp['date'], 'pct' => $tp['pct']];
+                                    }
+                                @endphp
+                                <div>
+                                    <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:6px">Historical Compliance Trend ({{ $ptCount }} snapshot{{ $ptCount === 1 ? '' : 's' }})</div>
+                                    <svg viewBox="0 0 {{ $svgW }} {{ $svgH }}" width="100%" height="160" style="display:block;overflow:visible">
+                                        @foreach([0, 25, 50, 75, 100] as $gv)
+                                            @php $gy = round($padT + $plotH - (($gv / 100) * $plotH), 1); @endphp
+                                            <line x1="{{ $padL }}" y1="{{ $gy }}" x2="{{ $svgW - $padR }}" y2="{{ $gy }}" stroke="currentColor" stroke-opacity="0.14" stroke-dasharray="3 3" />
+                                            <text x="{{ $padL - 6 }}" y="{{ $gy + 3 }}" text-anchor="end" font-size="9" fill="currentColor" fill-opacity="0.6">{{ $gv }}%</text>
+                                        @endforeach
+                                        @if(count($polyPts) > 1)
+                                            <polyline fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" points="{{ implode(' ', $polyPts) }}" />
+                                        @endif
+                                        @foreach($circles as $ci => $cp)
+                                            <circle cx="{{ $cp['x'] }}" cy="{{ $cp['y'] }}" r="4" fill="#2563eb" stroke="#fff" stroke-width="1.5"><title>{{ $cp['date'] }}: {{ $cp['pct'] }}%</title></circle>
+                                            @if($ci === 0 || $ci === count($circles) - 1 || ($ptCount <= 7))
+                                                <text x="{{ $cp['x'] }}" y="{{ $svgH - 6 }}" text-anchor="middle" font-size="9" fill="currentColor" fill-opacity="0.6">{{ substr($cp['date'], 5) }}</text>
+                                            @endif
+                                        @endforeach
+                                    </svg>
+                                </div>
+                            @endif
+                            @if(count($gcCategories) > 0)
+                                <div>
+                                    <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:6px">Compliance by Category</div>
+                                    @foreach($gcCategories as $gcCat)
+                                        @php $ccCol = $gcCat['pct'] >= 85 ? '#22c55e' : ($gcCat['pct'] >= 60 ? '#f59e0b' : '#ef4444'); @endphp
+                                        <div style="margin-bottom:8px">
+                                            <div style="display:flex;justify-content:space-between;font-size:12px">
+                                                <strong>{{ $gcCat['category'] }}</strong>
+                                                <span><strong style="color:{{ $ccCol }}">{{ $gcCat['pct'] }}%</strong> <small class="text-muted">({{ $gcCat['compliant'] }}/{{ $gcCat['total'] }})</small></span>
+                                            </div>
+                                            <div class="nb-q-bar-wrap"><div class="nb-q-bar" style="width:{{ $gcCat['pct'] }}%;background:{{ $ccCol }}"></div></div>
+                                        </div>
+                                    @endforeach
+                                </div>
+                            @endif
                         </div>
                     </div>
                 @endif

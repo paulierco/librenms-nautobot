@@ -4750,8 +4750,11 @@ GQL;
             ];
         }
         $circuitsRes = $this->client->listAll('/api/circuits/circuits/', ['depth' => 1, 'limit' => 250], 20, 5000);
-        $gcAll = $this->client->listPage('/api/plugins/golden-config/config-compliance/', ['limit' => 1]);
-        $gcNonCompliant = $this->client->listAll('/api/plugins/golden-config/config-compliance/', ['compliance' => 'false', 'depth' => 1, 'limit' => 250], 20, 5000);
+        $gcAll = $this->client->listAll('/api/plugins/golden-config/config-compliance/', ['depth' => 1, 'limit' => 250], 20, 5000);
+        $gcNonCompliant = $gcAll['available']
+            ? ['available' => true, 'items' => array_values(array_filter($gcAll['items'], static fn (array $r): bool => empty($r['compliance']))), 'count' => 0, 'truncated' => $gcAll['truncated']]
+            : ['available' => false, 'items' => [], 'count' => 0, 'truncated' => false];
+        $gcNonCompliant['count'] = count($gcNonCompliant['items']);
         $hwNotices = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/hardware/', ['depth' => 1, 'limit' => 250], 20, 5000);
         $cvesRes = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/cve/', ['limit' => 250], 10, 2500);
         $maintenances = $this->client->listAll('/api/plugins/circuit-maintenance/circuit-maintenance/', ['limit' => 250], 10, 2500);
@@ -4875,8 +4878,12 @@ GQL;
         ]);
 
         $gcPct = null;
+        $gcCategories = [];
+        $gcTrend = [];
         if ($gcAll['available'] && $gcAll['count'] > 0 && $gcNonCompliant['available']) {
             $gcPct = (int) round((($gcAll['count'] - $gcNonCompliant['count']) / $gcAll['count']) * 100);
+            $gcCategories = ComplianceTrendStore::summarizeByCategory($gcAll['items']);
+            $gcTrend = ComplianceTrendStore::recordAndRead($gcPct);
         }
 
         $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl());
@@ -4910,6 +4917,8 @@ GQL;
             'circuitHealth' => $circuitHealth,
             'resilienceAudit' => $resilienceAudit,
             'gcNonCompliant' => $gcNonCompliant['items'],
+            'gcCategories' => $gcCategories,
+            'gcTrend' => $gcTrend,
             'hwNotices' => $hwEnriched,
             'cves' => $cvesRes['items'],
             'maintenances' => $maintenances['items'],
