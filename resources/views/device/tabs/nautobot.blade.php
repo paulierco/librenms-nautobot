@@ -186,6 +186,15 @@
                         You can map a custom name or UUID via <code>NAUTOBOT_DEVICE_MAP='{"{{ $device->device_id }}":"nautobot-device-name"}'</code> in <code>/opt/librenms/.env</code>.
                     </div>
                 @else
+                    {{-- Stale-Cache Fallback Banner --}}
+                    @if(!empty($data['stale']))
+                        <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                            <i class="fa fa-history"></i>
+                            <strong>Showing cached Nautobot data ({{ $data['fetchedAt'] ?? 'previous snapshot' }}) — live API unavailable:</strong>
+                            {{ $data['stale_reason'] ?? '' }} (write actions disabled until connectivity recovers).
+                        </div>
+                    @endif
+
                     {{-- Uncertain Match Guard Banner (writes disabled until bound) --}}
                     @if(!$writeSafe)
                         <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
@@ -218,8 +227,8 @@
                                 @foreach($drift as $d)
                                     <li style="margin-bottom:3px">
                                         <strong>{{ $d['field'] }}:</strong> Nautobot has <code>{{ $d['nautobot'] }}</code> vs LibreNMS <code>{{ $d['librenms'] }}</code>
-                                        @if($wDevice && strcasecmp((string) $d['field'], 'Serial') === 0 && trim((string) $d['librenms']) !== '' && trim((string) $d['librenms']) !== '—')
-                                            <button type="button" class="btn btn-default btn-xs" style="margin-left:6px" data-nb-sync-drift="serial" data-nb-sync-val="{{ $d['librenms'] }}"><i class="fa fa-upload"></i> Push to Nautobot</button>
+                                        @if($wDevice && in_array(strtolower((string) $d['field']), ['serial', 'serial number'], true) && trim((string) $d['librenms']) !== '' && !str_contains(strtolower((string) $d['librenms']), 'unavailable'))
+                                            <button type="button" class="btn btn-default btn-xs" style="margin-left:6px" data-nb-sync-drift="serial" data-nb-sync-val="{{ $device->serial }}"><i class="fa fa-upload"></i> Push to Nautobot</button>
                                         @endif
                                     </li>
                                 @endforeach

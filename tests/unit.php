@@ -76,8 +76,8 @@ $lnmsDev->version = '8.8.100.R01';
 $lnmsDev->status = 1;
 
 ok(DeviceMatcher::extractIp($lnmsDev) === '10.0.1.11', 'DeviceMatcher::extractIp decodes binary inet_pton IP');
-$drifts = DeviceMatcher::detectDrift($norm, $lnmsDev);
-ok(count($drifts) === 4, 'DeviceMatcher::detectDrift flags status, serial, primary IP, and software drift');
+$drifts = DeviceMatcher::detectDrift(array_merge($norm, ['status' => 'Decommissioning']), $lnmsDev);
+ok(count($drifts) === 4, 'DeviceMatcher::detectDrift flags decommissioning-reachable, serial, primary IP, and software drift');
 
 // 3. UUID & map parsing.
 ok(DeviceMatcher::isUuid('11111111-2222-3333-4444-555555555555') === true && DeviceMatcher::isUuid('core-sw01') === false,
@@ -595,6 +595,36 @@ ok(DeviceMatcher::versionsMatch('17.9.1', '17.9.10', 'iosxe') === false
     && DeviceMatcher::versionsMatch('23.4R2-S1.9', '23.4R2-S1.9', 'junos') === true
     && DeviceMatcher::versionsMatch('V200R022C00SPC500', 'VRP (R) software, Version 5.170 (S5720 V200R022C00SPC500)', 'vrp') === true,
     'DeviceMatcher::versionsMatch handles multi-vendor versions accurately and rejects 17.9.1 vs 17.9.10');
+
+// P1 2.7: Serial drift classifications (missing in Nautobot, unavailable SNMP, mismatch/RMA, duplicate).
+$dMissNb = DeviceMatcher::detectDrift(['status' => 'Active', 'serial' => ''], (object) ['status' => 1, 'serial' => 'SN-LIVE-1']);
+$dMissSnmp = DeviceMatcher::detectDrift(['status' => 'Active', 'serial' => 'SN-NB-1'], (object) ['status' => 1, 'serial' => '']);
+$dMismatch = DeviceMatcher::detectDrift(['status' => 'Active', 'serial' => 'SN-OLD'], (object) ['status' => 1, 'serial' => 'SN-NEW']);
+$dDup = DeviceMatcher::detectDrift(['status' => 'Active', 'serial' => 'SN-DUP'], (object) ['status' => 1, 'serial' => 'SN-DUP'], null, ['sn-dup']);
+ok(($dMissNb[0]['category'] ?? '') === 'serial_missing_in_nautobot'
+    && ($dMissSnmp[0]['category'] ?? '') === 'serial_unavailable_snmp'
+    && ($dMismatch[0]['category'] ?? '') === 'hardware_replacement_suspected'
+    && ($dDup[0]['category'] ?? '') === 'duplicate_serial',
+    'DeviceMatcher::detectDrift classifies missing, SNMP-unavailable, RMA-suspected, and duplicate serials');
+
+// P1 2.8: Status reconciliation matrix separates lifecycle status from reachability.
+ok(DeviceMatcher::reconcileStatus('Active', false) === null
+    && DeviceMatcher::reconcileStatus('Staged', true) === null
+    && DeviceMatcher::reconcileStatus('Maintenance', true) === null
+    && (DeviceMatcher::reconcileStatus('Decommissioning', true)['severity'] ?? '') === 'warning'
+    && (DeviceMatcher::reconcileStatus('Offline', true)['severity'] ?? '') === 'danger'
+    && (DeviceMatcher::reconcileStatus('Staged', true, ['staged' => 'warning'])['severity'] ?? '') === 'warning',
+    'DeviceMatcher::reconcileStatus uses configurable lifecycle vs reachability matrix');
+
+// P1 2.9: HTTP resilience helpers (retryable status, Retry-After parsing, correlation ID).
+ok(NautobotClient::isRetryableStatus(429) === true
+    && NautobotClient::isRetryableStatus(503) === true
+    && NautobotClient::isRetryableStatus(400) === false
+    && NautobotClient::isRetryableStatus(401) === false
+    && NautobotClient::computeRetryDelayMs(0, '2') === 2000
+    && NautobotClient::computeRetryDelayMs(0, '99') === 5000
+    && str_starts_with(NautobotClient::newCorrelationId(), 'nb-'),
+    'NautobotClient resilience helpers handle 429/5xx retryability, Retry-After capping, and correlation IDs');
 
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');

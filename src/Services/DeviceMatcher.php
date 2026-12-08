@@ -569,24 +569,92 @@ final class DeviceMatcher
     }
 
     /**
+     * Default status reconciliation matrix (Nautobot lifecycle status when LibreNMS sees device UP).
+     * Active/Staged/Planned/Maintenance devices are legitimately reachable; Offline/Retired/Decommissioning are flagged.
+     *
+     * @var array<string, 'ok'|'info'|'warning'|'danger'>
+     */
+    public const DEFAULT_STATUS_MATRIX = [
+        'active' => 'ok',
+        'staged' => 'ok',
+        'planned' => 'ok',
+        'maintenance' => 'ok',
+        'inventory' => 'warning',
+        'decommissioning' => 'warning',
+        'offline' => 'danger',
+        'retired' => 'danger',
+        'failed' => 'danger',
+    ];
+
+    /**
+     * Evaluate Nautobot lifecycle status vs. LibreNMS reachability using a configurable reconciliation matrix.
+     *
+     * @param array<string, string>|null $matrix
+     * @return array{field:string,category:string,nautobot:string,librenms:string,severity:string}|null
+     */
+    public static function reconcileStatus(string $nbStatus, bool $lnmsUp, ?array $matrix = null): ?array
+    {
+        $key = strtolower(trim($nbStatus));
+        if ($key === '' || ! $lnmsUp) {
+            // An Active (or other) device going down is an operational outage, not documentation drift.
+            return null;
+        }
+        $effective = $matrix ?? self::loadStatusMatrix();
+        $sev = strtolower((string) ($effective[$key] ?? 'ok'));
+        if ($sev === 'ok' || $sev === '') {
+            return null;
+        }
+        if (! in_array($sev, ['info', 'warning', 'danger'], true)) {
+            $sev = 'warning';
+        }
+
+        return [
+            'field' => 'Lifecycle Status',
+            'category' => 'status_reconciliation',
+            'nautobot' => $nbStatus,
+            'librenms' => 'Reachable / Polled',
+            'severity' => $sev,
+        ];
+    }
+
+    /** @return array<string, string> */
+    public static function loadStatusMatrix(): array
+    {
+        $raw = trim((string) SettingsStore::get('status_matrix', ''));
+        if ($raw === '') {
+            return self::DEFAULT_STATUS_MATRIX;
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            return self::DEFAULT_STATUS_MATRIX;
+        }
+        $merged = self::DEFAULT_STATUS_MATRIX;
+        foreach ($decoded as $k => $v) {
+            if (is_string($k) && is_string($v)) {
+                $merged[strtolower(trim($k))] = strtolower(trim($v));
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
      * Compare Nautobot Source-of-Truth fields against LibreNMS live polled fields.
      *
-     * @param array<string, mixed> $nbDevice
-     * @return list<array{field:string,nautobot:string,librenms:string,severity:string}>
+     * @param array<string, mixed>      $nbDevice
+     * @param array<string, string>|null $statusMatrix
+     * @param list<string>              $duplicateSerials
+     * @return list<array{field:string,category:string,nautobot:string,librenms:string,severity:string}>
      */
-    public static function detectDrift(array $nbDevice, object $lnmsDevice): array
+    public static function detectDrift(array $nbDevice, object $lnmsDevice, ?array $statusMatrix = null, array $duplicateSerials = []): array
     {
         $drifts = [];
 
-        $nbStatus = strtolower((string) ($nbDevice['status'] ?? ''));
+        $nbStatus = trim((string) ($nbDevice['status'] ?? ''));
         $lnmsUp = (bool) ($lnmsDevice->status ?? true);
-        if ($nbStatus !== '' && $nbStatus !== 'active' && $lnmsUp) {
-            $drifts[] = [
-                'field' => 'Operational Status',
-                'nautobot' => (string) $nbDevice['status'],
-                'librenms' => 'Up / Polled',
-                'severity' => 'warning',
-            ];
+        $statusDrift = self::reconcileStatus($nbStatus, $lnmsUp, $statusMatrix);
+        if ($statusDrift !== null) {
+            $drifts[] = $statusDrift;
         }
 
         $nbSerial = trim((string) ($nbDevice['serial'] ?? ''));
@@ -594,17 +662,46 @@ final class DeviceMatcher
         if ($nbSerial !== '' && $lnmsSerial !== '' && strcasecmp($nbSerial, $lnmsSerial) !== 0) {
             $drifts[] = [
                 'field' => 'Serial Number',
+                'category' => 'hardware_replacement_suspected',
                 'nautobot' => $nbSerial,
+                'librenms' => $lnmsSerial.' (hardware replacement suspected)',
+                'severity' => 'danger',
+            ];
+        } elseif ($nbSerial === '' && $lnmsSerial !== '') {
+            $drifts[] = [
+                'field' => 'Serial Number',
+                'category' => 'serial_missing_in_nautobot',
+                'nautobot' => 'Missing in Nautobot',
                 'librenms' => $lnmsSerial,
+                'severity' => 'warning',
+            ];
+        } elseif ($nbSerial !== '' && $lnmsSerial === '') {
+            $drifts[] = [
+                'field' => 'Serial Number',
+                'category' => 'serial_unavailable_snmp',
+                'nautobot' => $nbSerial,
+                'librenms' => 'Unavailable via SNMP',
+                'severity' => 'info',
+            ];
+        }
+
+        $effectiveSerial = $nbSerial !== '' ? strtolower($nbSerial) : strtolower($lnmsSerial);
+        if ($effectiveSerial !== '' && in_array($effectiveSerial, $duplicateSerials, true)) {
+            $drifts[] = [
+                'field' => 'Duplicate Serial',
+                'category' => 'duplicate_serial',
+                'nautobot' => $nbSerial ?: $lnmsSerial,
+                'librenms' => 'Duplicate across multiple devices',
                 'severity' => 'danger',
             ];
         }
 
         $nbIp = trim((string) ($nbDevice['primary_ip_clean'] ?? ''));
         $lnmsIp = self::extractIp($lnmsDevice) ?? '';
-        if ($nbIp !== '' && $lnmsIp !== '' && $nbIp !== $lnmsIp) {
+        if ($nbIp !== '' && $lnmsIp !== '' && self::canonicalizeIp($nbIp) !== self::canonicalizeIp($lnmsIp)) {
             $drifts[] = [
                 'field' => 'Primary Management IP',
+                'category' => 'primary_ip_mismatch',
                 'nautobot' => $nbIp,
                 'librenms' => $lnmsIp,
                 'severity' => 'warning',
@@ -617,6 +714,7 @@ final class DeviceMatcher
         if ($nbSw !== '' && $lnmsVer !== '' && ! self::versionsMatch($nbSw, $lnmsVer, $lnmsOs)) {
             $drifts[] = [
                 'field' => 'Software Version',
+                'category' => 'software_version_mismatch',
                 'nautobot' => $nbSw,
                 'librenms' => $lnmsVer,
                 'severity' => 'info',

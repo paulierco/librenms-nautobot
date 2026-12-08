@@ -15,6 +15,12 @@ return [
     // HTTP timeout in seconds per Nautobot API request.
     'timeout' => max(2, min(30, (int) env('NAUTOBOT_TIMEOUT', 8))),
 
+    // TCP/TLS connection timeout in seconds (separate from response timeout).
+    'connect_timeout' => max(1, min(15, (int) env('NAUTOBOT_CONNECT_TIMEOUT', 4))),
+
+    // Optional JSON status reconciliation matrix mapping lowercase Nautobot status -> 'ok'|'info'|'warning'|'danger' when LibreNMS sees device UP.
+    'status_matrix' => (string) env('NAUTOBOT_STATUS_MATRIX', ''),
+
     // Cache TTL in seconds for Nautobot device/fleet responses (0 to disable).
     'cache_ttl' => max(0, min(3600, (int) env('NAUTOBOT_CACHE_TTL', 60))),
 

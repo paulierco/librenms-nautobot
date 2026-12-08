@@ -88,6 +88,13 @@
                     <strong><i class="fa fa-exclamation-circle"></i> {{ $fleet['error_label'] ?? 'Connection failed' }} ({{ $fleet['baseUrl'] ?? '' }}):</strong> {{ $fleet['error'] ?? 'Unknown error' }}
                 </div>
             @else
+                @if(!empty($fleet['stale']))
+                    <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                        <i class="fa fa-history"></i>
+                        <strong>Showing cached Fleet Overview ({{ $fleet['fetchedAt'] ?? 'previous snapshot' }}) — live API unavailable:</strong>
+                        {{ $fleet['stale_reason'] ?? '' }}
+                    </div>
+                @endif
                 @if(!empty($fleet['truncatedDatasets']))
                     <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
                         <i class="fa fa-exclamation-triangle"></i>

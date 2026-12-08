@@ -4,30 +4,41 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
  * Lightweight, fault-tolerant HTTP client for Nautobot 2.x/3.x REST API.
- * Gracefully handles missing optional apps (404) without throwing.
+ * Includes separate connect/read timeouts, idempotent GET retries with exponential backoff
+ * and Retry-After support, circuit breaker, correlation IDs, and structured logging.
  */
 class NautobotClient
 {
+    private const CIRCUIT_KEY = 'nautobot.circuit_breaker';
+    private const CIRCUIT_FAILURE_THRESHOLD = 5;
+    private const CIRCUIT_OPEN_SECONDS = 30;
+    private const MAX_GET_RETRIES = 2;
+
     private string $baseUrl;
     private string $token;
     private bool $verifySsl;
     private int $timeout;
+    private int $connectTimeout;
 
     public function __construct(
         ?string $baseUrl = null,
         ?string $token = null,
         ?bool $verifySsl = null,
         ?int $timeout = null,
+        ?int $connectTimeout = null,
     ) {
         $this->baseUrl = rtrim($baseUrl ?? (string) SettingsStore::get('url', ''), '/');
         $this->token = trim($token ?? (string) SettingsStore::get('token', ''));
         $this->verifySsl = $verifySsl ?? (bool) SettingsStore::get('verify_ssl', true);
         $this->timeout = $timeout ?? (int) SettingsStore::get('timeout', 8);
+        $this->connectTimeout = $connectTimeout ?? min($this->timeout, (int) config('nautobot.connect_timeout', 4));
     }
 
     public function isConfigured(): bool
@@ -41,7 +52,8 @@ class NautobotClient
     }
 
     /**
-     * Perform a GET request against a Nautobot API path (e.g. '/api/dcim/devices/').
+     * Perform an idempotent GET request against a Nautobot API path (e.g. '/api/dcim/devices/').
+     * Retries transient 429 (honoring Retry-After), 502/503/504, and transport failures with exponential backoff.
      *
      * @param array<string, mixed> $query
      * @return array{ok:bool,status:int,data:mixed,error:string|null}
@@ -51,29 +63,175 @@ class NautobotClient
         if (! $this->isConfigured()) {
             return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot URL or API token is not configured.'];
         }
+        if ($this->isCircuitOpen()) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot circuit breaker open after repeated failures'];
+        }
 
         $url = $this->baseUrl.'/'.ltrim($path, '/');
-        try {
-            $resp = Http::timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl])
-                ->withHeaders([
-                    'Authorization' => 'Token '.$this->token,
-                    'Accept' => 'application/json',
-                ])
-                ->get($url, $query);
+        $reqId = self::newCorrelationId();
+        $lastError = 'Nautobot request failed';
+        $lastStatus = 0;
 
-            if ($resp->ok()) {
-                return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
+        for ($attempt = 0; $attempt <= self::MAX_GET_RETRIES; $attempt++) {
+            try {
+                $resp = Http::connectTimeout($this->connectTimeout)
+                    ->timeout($this->timeout)
+                    ->withOptions(['verify' => $this->verifySsl])
+                    ->withHeaders([
+                        'Authorization' => 'Token '.$this->token,
+                        'Accept' => 'application/json',
+                        'X-Request-ID' => $reqId,
+                    ])
+                    ->get($url, $query);
+
+                $lastStatus = $resp->status();
+                if ($resp->ok()) {
+                    $this->recordSuccess();
+
+                    return ['ok' => true, 'status' => $lastStatus, 'data' => $resp->json(), 'error' => null];
+                }
+
+                $lastError = 'Nautobot HTTP '.$lastStatus;
+                if (self::isRetryableStatus($lastStatus) && $attempt < self::MAX_GET_RETRIES) {
+                    $delayMs = self::computeRetryDelayMs($attempt, $resp->header('Retry-After'));
+                    $this->logEvent('warning', 'Transient Nautobot GET error; retrying', [
+                        'request_id' => $reqId,
+                        'path' => $path,
+                        'status' => $lastStatus,
+                        'attempt' => $attempt + 1,
+                        'delay_ms' => $delayMs,
+                    ]);
+                    usleep($delayMs * 1000);
+                    continue;
+                }
+
+                if ($lastStatus >= 500) {
+                    $this->recordFailure($reqId, $path, $lastStatus, $lastError);
+                }
+
+                return [
+                    'ok' => false,
+                    'status' => $lastStatus,
+                    'data' => $resp->json(),
+                    'error' => $lastError,
+                ];
+            } catch (Throwable $e) {
+                $lastStatus = 0;
+                $lastError = $e->getMessage();
+                if ($attempt < self::MAX_GET_RETRIES) {
+                    $delayMs = self::computeRetryDelayMs($attempt, null);
+                    $this->logEvent('warning', 'Nautobot GET transport error; retrying', [
+                        'request_id' => $reqId,
+                        'path' => $path,
+                        'attempt' => $attempt + 1,
+                        'delay_ms' => $delayMs,
+                        'error' => $lastError,
+                    ]);
+                    usleep($delayMs * 1000);
+                    continue;
+                }
+                $this->recordFailure($reqId, $path, 0, $lastError);
             }
+        }
 
-            return [
-                'ok' => false,
-                'status' => $resp->status(),
-                'data' => $resp->json(),
-                'error' => 'Nautobot HTTP '.$resp->status(),
-            ];
-        } catch (Throwable $e) {
-            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $e->getMessage()];
+        return ['ok' => false, 'status' => $lastStatus, 'data' => null, 'error' => $lastError];
+    }
+
+    /** Determine whether an HTTP status code is safe to retry for idempotent GET requests. */
+    public static function isRetryableStatus(int $status): bool
+    {
+        return in_array($status, [429, 502, 503, 504], true);
+    }
+
+    /** Compute exponential backoff delay in milliseconds, honoring numeric Retry-After headers (capped at 5s). */
+    public static function computeRetryDelayMs(int $attempt, ?string $retryAfterHeader): int
+    {
+        if ($retryAfterHeader !== null && trim($retryAfterHeader) !== '') {
+            $raw = trim($retryAfterHeader);
+            if (is_numeric($raw)) {
+                return max(100, min(5000, (int) round(((float) $raw) * 1000)));
+            }
+            $ts = strtotime($raw);
+            if ($ts !== false) {
+                $delta = $ts - time();
+                if ($delta > 0) {
+                    return max(100, min(5000, $delta * 1000));
+                }
+            }
+        }
+        $base = 200 * (2 ** max(0, $attempt));
+
+        return min(3000, $base + random_int(0, 100));
+    }
+
+    public static function newCorrelationId(): string
+    {
+        try {
+            return 'nb-'.bin2hex(random_bytes(6));
+        } catch (Throwable) {
+            return 'nb-'.substr(md5((string) microtime(true)), 0, 12);
+        }
+    }
+
+    private function isCircuitOpen(): bool
+    {
+        if (! class_exists(Cache::class)) {
+            return false;
+        }
+        try {
+            $state = Cache::get(self::CIRCUIT_KEY);
+            if (is_array($state) && isset($state['open_until']) && time() < (int) $state['open_until']) {
+                return true;
+            }
+        } catch (Throwable) {
+            return false;
+        }
+
+        return false;
+    }
+
+    private function recordSuccess(): void
+    {
+        if (! class_exists(Cache::class)) {
+            return;
+        }
+        try {
+            if (Cache::has(self::CIRCUIT_KEY)) {
+                Cache::forget(self::CIRCUIT_KEY);
+            }
+        } catch (Throwable) {
+        }
+    }
+
+    private function recordFailure(string $reqId, string $path, int $status, string $error): void
+    {
+        $this->logEvent('error', 'Nautobot API request failed', [
+            'request_id' => $reqId,
+            'path' => $path,
+            'status' => $status,
+            'error' => $error,
+        ]);
+        if (! class_exists(Cache::class)) {
+            return;
+        }
+        try {
+            $state = Cache::get(self::CIRCUIT_KEY);
+            $failures = is_array($state) ? ((int) ($state['failures'] ?? 0) + 1) : 1;
+            $openUntil = $failures >= self::CIRCUIT_FAILURE_THRESHOLD ? (time() + self::CIRCUIT_OPEN_SECONDS) : 0;
+            Cache::put(self::CIRCUIT_KEY, ['failures' => $failures, 'open_until' => $openUntil], self::CIRCUIT_OPEN_SECONDS * 2);
+        } catch (Throwable) {
+        }
+    }
+
+    /** @param array<string, mixed> $context */
+    private function logEvent(string $level, string $message, array $context = []): void
+    {
+        if (! class_exists(Log::class)) {
+            return;
+        }
+        try {
+            Log::{$level}('[librenms-nautobot] '.$message, $context);
+        } catch (Throwable) {
         }
     }
 
@@ -91,12 +249,14 @@ class NautobotClient
 
         $url = $this->baseUrl.'/'.ltrim($path, '/');
         try {
-            $resp = Http::timeout($this->timeout)
+            $resp = Http::connectTimeout($this->connectTimeout)
+                ->timeout($this->timeout)
                 ->withOptions(['verify' => $this->verifySsl])
                 ->withHeaders([
                     'Authorization' => 'Token '.$this->token,
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json',
+                    'X-Request-ID' => self::newCorrelationId(),
                 ])
                 ->patch($url, $payload);
 
@@ -166,11 +326,13 @@ class NautobotClient
 
         $url = $this->baseUrl.'/'.ltrim($path, '/');
         try {
-            $resp = Http::timeout($this->timeout)
+            $resp = Http::connectTimeout($this->connectTimeout)
+                ->timeout($this->timeout)
                 ->withOptions(['verify' => $this->verifySsl])
                 ->withHeaders([
                     'Authorization' => 'Token '.$this->token,
                     'Accept' => 'application/json',
+                    'X-Request-ID' => self::newCorrelationId(),
                 ])
                 ->delete($url);
 
@@ -529,12 +691,14 @@ class NautobotClient
 
         $url = $this->baseUrl.'/'.ltrim($path, '/');
         try {
-            $resp = Http::timeout($this->timeout)
+            $resp = Http::connectTimeout($this->connectTimeout)
+                ->timeout($this->timeout)
                 ->withOptions(['verify' => $this->verifySsl])
                 ->withHeaders([
                     'Authorization' => 'Token '.$this->token,
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json',
+                    'X-Request-ID' => self::newCorrelationId(),
                 ])
                 ->post($url, $payload);
 

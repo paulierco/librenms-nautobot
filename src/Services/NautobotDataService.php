@@ -43,21 +43,41 @@ final class NautobotDataService
 
         $ttl = (int) SettingsStore::get('cache_ttl', 60);
         $cacheKey = 'nautobot.device.'.((int) ($lnmsDevice->device_id ?? 0));
-
-        $loader = fn (): array => $this->loadDeviceUncached($lnmsDevice);
+        $staleKey = $cacheKey.'.stale';
 
         if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
             try {
-                return Cache::remember($cacheKey, $ttl, $loader);
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached)) {
+                    return $cached;
+                }
             } catch (Throwable) {
-                return $loader();
             }
         }
 
-        $data = $loader();
+        $data = $this->loadDeviceUncached($lnmsDevice);
+        if (! empty($data['error']) && class_exists(Cache::class)) {
+            try {
+                $stale = Cache::get($staleKey);
+                if (is_array($stale) && ! empty($stale['found'])) {
+                    $stale['stale'] = true;
+                    $stale['stale_reason'] = (string) ($data['error_label'] ?? 'API unavailable').': '.$data['error'];
+                    $stale['write_safe'] = false;
+
+                    return $stale;
+                }
+            } catch (Throwable) {
+            }
+
+            return $data;
+        }
+
         if ($ttl > 0 && class_exists(Cache::class)) {
             try {
                 Cache::put($cacheKey, $data, $ttl);
+                if (! empty($data['found'])) {
+                    Cache::put($staleKey, $data, max(3600, $ttl * 10));
+                }
             } catch (Throwable) {
             }
         }
@@ -868,17 +888,45 @@ final class NautobotDataService
 
         $ttl = (int) SettingsStore::get('cache_ttl', 60);
         $cacheKey = 'nautobot.fleet.overview';
-        $loader = fn (): array => $this->loadFleetUncached();
+        $staleKey = $cacheKey.'.stale';
 
         if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
             try {
-                return Cache::remember($cacheKey, $ttl, $loader);
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached)) {
+                    return $cached;
+                }
             } catch (Throwable) {
-                return $loader();
             }
         }
 
-        return $loader();
+        $data = $this->loadFleetUncached();
+        if (empty($data['connected']) && class_exists(Cache::class)) {
+            try {
+                $stale = Cache::get($staleKey);
+                if (is_array($stale) && ! empty($stale['connected'])) {
+                    $stale['stale'] = true;
+                    $stale['stale_reason'] = (string) ($data['error_label'] ?? 'API unavailable').': '.($data['error'] ?? 'Connection failed');
+
+                    return $stale;
+                }
+            } catch (Throwable) {
+            }
+
+            return $data;
+        }
+
+        if ($ttl > 0 && class_exists(Cache::class)) {
+            try {
+                Cache::put($cacheKey, $data, $ttl);
+                if (! empty($data['connected'])) {
+                    Cache::put($staleKey, $data, max(3600, $ttl * 10));
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return $data;
     }
 
     /** @return array<string, mixed> */
@@ -3705,13 +3753,19 @@ GQL;
     public static function buildFleetAudit(array $nbDevices, array $lnmsDevices, string $baseUrl): array
     {
         $nbByName = [];
+        $serialCounts = [];
         foreach ($nbDevices as $raw) {
             $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
             $k = strtolower($norm['name']);
             if ($k !== '') {
                 $nbByName[$k] = $norm;
             }
+            $sn = strtolower(trim((string) ($norm['serial'] ?? '')));
+            if ($sn !== '') {
+                $serialCounts[$sn] = ($serialCounts[$sn] ?? 0) + 1;
+            }
         }
+        $dupSerials = array_keys(array_filter($serialCounts, static fn (int $c): bool => $c > 1));
 
         $matchedNbKeys = [];
         $shadowDevices = [];
@@ -3734,7 +3788,7 @@ GQL;
             }
 
             $matchedNbKeys[strtolower($nb['name'])] = true;
-            $drifts = DeviceMatcher::detectDrift($nb, $ld);
+            $drifts = DeviceMatcher::detectDrift($nb, $ld, null, $dupSerials);
             if (count($drifts) > 0) {
                 $driftDevices[] = [
                     'device_id' => (int) ($ld->device_id ?? 0),
