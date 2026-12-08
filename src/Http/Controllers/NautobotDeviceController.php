@@ -60,6 +60,27 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
+    /** Build a Nautobot Device creation proposal from an undocumented LibreNMS device (admin write). */
+    public function proposeDevice(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'device_rack', $service, false);
+
+        return response()->json($service->buildDeviceProposal($device));
+    }
+
+    /** Create a new Nautobot Device from a reviewed LibreNMS proposal and bind its UUID (admin write). */
+    public function createDevice(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'device_rack', $service, false);
+
+        $res = $service->createNautobotDeviceFromProposal(
+            $device,
+            $request->only(['name', 'device_type', 'role', 'location', 'platform', 'rack', 'position', 'serial', 'status', 'comments', 'import_interfaces'])
+        );
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
     /** Trigger an allowlisted Nautobot Job for this device. */
     public function runJob(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {

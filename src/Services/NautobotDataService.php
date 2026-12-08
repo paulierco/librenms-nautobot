@@ -721,7 +721,9 @@ final class NautobotDataService
             }
         }
 
-        $portDrift = self::detectPortDrift($iface, $lnmsPort);
+        $livePortExtra = $this->collectPortLiveContext($lnmsPort);
+        $portReconciliation = self::reconcilePort($iface, $lnmsPort, $livePortExtra);
+        $portDrift = self::detectPortDrift($iface, $lnmsPort, $livePortExtra);
         $portCircuit = SettingsStore::get('enable_circuits', true)
             ? $this->fetchPortCircuit($nbDev['id'], $ifaceName, $baseUrl)
             : null;
@@ -731,10 +733,12 @@ final class NautobotDataService
                 'configured' => true,
                 'found_device' => true,
                 'found_interface' => true,
+                'write_safe' => (bool) ($match['write_safe'] ?? false),
                 'device' => $nbDev,
                 'interface' => $iface,
                 'cable' => null,
                 'portDrift' => $portDrift,
+                'portReconciliation' => $portReconciliation,
                 'circuit' => $portCircuit,
                 'error' => null,
             ];
@@ -804,6 +808,7 @@ final class NautobotDataService
             'interface' => $iface,
             'cable' => $detail,
             'portDrift' => $portDrift,
+            'portReconciliation' => $portReconciliation,
             'circuit' => $portCircuit,
             'error' => null,
         ];
@@ -2004,12 +2009,223 @@ GQL;
     }
 
     /**
+     * Collect live LibreNMS port context (tagged VLANs, active LLDP/CDP neighbor peer, LAG parent)
+     * for read-only interface reconciliation.
+     *
+     * @return array{tagged_vlans:list<int>,lldp_peer:string,lag:string}
+     */
+    private function collectPortLiveContext(object $lnmsPort): array
+    {
+        $portId = (int) ($lnmsPort->port_id ?? 0);
+        $out = ['tagged_vlans' => [], 'lldp_peer' => '', 'lag' => ''];
+        if ($portId <= 0) {
+            return $out;
+        }
+        try {
+            if (class_exists(\Illuminate\Support\Facades\DB::class)) {
+                $vids = \Illuminate\Support\Facades\DB::table('ports_vlans')
+                    ->where('port_id', $portId)
+                    ->pluck('vlan')
+                    ->all();
+                $tagged = [];
+                foreach ($vids as $v) {
+                    if (is_numeric($v) && (int) $v > 0) {
+                        $tagged[] = (int) $v;
+                    }
+                }
+                sort($tagged);
+                $out['tagged_vlans'] = array_values(array_unique($tagged));
+            }
+        } catch (Throwable) {
+        }
+        try {
+            if (class_exists(\App\Models\Link::class)) {
+                $lnk = \App\Models\Link::query()
+                    ->where('local_port_id', $portId)
+                    ->where('active', 1)
+                    ->with(['remoteDevice:device_id,hostname', 'remotePort:port_id,ifName'])
+                    ->first();
+                if ($lnk !== null) {
+                    $rDev = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
+                    $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remote_port ?: ''));
+                    $out['lldp_peer'] = trim($rDev !== '' && $rPort !== '' ? $rDev.' : '.$rPort : ($rDev ?: $rPort));
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        return $out;
+    }
+
+    /**
+     * Full read-only interface reconciliation matrix across all 9 attributes:
+     * Description, Enabled, Speed, MTU, LAG Membership, Native VLAN, Tagged VLANs, MAC Address, and Cable Peer.
+     *
+     * @param array<string, mixed> $nbIface
+     * @param array<string, mixed> $liveExtra Optional: tagged_vlans, lldp_peer, lag
+     * @return list<array{attribute:string,nautobot:string,librenms:string,status:string,severity:string}>
+     */
+    public static function reconcilePort(array $nbIface, object $lnmsPort, array $liveExtra = []): array
+    {
+        $rows = [];
+
+        $nbDesc = trim((string) ($nbIface['description'] ?? ''));
+        $lnmsAlias = trim((string) ($lnmsPort->ifAlias ?? ''));
+        if ($nbDesc !== '' || $lnmsAlias !== '') {
+            $match = $nbDesc === $lnmsAlias;
+            $rows[] = [
+                'attribute' => 'Description',
+                'nautobot' => $nbDesc !== '' ? $nbDesc : '—',
+                'librenms' => $lnmsAlias !== '' ? $lnmsAlias : '—',
+                'status' => $match ? 'match' : ($nbDesc !== '' && $lnmsAlias !== '' ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
+            ];
+        }
+
+        $nbEnabled = array_key_exists('enabled', $nbIface) ? (bool) $nbIface['enabled'] : null;
+        $admin = strtolower(self::enumOrString($lnmsPort->ifAdminStatus ?? ''));
+        if ($nbEnabled !== null && $admin !== '') {
+            $lnmsEnabled = $admin === 'up';
+            $match = $nbEnabled === $lnmsEnabled;
+            $rows[] = [
+                'attribute' => 'Enabled',
+                'nautobot' => $nbEnabled ? 'Yes' : 'No',
+                'librenms' => $lnmsEnabled ? 'Yes (up)' : 'No ('.$admin.')',
+                'status' => $match ? 'match' : 'drift',
+                'severity' => $match ? 'ok' : 'danger',
+            ];
+        }
+
+        $nbSpeedKbps = isset($nbIface['speed']) && is_numeric($nbIface['speed']) ? (int) $nbIface['speed'] : 0;
+        $lnmsSpeedBps = isset($lnmsPort->ifSpeed) && is_numeric($lnmsPort->ifSpeed) ? (int) $lnmsPort->ifSpeed : 0;
+        $lnmsSpeedKbps = $lnmsSpeedBps > 0 ? (int) round($lnmsSpeedBps / 1000) : 0;
+        if ($nbSpeedKbps > 0 || $lnmsSpeedKbps > 0) {
+            $match = $nbSpeedKbps > 0 && $lnmsSpeedKbps > 0 && $nbSpeedKbps === $lnmsSpeedKbps;
+            $rows[] = [
+                'attribute' => 'Speed',
+                'nautobot' => $nbSpeedKbps > 0 ? self::formatKbps($nbSpeedKbps) : '—',
+                'librenms' => $lnmsSpeedKbps > 0 ? self::formatKbps($lnmsSpeedKbps) : '—',
+                'status' => $match ? 'match' : ($nbSpeedKbps > 0 && $lnmsSpeedKbps > 0 ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
+            ];
+        }
+
+        $nbMtu = isset($nbIface['mtu']) && is_numeric($nbIface['mtu']) ? (int) $nbIface['mtu'] : 0;
+        $lnmsMtu = isset($lnmsPort->ifMtu) && is_numeric($lnmsPort->ifMtu) ? (int) $lnmsPort->ifMtu : 0;
+        if ($nbMtu > 0 || $lnmsMtu > 0) {
+            $match = $nbMtu > 0 && $lnmsMtu > 0 && $nbMtu === $lnmsMtu;
+            $rows[] = [
+                'attribute' => 'MTU',
+                'nautobot' => $nbMtu > 0 ? (string) $nbMtu : '—',
+                'librenms' => $lnmsMtu > 0 ? (string) $lnmsMtu : '—',
+                'status' => $match ? 'match' : ($nbMtu > 0 && $lnmsMtu > 0 ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
+            ];
+        }
+
+        $nbLag = trim((string) ($nbIface['lag']['name'] ?? $nbIface['lag']['display'] ?? ''));
+        $lnmsLag = trim((string) ($liveExtra['lag'] ?? ($lnmsPort->lag ?? '')));
+        if ($nbLag !== '' || $lnmsLag !== '') {
+            $match = $nbLag !== '' && $lnmsLag !== '' && self::normalizeIfName($nbLag) === self::normalizeIfName($lnmsLag);
+            $rows[] = [
+                'attribute' => 'LAG Membership',
+                'nautobot' => $nbLag !== '' ? $nbLag : '—',
+                'librenms' => $lnmsLag !== '' ? $lnmsLag : '—',
+                'status' => $match ? 'match' : ($nbLag !== '' && $lnmsLag !== '' ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
+            ];
+        }
+
+        $nbNativeVlan = isset($nbIface['untagged_vlan']['vid']) && is_numeric($nbIface['untagged_vlan']['vid']) ? (int) $nbIface['untagged_vlan']['vid'] : 0;
+        $lnmsNativeVlan = isset($lnmsPort->ifVlan) && is_numeric($lnmsPort->ifVlan) ? (int) $lnmsPort->ifVlan : 0;
+        if ($nbNativeVlan > 0 || $lnmsNativeVlan > 0) {
+            $match = $nbNativeVlan > 0 && $lnmsNativeVlan > 0 && $nbNativeVlan === $lnmsNativeVlan;
+            $rows[] = [
+                'attribute' => 'Native VLAN',
+                'nautobot' => $nbNativeVlan > 0 ? (string) $nbNativeVlan : '—',
+                'librenms' => $lnmsNativeVlan > 0 ? (string) $lnmsNativeVlan : '—',
+                'status' => $match ? 'match' : ($nbNativeVlan > 0 && $lnmsNativeVlan > 0 ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'danger',
+            ];
+        }
+
+        $nbTagged = [];
+        foreach (is_array($nbIface['tagged_vlans'] ?? null) ? $nbIface['tagged_vlans'] : [] as $tv) {
+            if (is_array($tv) && isset($tv['vid']) && is_numeric($tv['vid'])) {
+                $nbTagged[] = (int) $tv['vid'];
+            }
+        }
+        sort($nbTagged);
+        $nbTagged = array_values(array_unique($nbTagged));
+        $lnmsTagged = array_values(array_unique(array_map('intval', is_array($liveExtra['tagged_vlans'] ?? null) ? $liveExtra['tagged_vlans'] : [])));
+        sort($lnmsTagged);
+        if ($nbTagged !== [] || $lnmsTagged !== []) {
+            $match = $nbTagged === $lnmsTagged;
+            $rows[] = [
+                'attribute' => 'Tagged VLANs',
+                'nautobot' => $nbTagged !== [] ? implode(', ', $nbTagged) : '—',
+                'librenms' => $lnmsTagged !== [] ? implode(', ', $lnmsTagged) : '—',
+                'status' => $match ? 'match' : ($nbTagged !== [] && $lnmsTagged !== [] ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
+            ];
+        }
+
+        $nbMac = self::normalizeMac((string) ($nbIface['mac_address'] ?? ''));
+        $lnmsMac = self::normalizeMac((string) ($lnmsPort->ifPhysAddress ?? ''));
+        if ($nbMac !== '' || $lnmsMac !== '') {
+            $match = $nbMac !== '' && $lnmsMac !== '' && $nbMac === $lnmsMac;
+            $rows[] = [
+                'attribute' => 'MAC Address',
+                'nautobot' => $nbMac !== '' ? $nbMac : '—',
+                'librenms' => $lnmsMac !== '' ? $lnmsMac : '—',
+                'status' => $match ? 'match' : ($nbMac !== '' && $lnmsMac !== '' ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
+            ];
+        }
+
+        $ep = is_array($nbIface['connected_endpoint'] ?? null) ? $nbIface['connected_endpoint'] : null;
+        $nbPeerDev = trim((string) ($ep['device']['name'] ?? ''));
+        $nbPeerPort = trim((string) ($ep['name'] ?? ''));
+        $nbPeer = trim($nbPeerDev !== '' && $nbPeerPort !== '' ? $nbPeerDev.' : '.$nbPeerPort : ($nbPeerDev ?: $nbPeerPort));
+        $lldpPeer = trim((string) ($liveExtra['lldp_peer'] ?? ''));
+        if ($nbPeer !== '' || $lldpPeer !== '') {
+            $peerMatch = false;
+            if ($nbPeer !== '' && $lldpPeer !== '') {
+                $nbShort = strtolower(explode('.', $nbPeerDev)[0]);
+                $llParts = explode(' : ', $lldpPeer, 2);
+                $llShort = strtolower(explode('.', trim($llParts[0]))[0]);
+                $peerMatch = $nbShort !== '' && $llShort !== '' && ($nbShort === $llShort || str_contains($nbShort, $llShort) || str_contains($llShort, $nbShort));
+            }
+            $rows[] = [
+                'attribute' => 'Cable Peer',
+                'nautobot' => $nbPeer !== '' ? $nbPeer : '—',
+                'librenms' => $lldpPeer !== '' ? $lldpPeer : '—',
+                'status' => $peerMatch ? 'match' : ($nbPeer !== '' && $lldpPeer !== '' ? 'drift' : 'info'),
+                'severity' => $peerMatch ? 'ok' : 'danger',
+            ];
+        }
+
+        return $rows;
+    }
+
+    private static function normalizeMac(string $raw): string
+    {
+        $hex = strtolower(preg_replace('/[^0-9a-f]/i', '', trim($raw)) ?? '');
+        if (strlen($hex) !== 12) {
+            return '';
+        }
+
+        return implode(':', str_split($hex, 2));
+    }
+
+    /**
      * Compare Nautobot interface intent against LibreNMS live polled port state.
      *
      * @param array<string, mixed> $nbIface
+     * @param array<string, mixed> $liveExtra
      * @return list<array{field:string,nautobot:string,librenms:string,severity:string}>
      */
-    public static function detectPortDrift(array $nbIface, object $lnmsPort): array
+    public static function detectPortDrift(array $nbIface, object $lnmsPort, array $liveExtra = []): array
     {
         $drifts = [];
 
@@ -2043,18 +2259,288 @@ GQL;
             ];
         }
 
-        $nbMtu = isset($nbIface['mtu']) && is_numeric($nbIface['mtu']) ? (int) $nbIface['mtu'] : 0;
-        $lnmsMtu = isset($lnmsPort->ifMtu) && is_numeric($lnmsPort->ifMtu) ? (int) $lnmsPort->ifMtu : 0;
-        if ($nbMtu > 0 && $lnmsMtu > 0 && $nbMtu !== $lnmsMtu) {
+        foreach (self::reconcilePort($nbIface, $lnmsPort, $liveExtra) as $row) {
+            if ($row['status'] !== 'drift' || $row['attribute'] === 'Description') {
+                continue;
+            }
             $drifts[] = [
-                'field' => 'MTU',
-                'nautobot' => (string) $nbMtu,
-                'librenms' => (string) $lnmsMtu,
-                'severity' => 'warning',
+                'field' => $row['attribute'],
+                'nautobot' => $row['nautobot'],
+                'librenms' => $row['librenms'],
+                'severity' => $row['severity'],
             ];
         }
 
         return $drifts;
+    }
+
+    /**
+     * Build a Nautobot Device creation proposal from an undocumented LibreNMS device,
+     * including prerequisite checks (Manufacturer, Device Type, Platform, Location) and live ports/neighbors count.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildDeviceProposal(object $lnmsDevice): array
+    {
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        $hostname = trim((string) ($lnmsDevice->hostname ?? ''));
+        $hardware = trim((string) ($lnmsDevice->hardware ?? ''));
+        $os = trim((string) ($lnmsDevice->os ?? ''));
+        $serial = trim((string) ($lnmsDevice->serial ?? ''));
+        $version = trim((string) ($lnmsDevice->version ?? ''));
+        $ip = DeviceMatcher::extractIp($lnmsDevice) ?? '';
+        $locName = '';
+        if (isset($lnmsDevice->location)) {
+            $locName = is_object($lnmsDevice->location) ? trim((string) ($lnmsDevice->location->location ?? '')) : trim((string) $lnmsDevice->location);
+        }
+        $inferredRole = self::inferDeviceRole($hostname, $os, $hardware);
+
+        $portsCount = 0;
+        $neighborsCount = 0;
+        if ($deviceId > 0) {
+            try {
+                if (class_exists(\App\Models\Port::class)) {
+                    $portsCount = (int) \App\Models\Port::query()->where('device_id', $deviceId)->where('deleted', 0)->count();
+                }
+                if (class_exists(\App\Models\Link::class)) {
+                    $neighborsCount = (int) \App\Models\Link::query()->where('local_device_id', $deviceId)->where('active', 1)->count();
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        $dtRes = $this->client->listAll('/api/dcim/device-types/', ['depth' => 1, 'limit' => 250], 10, 2500);
+        $platRes = $this->client->listAll('/api/dcim/platforms/', ['limit' => 250], 5, 1000);
+        $roleRes = $this->client->listAll('/api/extras/roles/', ['content_types' => 'dcim.device', 'limit' => 250], 5, 1000);
+        if (! $roleRes['available'] || count($roleRes['items']) === 0) {
+            $roleRes = $this->client->listAll('/api/dcim/device-roles/', ['limit' => 250], 5, 1000);
+        }
+        $locRes = $this->client->listAll('/api/dcim/locations/', ['limit' => 250], 10, 2500);
+        $rackRes = $this->client->listAll('/api/dcim/racks/', ['depth' => 1, 'limit' => 250], 10, 2500);
+
+        $deviceTypes = [];
+        $matchedDtId = '';
+        $matchedMfg = '';
+        foreach ($dtRes['items'] as $dt) {
+            $id = (string) ($dt['id'] ?? '');
+            $model = trim((string) ($dt['model'] ?? $dt['display'] ?? ''));
+            $mfg = trim((string) ($dt['manufacturer']['name'] ?? ''));
+            if ($id === '' || $model === '') {
+                continue;
+            }
+            $deviceTypes[] = ['id' => $id, 'label' => trim($mfg !== '' ? $mfg.' — '.$model : $model), 'model' => $model, 'manufacturer' => $mfg];
+            if ($matchedDtId === '' && $hardware !== '' && (strcasecmp($model, $hardware) === 0 || str_contains(strtolower($hardware), strtolower($model)) || str_contains(strtolower($model), strtolower($hardware)))) {
+                $matchedDtId = $id;
+                $matchedMfg = $mfg;
+            }
+        }
+
+        $platforms = [];
+        $matchedPlatId = '';
+        foreach ($platRes['items'] as $pl) {
+            $id = (string) ($pl['id'] ?? '');
+            $name = trim((string) ($pl['name'] ?? ''));
+            if ($id === '' || $name === '') {
+                continue;
+            }
+            $platforms[] = ['id' => $id, 'name' => $name];
+            if ($matchedPlatId === '' && $os !== '' && (strcasecmp($name, $os) === 0 || str_contains(strtolower($name), strtolower($os)))) {
+                $matchedPlatId = $id;
+            }
+        }
+
+        $roles = [];
+        $matchedRoleId = '';
+        foreach ($roleRes['items'] as $rl) {
+            $id = (string) ($rl['id'] ?? '');
+            $name = trim((string) ($rl['name'] ?? ''));
+            if ($id === '' || $name === '') {
+                continue;
+            }
+            $roles[] = ['id' => $id, 'name' => $name];
+            if ($matchedRoleId === '' && strcasecmp($name, $inferredRole) === 0) {
+                $matchedRoleId = $id;
+            }
+        }
+
+        $locations = [];
+        $matchedLocId = '';
+        foreach ($locRes['items'] as $lc) {
+            $id = (string) ($lc['id'] ?? '');
+            $name = trim((string) ($lc['display'] ?? $lc['name'] ?? ''));
+            if ($id === '' || $name === '') {
+                continue;
+            }
+            $locations[] = ['id' => $id, 'name' => $name];
+            if ($matchedLocId === '' && $locName !== '' && (strcasecmp($name, $locName) === 0 || str_contains(strtolower($locName), strtolower($name)))) {
+                $matchedLocId = $id;
+            }
+        }
+
+        $racks = [];
+        foreach ($rackRes['items'] as $rk) {
+            $id = (string) ($rk['id'] ?? '');
+            $name = trim((string) ($rk['display'] ?? $rk['name'] ?? ''));
+            $rkLoc = trim((string) ($rk['location']['name'] ?? ''));
+            if ($id !== '' && $name !== '') {
+                $racks[] = ['id' => $id, 'label' => trim($rkLoc !== '' ? $rkLoc.' / '.$name : $name)];
+            }
+        }
+
+        return [
+            'ok' => true,
+            'proposal' => [
+                'name' => $hostname,
+                'hardware' => $hardware,
+                'os' => $os,
+                'serial' => $serial,
+                'software_version' => $version,
+                'management_ip' => $ip,
+                'location_name' => $locName,
+                'inferred_role' => $inferredRole,
+                'interfaces_count' => $portsCount,
+                'neighbors_count' => $neighborsCount,
+                'device_type_id' => $matchedDtId,
+                'platform_id' => $matchedPlatId,
+                'role_id' => $matchedRoleId,
+                'location_id' => $matchedLocId,
+            ],
+            'prereqs' => [
+                'device_type_exists' => $matchedDtId !== '',
+                'manufacturer_exists' => $matchedMfg !== '',
+                'manufacturer_name' => $matchedMfg,
+                'platform_exists' => $matchedPlatId !== '',
+                'location_exists' => $matchedLocId !== '',
+            ],
+            'options' => [
+                'device_types' => $deviceTypes,
+                'platforms' => $platforms,
+                'roles' => $roles,
+                'locations' => $locations,
+                'racks' => $racks,
+            ],
+        ];
+    }
+
+    /** Infer a Nautobot Device Role from hostname, OS, or hardware naming conventions. */
+    public static function inferDeviceRole(string $hostname, string $os = '', string $hardware = ''): string
+    {
+        $hay = strtolower(trim($hostname.' '.$os.' '.$hardware));
+        if (preg_match('/\b(fw|firewall|forti|panos|palo|asa|srx)\b/', $hay) || str_contains($hay, 'fortigate')) {
+            return 'Firewall';
+        }
+        if (preg_match('/\b(rtr|router|wan|edge|gw|bgp)\b/', $hay)) {
+            return 'Router';
+        }
+        if (preg_match('/\b(ap|wifi|wlan|unifi)\b/', $hay)) {
+            return 'Access Point';
+        }
+        if (preg_match('/\b(pdu|ups)\b/', $hay)) {
+            return 'PDU';
+        }
+        if (preg_match('/\b(sw|switch|aos|ios|nxos|aruba|omniswitch|catalyst)\b/', $hay)) {
+            return 'Switch';
+        }
+        if (preg_match('/\b(srv|server|esxi|linux|proxmox)\b/', $hay)) {
+            return 'Server';
+        }
+
+        return 'Switch';
+    }
+
+    /**
+     * Create a new Nautobot Device from a reviewed proposal, optionally import physical interfaces,
+     * and persist the LibreNMS device_id -> Nautobot UUID binding.
+     *
+     * @param array<string, mixed> $input
+     * @return array{ok:bool,device_id?:string,message:string}
+     */
+    public function createNautobotDeviceFromProposal(object $lnmsDevice, array $input): array
+    {
+        $name = trim((string) ($input['name'] ?? $lnmsDevice->hostname ?? ''));
+        $deviceType = trim((string) ($input['device_type'] ?? ''));
+        $role = trim((string) ($input['role'] ?? ''));
+        $location = trim((string) ($input['location'] ?? ''));
+        $status = trim((string) ($input['status'] ?? 'Active')) ?: 'Active';
+
+        if ($name === '' || $deviceType === '' || $role === '' || $location === '') {
+            return ['ok' => false, 'message' => 'Name, Device Type, Role, and Location are required to create a Nautobot device.'];
+        }
+
+        $payload = [
+            'name' => $name,
+            'device_type' => $deviceType,
+            'role' => $role,
+            'location' => $location,
+            'status' => $status,
+        ];
+        if (! empty($input['platform'])) {
+            $payload['platform'] = trim((string) $input['platform']);
+        }
+        if (! empty($input['rack'])) {
+            $payload['rack'] = trim((string) $input['rack']);
+            if (isset($input['position']) && is_numeric($input['position']) && (int) $input['position'] > 0) {
+                $payload['position'] = (int) $input['position'];
+            }
+        }
+        if (isset($input['serial']) && trim((string) $input['serial']) !== '') {
+            $payload['serial'] = trim((string) $input['serial']);
+        }
+        if (isset($input['comments']) && trim((string) $input['comments']) !== '') {
+            $payload['comments'] = trim((string) $input['comments']);
+        }
+
+        $res = $this->client->post('/api/dcim/devices/', $payload);
+        if (! $res['ok'] || ! is_array($res['data']) || empty($res['data']['id'])) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to create device in Nautobot'];
+        }
+
+        $createdUuid = (string) $res['data']['id'];
+        $lnmsId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($lnmsId > 0) {
+            SettingsStore::setDeviceBinding($lnmsId, $createdUuid);
+        }
+
+        $importedIfs = 0;
+        if (! empty($input['import_interfaces']) && $lnmsId > 0 && class_exists(\App\Models\Port::class)) {
+            try {
+                $ports = \App\Models\Port::query()
+                    ->where('device_id', $lnmsId)
+                    ->where('deleted', 0)
+                    ->limit(128)
+                    ->get(['ifName', 'ifDescr', 'ifAlias', 'ifType', 'ifMtu']);
+                foreach ($ports as $p) {
+                    $ifName = trim((string) ($p->ifName ?: $p->ifDescr ?: ''));
+                    $ifType = strtolower(trim((string) ($p->ifType ?? '')));
+                    if ($ifName === '' || str_contains($ifType, 'loopback') || str_contains($ifType, 'l2vlan') || str_contains($ifType, 'propvirtual')) {
+                        continue;
+                    }
+                    $ifPayload = [
+                        'device' => $createdUuid,
+                        'name' => $ifName,
+                        'type' => 'other',
+                        'status' => 'Active',
+                        'description' => trim((string) ($p->ifAlias ?? '')),
+                    ];
+                    if (is_numeric($p->ifMtu) && (int) $p->ifMtu >= 68) {
+                        $ifPayload['mtu'] = (int) $p->ifMtu;
+                    }
+                    $ifRes = $this->client->post('/api/dcim/interfaces/', $ifPayload);
+                    if ($ifRes['ok']) {
+                        $importedIfs++;
+                    }
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        $this->forgetDeviceCache($lnmsId);
+
+        return [
+            'ok' => true,
+            'device_id' => $createdUuid,
+            'message' => "Created {$name} in Nautobot and pinned UUID binding".($importedIfs > 0 ? " ({$importedIfs} interfaces imported)." : '.'),
+        ];
     }
 
     /**

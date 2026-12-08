@@ -678,6 +678,54 @@ ok($fleetAudit['matchedCount'] === 1
     && in_array('Laboratory', $fleetAudit['facets']['environments'], true),
     'NautobotDataService::buildFleetAudit computes reconciliation KPIs, quality bars, per-site scores, and 10-dimension facets');
 
+// 3.2: Role inference for Nautobot Device creation proposals.
+ok(NautobotDataService::inferDeviceRole('fw-edge-01', 'fortigate') === 'Firewall'
+    && NautobotDataService::inferDeviceRole('wan-rtr-01', 'iosxe') === 'Router'
+    && NautobotDataService::inferDeviceRole('switch0-7.bocsig', 'aos8') === 'Switch'
+    && NautobotDataService::inferDeviceRole('pdu-01.bocsig', 'apc') === 'PDU',
+    'NautobotDataService::inferDeviceRole infers Firewall/Router/Switch/PDU from naming & OS');
+
+// 3.3: Full 9-attribute read-only interface reconciliation.
+$recRows = NautobotDataService::reconcilePort(
+    [
+        'description' => 'Uplink to firewall',
+        'enabled' => true,
+        'speed' => 10_000_000, // 10 Gbps in Kbps
+        'mtu' => 9000,
+        'lag' => ['name' => 'Port-channel 10'],
+        'untagged_vlan' => ['vid' => 700],
+        'tagged_vlans' => [['vid' => 100], ['vid' => 200]],
+        'mac_address' => 'AA:BB:CC:DD:EE:FF',
+        'connected_endpoint' => ['device' => ['name' => 'FW01'], 'name' => 'port1'],
+    ],
+    (object) [
+        'ifAlias' => 'Uplink to firewall',
+        'ifAdminStatus' => 'up',
+        'ifSpeed' => 1_000_000_000, // 1 Gbps in bps (drift!)
+        'ifMtu' => 1500, // drift!
+        'ifVlan' => 750, // drift!
+        'ifPhysAddress' => 'aabbccddeeff', // match!
+    ],
+    [
+        'lag' => 'Port-channel 20', // drift!
+        'tagged_vlans' => [100, 200, 300], // drift!
+        'lldp_peer' => 'SW02 : Gi1/0/1', // drift!
+    ]
+);
+$recMap = [];
+foreach ($recRows as $r) { $recMap[$r['attribute']] = $r['status']; }
+ok(count($recRows) === 9
+    && $recMap['Description'] === 'match'
+    && $recMap['Enabled'] === 'match'
+    && $recMap['MAC Address'] === 'match'
+    && $recMap['Speed'] === 'drift'
+    && $recMap['MTU'] === 'drift'
+    && $recMap['LAG Membership'] === 'drift'
+    && $recMap['Native VLAN'] === 'drift'
+    && $recMap['Tagged VLANs'] === 'drift'
+    && $recMap['Cable Peer'] === 'drift',
+    'NautobotDataService::reconcilePort verifies all 9 interface attributes accurately');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

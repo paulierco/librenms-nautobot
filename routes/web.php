@@ -25,6 +25,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.unbind');
 
+    Route::get('/device/{device}/nautobot/propose', [NautobotDeviceController::class, 'proposeDevice'])
+        ->whereNumber('device')
+        ->name('device.nautobot.propose');
+
+    Route::post('/device/{device}/nautobot/create', [NautobotDeviceController::class, 'createDevice'])
+        ->whereNumber('device')
+        ->name('device.nautobot.create');
+
     Route::post('/device/{device}/nautobot/job', [NautobotDeviceController::class, 'runJob'])
         ->whereNumber('device')
         ->name('device.nautobot.job');

@@ -181,10 +181,56 @@
                         </div>
                     </div>
                 @elseif(!$found)
-                    <div class="alert alert-warning" style="margin:0">
-                        No matching device found in Nautobot for <code>{{ $device->hostname }}</code>.
-                        You can map a custom name or UUID via <code>NAUTOBOT_DEVICE_MAP='{"{{ $device->device_id }}":"nautobot-device-name"}'</code> in <code>/opt/librenms/.env</code>.
+                    <div class="alert alert-warning" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                        <div>
+                            No matching device found in Nautobot for <code>{{ $device->hostname }}</code>.
+                            You can map a custom name or UUID via <code>NAUTOBOT_DEVICE_MAP='{"{{ $device->device_id }}":"nautobot-device-name"}'</code>.
+                        </div>
+                        @if($isAdmin && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack'))
+                            <button type="button" class="btn btn-success btn-sm" id="nb-open-propose">
+                                <i class="fa fa-plus"></i> Create Device in Nautobot
+                            </button>
+                        @endif
                     </div>
+                    @if($isAdmin && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack'))
+                        <div class="nb-card" id="nb-propose-panel" hidden>
+                            <h4>
+                                <span><i class="fa fa-magic"></i> Nautobot Device Creation Proposal</span>
+                                <button type="button" class="btn btn-default btn-xs" id="nb-propose-close">Close</button>
+                            </h4>
+                            <div id="nb-propose-prereqs" style="margin-bottom:10px;font-size:12px">Loading proposal from LibreNMS &amp; Nautobot…</div>
+                            <div id="nb-propose-form" hidden>
+                                <div class="row" style="margin-bottom:8px">
+                                    <div class="col-md-3"><label style="font-size:11px">Hostname *</label><input type="text" class="form-control input-sm" id="nb-pr-name"></div>
+                                    <div class="col-md-3"><label style="font-size:11px">Device Role *</label><select class="form-control input-sm" id="nb-pr-role"></select></div>
+                                    <div class="col-md-3"><label style="font-size:11px">Device Type *</label><select class="form-control input-sm" id="nb-pr-dt"></select></div>
+                                    <div class="col-md-3"><label style="font-size:11px">Location *</label><select class="form-control input-sm" id="nb-pr-loc"></select></div>
+                                </div>
+                                <div class="row" style="margin-bottom:8px">
+                                    <div class="col-md-3"><label style="font-size:11px">Platform</label><select class="form-control input-sm" id="nb-pr-plat"></select></div>
+                                    <div class="col-md-3"><label style="font-size:11px">Rack (Optional)</label><select class="form-control input-sm" id="nb-pr-rack"></select></div>
+                                    <div class="col-md-2"><label style="font-size:11px">U-Position</label><input type="number" class="form-control input-sm" id="nb-pr-pos" min="1" max="60" placeholder="e.g. 20"></div>
+                                    <div class="col-md-2"><label style="font-size:11px">Serial</label><input type="text" class="form-control input-sm" id="nb-pr-serial"></div>
+                                    <div class="col-md-2">
+                                        <label style="font-size:11px">Status</label>
+                                        <select class="form-control input-sm" id="nb-pr-status">
+                                            <option value="Active">Active</option>
+                                            <option value="Staged">Staged</option>
+                                            <option value="Planned">Planned</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:6px">
+                                    <label style="font-size:12px;font-weight:normal;margin:0">
+                                        <input type="checkbox" id="nb-pr-import-ifs" checked>
+                                        Also import discovered physical interfaces (<span id="nb-pr-meta-counts">0 ports, 0 LLDP neighbors</span>)
+                                    </label>
+                                    <button type="button" class="btn btn-primary btn-sm" id="nb-pr-submit"><i class="fa fa-check"></i> Create in Nautobot &amp; Pin Binding</button>
+                                </div>
+                            </div>
+                            <div id="nb-propose-msg" style="font-size:12px;margin-top:8px" hidden></div>
+                        </div>
+                    @endif
                 @else
                     {{-- Stale-Cache Fallback Banner --}}
                     @if(!empty($data['stale']))
@@ -1745,6 +1791,83 @@
     const lldpCableEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable'));
     const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
     const bindEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/bind'));
+    const proposeEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/propose'));
+    const createDevEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/create'));
+
+    // 3.2 Create Nautobot Device Proposal workflow
+    const proposePanel = document.getElementById('nb-propose-panel');
+    let proposeLoaded = false;
+    document.getElementById('nb-propose-close')?.addEventListener('click', () => { if (proposePanel) proposePanel.hidden = true; });
+    document.getElementById('nb-open-propose')?.addEventListener('click', async () => {
+        if (!proposePanel) return;
+        proposePanel.hidden = false;
+        if (proposeLoaded) return;
+        const preEl = document.getElementById('nb-propose-prereqs');
+        const formEl = document.getElementById('nb-propose-form');
+        try {
+            const resp = await fetch(proposeEndpoint, { headers: { 'Accept': 'application/json' } });
+            const d = await resp.json();
+            if (!resp.ok || !d.ok) throw new Error(d.message || 'Unable to build proposal');
+            proposeLoaded = true;
+            const p = d.proposal || {};
+            const pr = d.prereqs || {};
+            const opts = d.options || {};
+            const pill = (ok, lbl) => `<span class="label ${ok ? 'label-success' : 'label-warning'}" style="margin-right:6px">${esc(lbl)}: ${ok ? 'Matched' : 'Select manually'}</span>`;
+            if (preEl) {
+                preEl.innerHTML = '<strong>Nautobot Prerequisites:</strong> '
+                    + pill(pr.device_type_exists, 'Device Type (' + (p.hardware || '—') + ')')
+                    + pill(pr.platform_exists, 'Platform (' + (p.os || '—') + ')')
+                    + pill(pr.location_exists, 'Location (' + (p.location_name || '—') + ')')
+                    + (p.management_ip ? ' <span class="label label-default">Mgmt IP: ' + esc(p.management_ip) + '</span>' : '');
+            }
+            document.getElementById('nb-pr-name').value = p.name || '';
+            document.getElementById('nb-pr-serial').value = p.serial || '';
+            document.getElementById('nb-pr-meta-counts').textContent = (p.interfaces_count || 0) + ' ports, ' + (p.neighbors_count || 0) + ' LLDP neighbors';
+            const fill = (id, list, selVal, lblKey, emptyTxt) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.innerHTML = '<option value="">' + esc(emptyTxt) + '</option>' + (list || []).map((x) => `<option value="${esc(x.id)}"${x.id === selVal ? ' selected' : ''}>${esc(x[lblKey])}</option>`).join('');
+            };
+            fill('nb-pr-role', opts.roles, p.role_id || '', 'name', 'Select Role…');
+            fill('nb-pr-dt', opts.device_types, p.device_type_id || '', 'label', 'Select Device Type…');
+            fill('nb-pr-loc', opts.locations, p.location_id || '', 'name', 'Select Location…');
+            fill('nb-pr-plat', opts.platforms, p.platform_id || '', 'name', '— None —');
+            fill('nb-pr-rack', opts.racks, '', 'label', '— None —');
+            if (formEl) formEl.hidden = false;
+        } catch (err) {
+            if (preEl) preEl.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>';
+        }
+    });
+    document.getElementById('nb-pr-submit')?.addEventListener('click', async () => {
+        const msg = document.getElementById('nb-propose-msg');
+        const btn = document.getElementById('nb-pr-submit');
+        if (btn) btn.disabled = true;
+        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Creating device in Nautobot…</span>'; }
+        try {
+            const resp = await fetch(createDevEndpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    name: document.getElementById('nb-pr-name').value,
+                    role: document.getElementById('nb-pr-role').value,
+                    device_type: document.getElementById('nb-pr-dt').value,
+                    location: document.getElementById('nb-pr-loc').value,
+                    platform: document.getElementById('nb-pr-plat').value,
+                    rack: document.getElementById('nb-pr-rack').value,
+                    position: document.getElementById('nb-pr-pos').value,
+                    serial: document.getElementById('nb-pr-serial').value,
+                    status: document.getElementById('nb-pr-status').value,
+                    import_interfaces: !!document.getElementById('nb-pr-import-ifs')?.checked,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'Creation failed');
+            window.location.reload();
+        } catch (err) {
+            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+            if (btn) btn.disabled = false;
+        }
+    });
 
     // Persistent LibreNMS device_id <-> Nautobot UUID binding (manual resolution & unbind)
     root.addEventListener('click', async (e) => {

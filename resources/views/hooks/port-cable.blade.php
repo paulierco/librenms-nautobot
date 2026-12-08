@@ -4,6 +4,7 @@
     $foundIface = !empty($info['found_interface']);
     $cable = $info['cable'] ?? null;
     $portDrift = $info['portDrift'] ?? [];
+    $portReconciliation = $info['portReconciliation'] ?? [];
     $portCircuit = $info['circuit'] ?? null;
     $error = $info['error'] ?? null;
     $writeSafe = (bool) ($info['write_safe'] ?? true);
@@ -100,6 +101,40 @@
                 })();
                 </script>
             @endif
+        @endif
+
+        {{-- Full Read-Only Interface Reconciliation Matrix (3.3) --}}
+        @if(count($portReconciliation) > 0)
+            <div class="nbp-card">
+                <div class="nbp-card-head">
+                    <span><i class="fa fa-check-square-o"></i> Interface Intent Reconciliation (Read-Only)</span>
+                    <span style="text-transform:none;font-weight:500">Nautobot Intent vs. LibreNMS Observation</span>
+                </div>
+                <table class="nbp-kv-table">
+                    <thead>
+                        <tr style="border-bottom:1px solid var(--nbp-border);font-size:11px;color:var(--nbp-muted)">
+                            <th style="padding:7px 14px">Attribute</th>
+                            <th style="padding:7px 14px">Nautobot Intent</th>
+                            <th style="padding:7px 14px">LibreNMS Observed</th>
+                            <th style="padding:7px 14px;text-align:right">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach($portReconciliation as $pr)
+                            @php
+                                $prBg = $pr['status'] === 'match' ? '#16a34a' : ($pr['status'] === 'drift' ? ($pr['severity'] === 'danger' ? '#dc2626' : '#d97706') : '#64748b');
+                                $prLbl = $pr['status'] === 'match' ? 'Match' : ($pr['status'] === 'drift' ? 'Drift' : 'Partial');
+                            @endphp
+                            <tr>
+                                <td>{{ $pr['attribute'] }}</td>
+                                <td><code>{{ $pr['nautobot'] }}</code></td>
+                                <td><code>{{ $pr['librenms'] }}</code></td>
+                                <td style="text-align:right"><span class="nbp-pill" style="background:{{ $prBg }};color:#fff">{{ $prLbl }}</span></td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
         @endif
 
         {{-- WAN / ISP Circuit Context on this Port --}}
