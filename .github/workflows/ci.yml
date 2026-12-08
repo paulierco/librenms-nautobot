@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        php-version: ['8.2', '8.3']
+        php-version: ['8.2', '8.3', '8.4']
 
     steps:
       - uses: actions/checkout@v4
@@ -22,8 +22,14 @@ jobs:
           php-version: ${{ matrix.php-version }}
           coverage: none
 
-      - name: PHP Syntax Lint
-        run: find src config routes tests -name '*.php' -exec php -l {} +
+      - name: Validate composer.json
+        run: composer validate --strict
 
-      - name: Run Unit Tests
+      - name: PHP Syntax Lint
+        run: find src config routes tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Run Unit & 10k-Device Scale Tests
         run: php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+
+      - name: Blade Syntax Checks
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotDeviceController;
+use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotSettingsController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotWebhookController;
@@ -174,6 +175,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::get('/plugin/nautobot/api/health', [NautobotSettingsController::class, 'healthJson'])
         ->name('nautobot.api.health');
+
+    Route::get('/plugin/nautobot/mcp/tools', [NautobotMcpController::class, 'tools'])
+        ->name('nautobot.mcp.tools');
+
+    Route::post('/plugin/nautobot/mcp/call', [NautobotMcpController::class, 'call'])
+        ->name('nautobot.mcp.call');
 
     Route::get('/plugin/nautobot/export-eol', [NautobotOverviewController::class, 'exportEolCsv'])
         ->name('nautobot.export.eol');

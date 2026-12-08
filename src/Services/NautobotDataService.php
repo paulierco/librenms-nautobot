@@ -372,10 +372,144 @@ final class NautobotDataService
         }
         unset($hop);
 
+        $opticalDiag = null;
+        if ($hops !== []) {
+            $first = $hops[0];
+            $last = $hops[count($hops) - 1];
+            $nearDiag = self::loadEndpointOpticalDetails((string) ($first['near_device'] ?? ''), (string) ($first['near_port'] ?? ''));
+            $farDiag = self::loadEndpointOpticalDetails((string) ($last['far_device'] ?? ''), (string) ($last['far_port'] ?? ''));
+            $opticalDiag = self::computeFiberDiagnostics(
+                $nearDiag['optical'],
+                $farDiag['optical'],
+                array_merge($nearDiag['stats'], ['device' => (string) ($first['near_device'] ?? ''), 'port' => (string) ($first['near_port'] ?? '')]),
+                array_merge($farDiag['stats'], ['device' => (string) ($last['far_device'] ?? ''), 'port' => (string) ($last['far_port'] ?? '')])
+            );
+        }
+
         return [
             'ok' => true,
             'hops' => $hops,
+            'optical_diagnostics' => $opticalDiag,
             'error' => null,
+        ];
+    }
+
+    /**
+     * Load live LibreNMS optical power (TX/RX dBm), transceiver temperature, and port CRC/error counters for one endpoint.
+     *
+     * @return array{optical:?array{tx:?float,rx:?float,status:string,label:string},stats:array{temp_c:?float,crc_errors:int,oper_status:string}}
+     */
+    private static function loadEndpointOpticalDetails(string $deviceName, string $portName): array
+    {
+        $empty = ['optical' => null, 'stats' => ['temp_c' => null, 'crc_errors' => 0, 'oper_status' => '']];
+        $deviceName = trim($deviceName);
+        $portName = trim($portName);
+        if ($deviceName === '' || $portName === '' || ! class_exists(\App\Models\Device::class)) {
+            return $empty;
+        }
+        try {
+            $dev = \App\Models\Device::query()
+                ->where('hostname', $deviceName)
+                ->orWhere('hostname', 'LIKE', $deviceName.'.%')
+                ->orWhere('sysName', $deviceName)
+                ->first(['device_id']);
+            if ($dev === null) {
+                return $empty;
+            }
+            $devId = (int) $dev->device_id;
+            $sensors = self::loadDeviceOpticalSensors($devId);
+            $optical = self::matchOpticalSensorsToPort($portName, $sensors);
+
+            $crcErrors = 0;
+            $operStatus = '';
+            $portId = self::lookupLocalPortId($devId, $portName);
+            if ($portId !== null && class_exists(\App\Models\Port::class)) {
+                $p = \App\Models\Port::query()->find($portId, ['ifInErrors', 'ifOutErrors', 'ifOperStatus']);
+                if ($p !== null) {
+                    $crcErrors = (int) ($p->ifInErrors ?? 0) + (int) ($p->ifOutErrors ?? 0);
+                    $operStatus = strtolower(self::enumOrString($p->ifOperStatus ?? ''));
+                }
+            }
+
+            $tempC = null;
+            if (class_exists(\App\Models\Sensor::class)) {
+                $tempRows = \App\Models\Sensor::query()
+                    ->where('device_id', $devId)
+                    ->where('sensor_class', 'temperature')
+                    ->where('sensor_deleted', 0)
+                    ->get(['sensor_descr', 'sensor_current']);
+                $needle = strtolower($portName);
+                foreach ($tempRows as $tr) {
+                    $d = strtolower((string) ($tr->sensor_descr ?? ''));
+                    if (str_contains($d, $needle) && is_numeric($tr->sensor_current ?? null)) {
+                        $tempC = round((float) $tr->sensor_current, 1);
+                        break;
+                    }
+                }
+            }
+
+            return [
+                'optical' => $optical,
+                'stats' => ['temp_c' => $tempC, 'crc_errors' => $crcErrors, 'oper_status' => $operStatus],
+            ];
+        } catch (Throwable) {
+            return $empty;
+        }
+    }
+
+    /**
+     * Pure computation of end-to-end fiber optical diagnostics including estimated A->B and B->A attenuation (dB).
+     *
+     * @param array{tx:?float,rx:?float,status:string,label:string}|null $nearOpt
+     * @param array{tx:?float,rx:?float,status:string,label:string}|null $farOpt
+     * @param array<string, mixed> $nearStats
+     * @param array<string, mixed> $farStats
+     * @return array<string, mixed>|null
+     */
+    public static function computeFiberDiagnostics(?array $nearOpt, ?array $farOpt, array $nearStats = [], array $farStats = []): ?array
+    {
+        if ($nearOpt === null && $farOpt === null) {
+            return null;
+        }
+        $nTx = $nearOpt['tx'] ?? null;
+        $nRx = $nearOpt['rx'] ?? null;
+        $fTx = $farOpt['tx'] ?? null;
+        $fRx = $farOpt['rx'] ?? null;
+
+        $lossAB = ($nTx !== null && $fRx !== null) ? round((float) $nTx - (float) $fRx, 1) : null;
+        $lossBA = ($fTx !== null && $nRx !== null) ? round((float) $fTx - (float) $nRx, 1) : null;
+
+        $status = 'operational';
+        if (($nearOpt['status'] ?? '') === 'crit' || ($farOpt['status'] ?? '') === 'crit'
+            || ($lossAB !== null && $lossAB >= 12.0) || ($lossBA !== null && $lossBA >= 12.0)) {
+            $status = 'critical';
+        } elseif (($nearOpt['status'] ?? '') === 'warn' || ($farOpt['status'] ?? '') === 'warn'
+            || ($lossAB !== null && $lossAB >= 6.0) || ($lossBA !== null && $lossBA >= 6.0)) {
+            $status = 'warning';
+        }
+
+        return [
+            'status' => $status,
+            'near' => [
+                'device' => (string) ($nearStats['device'] ?? ''),
+                'port' => (string) ($nearStats['port'] ?? ''),
+                'tx' => $nTx,
+                'rx' => $nRx,
+                'temp_c' => $nearStats['temp_c'] ?? null,
+                'crc_errors' => (int) ($nearStats['crc_errors'] ?? 0),
+                'oper_status' => (string) ($nearStats['oper_status'] ?? ''),
+            ],
+            'far' => [
+                'device' => (string) ($farStats['device'] ?? ''),
+                'port' => (string) ($farStats['port'] ?? ''),
+                'tx' => $fTx,
+                'rx' => $fRx,
+                'temp_c' => $farStats['temp_c'] ?? null,
+                'crc_errors' => (int) ($farStats['crc_errors'] ?? 0),
+                'oper_status' => (string) ($farStats['oper_status'] ?? ''),
+            ],
+            'loss_a_to_b_db' => $lossAB,
+            'loss_b_to_a_db' => $lossBA,
         ];
     }
 

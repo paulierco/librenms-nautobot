@@ -24,7 +24,7 @@ A native **LibreNMS 26.x** plugin that brings **Nautobot 2.x & 3.x Source-of-Tru
 
 ---
 
-## Feature List (`v1.19.0`)
+## Feature List (`v1.20.0`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -79,7 +79,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.19.0
+./lnms plugin:add community/librenms-nautobot 1.20.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
@@ -182,6 +182,21 @@ php artisan nautobot:sync-locations --dry-run
 # into LibreNMS alert muting (disable_notify) — never unmutes manually muted devices:
 php artisan nautobot:sync-status --unmute-active --max-changes=50 --dry-run
 ```
+
+## Compatibility Matrix
+
+| Component | Supported Versions | Notes |
+|-----------|--------------------|-------|
+| **LibreNMS** | `24.x` – `26.x` | Native Plugin v2 hooks (`PageTabs`, `PortTabHook`, `DeviceOverviewHook`, `MenuEntryHook`), Spatie RBAC |
+| **PHP** | `8.2`, `8.3`, `8.4` | Tested in CI |
+| **Nautobot** | `2.x` & `3.x` (live-tested on `3.2.x`) | Auto-adapts IPAM lookup, choice formats, GraphQL, and 3.2 breakout cable terminations |
+| **Optional Nautobot Apps** | `nautobot-golden-config`, `nautobot-device-lifecycle-mgmt`, `nautobot-circuit-maintenance` | Auto-detected; zero errors if absent |
+
+## AI & MCP Integration (Read-Only)
+
+Expose 12 read-only operational & reconciliation tools for internal AI troubleshooting agents:
+- `GET /plugin/nautobot/mcp/tools` — lists tool schemas (`get_device_context`, `get_device_documentation_drift`, `get_cable_trace`, `get_interface_intent`, `get_location_inventory`, `get_monitoring_gaps`, `get_undocumented_devices`, `get_circuit_context`, `get_device_lifecycle`, `get_compliance_status`, `get_redundancy_issues`, `get_site_documentation_score`).
+- `POST /plugin/nautobot/mcp/call` — executes any read-only tool with `{"tool": "...", "arguments": {...}}`.
 
 ## Running Tests
 

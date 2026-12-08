@@ -1004,6 +1004,80 @@ $opt = NautobotDataService::matchOpticalSensorsToPort('TenGigabitEthernet1/1/1',
 ok($opt !== null && $opt['tx'] === -2.1 && $opt['rx'] === -19.5 && $opt['status'] === 'warn' && str_contains($opt['label'], 'TX -2.1 / RX -19.5 dBm'),
     'NautobotDataService::matchOpticalSensorsToPort maps LibreNMS TX/RX dBm sensors to fiber cables with health status');
 
+// 9b: End-to-end Fiber Link Optical Diagnostics & Attenuation (dB).
+$fiberDiag = NautobotDataService::computeFiberDiagnostics(
+    ['tx' => -2.1, 'rx' => -3.8, 'status' => 'ok', 'label' => 'TX -2.1 / RX -3.8 dBm'],
+    ['tx' => -1.9, 'rx' => -4.2, 'status' => 'ok', 'label' => 'TX -1.9 / RX -4.2 dBm'],
+    ['device' => 'Core-SW01', 'port' => '1/1/49', 'temp_c' => 38.5, 'crc_errors' => 0],
+    ['device' => 'Access-SW02', 'port' => '1/1/51', 'temp_c' => 41.2, 'crc_errors' => 2]
+);
+ok($fiberDiag !== null
+    && $fiberDiag['status'] === 'operational'
+    && $fiberDiag['loss_a_to_b_db'] === 2.1
+    && $fiberDiag['loss_b_to_a_db'] === 1.9
+    && $fiberDiag['far']['crc_errors'] === 2,
+    'NautobotDataService::computeFiberDiagnostics computes A->B and B->A fiber attenuation in dB');
+
+// 10: Read-only AI & MCP tool manifest (all 12 tools read-only).
+require_once __DIR__.'/../src/Http/Controllers/NautobotMcpController.php';
+$mcpTools = \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController::toolManifest();
+$mcpNames = array_column($mcpTools, 'name');
+$allReadOnly = count(array_filter($mcpTools, static fn (array $t): bool => ! empty($t['read_only']))) === count($mcpTools);
+ok(count($mcpTools) === 12
+    && $allReadOnly
+    && in_array('get_device_context', $mcpNames, true)
+    && in_array('get_cable_trace', $mcpNames, true)
+    && in_array('get_site_documentation_score', $mcpNames, true),
+    'NautobotMcpController exposes all 12 strictly read-only MCP tools');
+
+// 11a: Nautobot v2 / v3 version-specific adapters.
+require_once __DIR__.'/../src/Adapters/NautobotAdapterInterface.php';
+require_once __DIR__.'/../src/Adapters/NautobotV2Adapter.php';
+require_once __DIR__.'/../src/Adapters/NautobotV3Adapter.php';
+$v2 = \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter::forVersion('2.4.7');
+$v3 = \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter::forVersion('3.2.11');
+ok($v2->majorVersion() === 2 && ! $v2->supportsStructuredBreakout() && $v2->ipLookupSpec('10.0.0.1')['endpoint'] === '/api/dcim/devices/'
+    && $v3->majorVersion() === 3 && $v3->supportsStructuredBreakout() && $v3->ipLookupSpec('10.0.0.1')['endpoint'] === '/api/ipam/ip-addresses/'
+    && isset($v3->cableTerminationPatch('b', 2, 'dcim.interface', 'uuid-2')['terminations']['b']['2']),
+    'NautobotV2Adapter & NautobotV3Adapter encapsulate version-specific REST API differences cleanly');
+
+// 11b: Scale & Performance benchmark with 10,000 simulated devices (< 3.0s).
+$nb10k = [];
+$lnms10k = [];
+for ($i = 1; $i <= 10000; $i++) {
+    $h = 'sw-site'.($i % 50).'-'.$i;
+    $nb10k[] = [
+        'id' => 'nb-'.$i,
+        'name' => $h,
+        'status' => ['name' => 'Active'],
+        'serial' => 'SN'.$i,
+        'primary_ip4' => ['address' => '10.'.(($i >> 8) & 255).'.'.($i & 255).'.1/24'],
+        'location' => ['name' => 'Site-'.($i % 50)],
+        'role' => ['name' => 'Switch'],
+        'rack' => ['name' => 'R1'],
+        'device_type' => ['model' => 'OS6860', 'manufacturer' => ['name' => 'ALE']],
+    ];
+    $lnms10k[] = (object) [
+        'device_id' => $i,
+        'hostname' => $h,
+        'sysName' => $h,
+        'ip' => '10.'.(($i >> 8) & 255).'.'.($i & 255).'.1',
+        'serial' => 'SN'.$i,
+        'status' => 1,
+        'os' => 'aos8',
+        'version' => '8.10',
+        'hardware' => 'OS6860',
+        'last_polled' => gmdate('Y-m-d H:i:s'),
+    ];
+}
+$tPerf = microtime(true);
+$audit10k = NautobotDataService::buildFleetAudit($nb10k, $lnms10k, 'https://nb.local');
+$perfSec = microtime(true) - $tPerf;
+ok($audit10k['matchedCount'] === 10000
+    && count($audit10k['siteScores']) === 50
+    && $perfSec < 3.0,
+    sprintf('NautobotDataService::buildFleetAudit reconciles 10,000 simulated devices in %.2fs', $perfSec));
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

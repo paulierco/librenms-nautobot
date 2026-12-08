@@ -2946,6 +2946,30 @@
             if (hasIncomplete) {
                 html += '<div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>';
             }
+            if (json.optical_diagnostics) {
+                const od = json.optical_diagnostics;
+                const stCls = od.status === 'critical' ? 'label-danger' : (od.status === 'warning' ? 'label-warning' : 'label-success');
+                const fmtEnd = (e) => {
+                    const parts = [];
+                    if (e.tx !== null && e.tx !== undefined) parts.push('Tx ' + e.tx + ' dBm');
+                    if (e.rx !== null && e.rx !== undefined) parts.push('Rx ' + e.rx + ' dBm');
+                    if (e.temp_c !== null && e.temp_c !== undefined) parts.push(e.temp_c + ' °C');
+                    if (e.crc_errors > 0) parts.push('Errors: ' + e.crc_errors);
+                    return parts.length ? parts.join(' · ') : 'No optical sensors';
+                };
+                html += `<div style="margin-top:14px;width:100%;max-width:520px;border:1px solid var(--nb-border);border-radius:8px;padding:10px 12px;text-align:left;background:var(--nb-surface)">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                        <strong style="font-size:12px"><i class="fa fa-bolt"></i> Fiber Link — Optical Diagnostics</strong>
+                        <span class="label ${stCls}" style="font-size:10px">${esc(od.status === 'operational' ? 'Link operational' : od.status)}</span>
+                    </div>
+                    <div style="font-size:11px;margin-bottom:4px"><strong>A:</strong> ${esc(od.near.device)} · <code>${esc(od.near.port)}</code> — ${esc(fmtEnd(od.near))}</div>
+                    <div style="font-size:11px;margin-bottom:8px"><strong>B:</strong> ${esc(od.far.device)} · <code>${esc(od.far.port)}</code> — ${esc(fmtEnd(od.far))}</div>
+                    <div style="display:flex;gap:18px;font-size:11px;border-top:1px solid var(--nb-border);padding-top:6px">
+                        <div><span class="text-muted">Estimated loss A → B:</span> <strong>${od.loss_a_to_b_db !== null ? esc(od.loss_a_to_b_db + ' dB') : '—'}</strong></div>
+                        <div><span class="text-muted">Estimated loss B → A:</span> <strong>${od.loss_b_to_a_db !== null ? esc(od.loss_b_to_a_db + ' dB') : '—'}</strong></div>
+                    </div>
+                </div>`;
+            }
             html += '</div>';
             traceBox.innerHTML = html;
         } catch (err) {
