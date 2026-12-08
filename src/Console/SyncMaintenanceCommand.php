@@ -33,14 +33,17 @@ final class SyncMaintenanceCommand extends Command
         $hours = max(1, min(168, (int) $this->option('hours')));
         $dryRun = (bool) $this->option('dry-run');
 
-        $res = $client->listEndpoint('/api/dcim/devices/', [
+        $res = $client->listAll('/api/dcim/devices/', [
             'status' => 'Maintenance',
             'limit' => 250,
-        ]);
+        ], 50, 20000);
         if (! $res['available']) {
             $this->error('Unable to query Nautobot devices: '.($res['error'] ?? 'unknown error'));
 
             return self::FAILURE;
+        }
+        if (! empty($res['truncated'])) {
+            $this->warn("Warning: Nautobot device list was truncated ({$res['count']} total, fetched ".count($res['items']).').');
         }
 
         $now = gmdate('Y-m-d H:i:s');

@@ -130,38 +130,68 @@ final class DeviceMatcher
             }
         }
 
-        // 5. Fallback: primary IP search.
+        // 5. Fallback: primary IP search (validates primary IPv4/IPv6, ignores secondary/VRRP IPs, detects overlapping namespaces).
         if ($ip !== null && $ip !== '') {
+            $canonIp = self::canonicalizeIp($ip);
             // Nautobot 3 does not include IP addresses in the device `q` search.
-            // Resolve the IPAM object first, then query devices carrying that IP.
+            // Resolve the IPAM object first (depth=1 to inspect namespace & role), then query devices carrying that IP.
             $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
                 'address' => $ip,
-                'limit' => 10,
+                'depth' => 1,
+                'limit' => 20,
             ]);
             $ipCandidates = [];
             $seenIds = [];
+            $namespaces = [];
+            $sharedVipRole = false;
             foreach ($ipRes['items'] as $ipObj) {
                 $ipId = (string) ($ipObj['id'] ?? '');
                 if ($ipId === '') {
                     continue;
                 }
+                $nsName = trim((string) ($ipObj['namespace']['name'] ?? $ipObj['parent']['namespace']['name'] ?? ''));
+                if ($nsName !== '') {
+                    $namespaces[$nsName] = true;
+                }
+                $ipRole = strtolower(trim((string) ($ipObj['role']['name'] ?? $ipObj['role']['slug'] ?? '')));
+                if (in_array($ipRole, ['vrrp', 'hsrp', 'glbp', 'carp', 'vip', 'anycast', 'secondary'], true)) {
+                    $sharedVipRole = true;
+                }
                 $hitIp = $this->findCandidates(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
                 foreach ($hitIp['items'] as $cand) {
                     $cid = (string) ($cand['id'] ?? '');
-                    if ($cid !== '' && ! isset($seenIds[$cid])) {
+                    // Strictly require the matched IP to be the device's primary IPv4 or IPv6 management IP.
+                    if ($cid !== '' && ! isset($seenIds[$cid]) && self::hasMatchingPrimaryIp($cand, $canonIp)) {
                         $seenIds[$cid] = true;
+                        if ($nsName !== '' && empty($cand['_matched_namespace'])) {
+                            $cand['_matched_namespace'] = $nsName;
+                        }
                         $ipCandidates[] = $cand;
                     }
                 }
             }
             if (count($ipCandidates) > 0) {
-                return self::evaluateCandidates($ipCandidates, $device, 'IP address', $this->client->baseUrl(), true);
+                $multiNamespace = count($namespaces) > 1;
+                $res = self::evaluateCandidates($ipCandidates, $device, 'primary IP', $this->client->baseUrl(), ! $sharedVipRole && ! $multiNamespace);
+                if ($res['device'] !== null && ($sharedVipRole || $multiNamespace) && $res['write_safe'] && ! str_contains($res['confidence_reason'], 'serial')) {
+                    $res['confidence'] = 'medium';
+                    $res['write_safe'] = false;
+                    $res['confidence_reason'] = $sharedVipRole
+                        ? 'Matched IP has a shared/VIP role (VRRP/HSRP/VIP). Pin device binding to enable writes.'
+                        : 'IP address exists in multiple Nautobot namespaces ('.implode(', ', array_keys($namespaces)).'). Pin device binding to enable writes.';
+                }
+
+                return $res;
             }
 
-            // Nautobot 2 fallback.
+            // Nautobot 2 fallback (still validates primary IPv4/IPv6 strictly).
             $hitIp = $this->findCandidates(['q' => $ip, 'depth' => 1, 'limit' => 10]);
-            if (count($hitIp['items']) > 0) {
-                return self::evaluateCandidates($hitIp['items'], $device, 'IP address', $this->client->baseUrl(), true);
+            $v2Primary = array_values(array_filter(
+                $hitIp['items'],
+                static fn (array $cand): bool => self::hasMatchingPrimaryIp($cand, $canonIp)
+            ));
+            if (count($v2Primary) > 0) {
+                return self::evaluateCandidates($v2Primary, $device, 'primary IP', $this->client->baseUrl(), true);
             }
         }
 
@@ -219,14 +249,14 @@ final class DeviceMatcher
                 }
             }
 
-            // 2. Disambiguate by exact Primary Management IP.
+            // 2. Disambiguate by exact Primary Management IP (IPv4 or IPv6).
             if ($lnmsIp !== '') {
                 $byIp = array_values(array_filter(
                     $items,
-                    static fn (array $c): bool => self::extractNautobotPrimaryIp($c) === $lnmsIp
+                    static fn (array $c): bool => self::hasMatchingPrimaryIp($c, $lnmsIp)
                 ));
                 if (count($byIp) === 1) {
-                    return self::finalizeSingleCandidate($byIp[0], $lnmsDevice, $matchedBy.' + IP', true, true);
+                    return self::finalizeSingleCandidate($byIp[0], $lnmsDevice, $matchedBy.' + primary IP', true, true);
                 }
             }
 
@@ -279,11 +309,10 @@ final class DeviceMatcher
         $lnmsSerial = trim((string) ($lnmsDevice->serial ?? ''));
         $nbSerial = trim((string) ($cand['serial'] ?? ''));
         $lnmsIp = self::extractIp($lnmsDevice) ?? '';
-        $nbIp = self::extractNautobotPrimaryIp($cand);
 
         $serialMatches = $lnmsSerial !== '' && $nbSerial !== '' && strcasecmp($lnmsSerial, $nbSerial) === 0;
         $serialConflict = $lnmsSerial !== '' && $nbSerial !== '' && strcasecmp($lnmsSerial, $nbSerial) !== 0;
-        $ipMatches = $alreadyDisambiguatedByIp || ($lnmsIp !== '' && $nbIp !== '' && $lnmsIp === $nbIp);
+        $ipMatches = $alreadyDisambiguatedByIp || ($lnmsIp !== '' && self::hasMatchingPrimaryIp($cand, $lnmsIp));
 
         if ($serialConflict) {
             return [
@@ -351,9 +380,62 @@ final class DeviceMatcher
 
     private static function extractNautobotPrimaryIp(array $raw): string
     {
-        $ip = trim((string) ($raw['primary_ip4']['address'] ?? $raw['primary_ip']['address'] ?? ''));
+        $ips = self::extractNautobotPrimaryIps($raw);
 
-        return str_contains($ip, '/') ? explode('/', $ip, 2)[0] : $ip;
+        return $ips[0] ?? '';
+    }
+
+    /**
+     * Extract canonical primary IPv4 and/or IPv6 addresses from a Nautobot Device payload.
+     *
+     * @param array<string, mixed> $raw
+     * @return list<string>
+     */
+    public static function extractNautobotPrimaryIps(array $raw): array
+    {
+        $out = [];
+        foreach (['primary_ip4', 'primary_ip6', 'primary_ip'] as $key) {
+            $addr = trim((string) ($raw[$key]['address'] ?? ''));
+            if ($addr === '') {
+                continue;
+            }
+            $canon = self::canonicalizeIp($addr);
+            if ($canon !== '' && ! in_array($canon, $out, true)) {
+                $out[] = $canon;
+            }
+        }
+
+        return $out;
+    }
+
+    /** Check whether a Nautobot Device's primary IPv4 or IPv6 matches the given target IP. */
+    public static function hasMatchingPrimaryIp(array $raw, string $targetIp): bool
+    {
+        $canonTarget = self::canonicalizeIp($targetIp);
+        if ($canonTarget === '') {
+            return false;
+        }
+
+        return in_array($canonTarget, self::extractNautobotPrimaryIps($raw), true);
+    }
+
+    /** Strip optional CIDR prefix and canonicalize IPv4/IPv6 strings for exact comparison. */
+    public static function canonicalizeIp(string $ip): string
+    {
+        $clean = trim($ip);
+        if (str_contains($clean, '/')) {
+            $clean = explode('/', $clean, 2)[0];
+        }
+        if ($clean === '' || filter_var($clean, FILTER_VALIDATE_IP) === false) {
+            return '';
+        }
+        $packed = @inet_pton($clean);
+        if ($packed === false) {
+            return strtolower($clean);
+        }
+        $unpacked = @inet_ntop($packed);
+
+        return is_string($unpacked) ? $unpacked : strtolower($clean);
     }
 
     private static function extractLocation(object $device): string
@@ -395,8 +477,8 @@ final class DeviceMatcher
     public static function normalizeDevice(array $raw, string $baseUrl): array
     {
         $id = (string) ($raw['id'] ?? '');
-        $primaryIp = (string) ($raw['primary_ip4']['address'] ?? $raw['primary_ip']['address'] ?? '');
-        $primaryIpClean = str_contains($primaryIp, '/') ? explode('/', $primaryIp, 2)[0] : $primaryIp;
+        $primaryIp = (string) ($raw['primary_ip4']['address'] ?? $raw['primary_ip6']['address'] ?? $raw['primary_ip']['address'] ?? '');
+        $primaryIpClean = self::canonicalizeIp($primaryIp);
 
         $tags = [];
         foreach (is_array($raw['tags'] ?? null) ? $raw['tags'] : [] as $t) {

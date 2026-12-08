@@ -29,7 +29,7 @@ final class SyncLocationsCommand extends Command
         }
 
         $dryRun = (bool) $this->option('dry-run');
-        $locRes = $client->listEndpoint('/api/dcim/locations/', ['limit' => 250]);
+        $locRes = $client->listAll('/api/dcim/locations/', ['limit' => 250], 20, 5000);
         if (! $locRes['available']) {
             $this->error('Unable to query Nautobot locations: '.($locRes['error'] ?? 'unknown error'));
 
@@ -50,11 +50,14 @@ final class SyncLocationsCommand extends Command
             ];
         }
 
-        $devRes = $client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 500]);
+        $devRes = $client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 50, 20000);
         if (! $devRes['available']) {
             $this->error('Unable to query Nautobot devices: '.($devRes['error'] ?? 'unknown error'));
 
             return self::FAILURE;
+        }
+        if (! empty($devRes['truncated'])) {
+            $this->warn("Warning: Nautobot device list was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).').');
         }
 
         $updated = 0;

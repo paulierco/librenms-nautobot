@@ -88,6 +88,13 @@
                     <strong>Cannot connect to Nautobot ({{ $fleet['baseUrl'] ?? '' }}):</strong> {{ $fleet['error'] ?? 'Unknown error' }}
                 </div>
             @else
+                @if(!empty($fleet['truncatedDatasets']))
+                    <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                        <i class="fa fa-exclamation-triangle"></i>
+                        <strong>Incomplete dataset (pagination cap reached):</strong>
+                        {{ implode(', ', $fleet['truncatedDatasets']) }}. Fleet audit counts may be partial.
+                    </div>
+                @endif
                 <div class="nb-kpi-grid">
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Nautobot Devices</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['circuits'] ?? 0 }}</div><div class="nb-kpi-lbl">WAN / ISP Circuits</div></div>

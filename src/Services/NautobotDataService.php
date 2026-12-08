@@ -1527,17 +1527,18 @@ GQL;
     /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null} */
     private function listInterfaces(string $deviceUuid, int $limit = 200): array
     {
-        $res = $this->client->listEndpoint('/api/dcim/interfaces/', [
+        $pageSize = max(50, min(250, $limit));
+        $res = $this->client->listAll('/api/dcim/interfaces/', [
             'device' => $deviceUuid,
             'depth' => 1,
-            'limit' => $limit,
-        ]);
+            'limit' => $pageSize,
+        ], 10, 2000);
         if (! $res['available']) {
-            $res = $this->client->listEndpoint('/api/dcim/interfaces/', [
+            $res = $this->client->listAll('/api/dcim/interfaces/', [
                 'device_id' => $deviceUuid,
                 'depth' => 1,
-                'limit' => $limit,
-            ]);
+                'limit' => $pageSize,
+            ], 10, 2000);
         }
 
         return $res;
@@ -2337,7 +2338,7 @@ GQL;
             ];
         }
 
-        $devRes = $this->client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 250]);
+        $devRes = $this->client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 20, 5000);
         $devices = [];
         foreach ($devRes['items'] as $d) {
             if (! empty($d['id']) && ! empty($d['name'])) {
@@ -3793,13 +3794,27 @@ GQL;
         $nbVersion = (string) ($statusData['nautobot-version'] ?? '2.x');
         $apps = is_array($statusData['installed_apps'] ?? null) ? $statusData['installed_apps'] : [];
 
-        $devicesRes = $this->client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 250]);
-        $circuitsRes = $this->client->listEndpoint('/api/circuits/circuits/', ['depth' => 1, 'limit' => 50]);
-        $gcAll = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', ['limit' => 1]);
-        $gcNonCompliant = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', ['compliance' => 'false', 'depth' => 1, 'limit' => 50]);
-        $hwNotices = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/hardware/', ['depth' => 1, 'limit' => 100]);
-        $cvesRes = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/cve/', ['limit' => 50]);
-        $maintenances = $this->client->listEndpoint('/api/plugins/circuit-maintenance/circuit-maintenance/', ['limit' => 50]);
+        $devicesRes = $this->client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 40, 10000);
+        $circuitsRes = $this->client->listAll('/api/circuits/circuits/', ['depth' => 1, 'limit' => 250], 20, 5000);
+        $gcAll = $this->client->listPage('/api/plugins/golden-config/config-compliance/', ['limit' => 1]);
+        $gcNonCompliant = $this->client->listAll('/api/plugins/golden-config/config-compliance/', ['compliance' => 'false', 'depth' => 1, 'limit' => 250], 20, 5000);
+        $hwNotices = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/hardware/', ['depth' => 1, 'limit' => 250], 20, 5000);
+        $cvesRes = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/cve/', ['limit' => 250], 10, 2500);
+        $maintenances = $this->client->listAll('/api/plugins/circuit-maintenance/circuit-maintenance/', ['limit' => 250], 10, 2500);
+
+        $truncatedDatasets = [];
+        foreach ([
+            'Devices' => $devicesRes,
+            'Circuits' => $circuitsRes,
+            'Non-Compliant Rules' => $gcNonCompliant,
+            'Hardware EoL Notices' => $hwNotices,
+            'CVEs' => $cvesRes,
+            'Circuit Maintenances' => $maintenances,
+        ] as $dsLabel => $dsRes) {
+            if (! empty($dsRes['truncated'])) {
+                $truncatedDatasets[] = $dsLabel.' ('.count($dsRes['items']).' / '.($dsRes['count'] ?? count($dsRes['items'])).')';
+            }
+        }
 
         $nonActiveDevices = [];
         $filterLocations = [];
@@ -3887,6 +3902,7 @@ GQL;
                 'roles' => $roleList,
                 'tags' => $tagList,
             ],
+            'truncatedDatasets' => $truncatedDatasets,
             'fetchedAt' => gmdate('Y-m-d H:i:s').' UTC',
         ];
     }

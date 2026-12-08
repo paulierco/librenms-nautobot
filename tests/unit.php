@@ -507,6 +507,54 @@ $weakShortRes = DeviceMatcher::evaluateCandidates([$dupCandidates[0]], (object) 
 ok($weakShortRes['confidence'] === 'medium' && $weakShortRes['write_safe'] === false,
     'DeviceMatcher::evaluateCandidates disables writes on uncorroborated short hostname match');
 
+// P0 2.2: IPv6-only primary IP normalization & strict primary IP matching (rejects secondary/VRRP IPs).
+$v6Dev = ['id' => '66666666-6666-6666-6666-666666666666', 'name' => 'ipv6-sw01', 'primary_ip6' => ['address' => '2001:0db8:0000::0001/64'], 'status' => ['name' => 'Active']];
+$normV6 = DeviceMatcher::normalizeDevice($v6Dev, 'https://nb.local');
+ok($normV6['primary_ip_clean'] === '2001:db8::1'
+    && DeviceMatcher::hasMatchingPrimaryIp($v6Dev, '2001:db8::1') === true
+    && DeviceMatcher::hasMatchingPrimaryIp($v6Dev, '2001:db8::99') === false,
+    'DeviceMatcher supports IPv6-only primary_ip6 canonicalization and strict primary IP validation');
+
+// P0 2.3: NautobotClient multi-page pagination (listAll, paginate, truncation detection, off-origin next SSRF guard).
+class FakePaginatedClient extends NautobotClient {
+    public int $calls = 0;
+    public function get(string $path, array $query = []): array {
+        $this->calls++;
+        $offset = (int) ($query['offset'] ?? 0);
+        if ($offset === 0) {
+            return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
+                'count' => 5,
+                'next' => 'https://nb.local/api/dcim/devices/?limit=2&offset=2',
+                'results' => [['id' => '1'], ['id' => '2']],
+            ]];
+        }
+        if ($offset === 2) {
+            return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
+                'count' => 5,
+                'next' => 'https://nb.local/api/dcim/devices/?limit=2&offset=4',
+                'results' => [['id' => '3'], ['id' => '4']],
+            ]];
+        }
+        return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
+            'count' => 5,
+            'next' => null,
+            'results' => [['id' => '5']],
+        ]];
+    }
+}
+$fakeClient = new FakePaginatedClient('https://nb.local', 'tok');
+$allRes = $fakeClient->listAll('/api/dcim/devices/', ['limit' => 2], 10, 100);
+ok($allRes['available'] === true && count($allRes['items']) === 5 && $allRes['pages'] === 3 && $allRes['truncated'] === false,
+    'NautobotClient::listAll follows next links across all pages cleanly');
+
+$cappedRes = $fakeClient->listAll('/api/dcim/devices/', ['limit' => 2], 2, 100);
+ok(count($cappedRes['items']) === 4 && $cappedRes['truncated'] === true,
+    'NautobotClient::listAll flags truncated=true when maxPages cap is reached');
+
+ok($fakeClient->resolveSameOriginNext('https://evil.example/api/dcim/devices/?offset=2') === null
+    && $fakeClient->resolveSameOriginNext('https://nb.local/api/dcim/devices/?offset=2')['path'] === '/api/dcim/devices/',
+    'NautobotClient::resolveSameOriginNext blocks off-origin pagination URLs (SSRF protection)');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

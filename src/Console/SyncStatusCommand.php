@@ -34,11 +34,14 @@ final class SyncStatusCommand extends Command
         $unmuteActive = (bool) $this->option('unmute-active');
         $muteStatuses = self::parseStatusList((string) $this->option('mute-statuses'));
 
-        $devRes = $client->listEndpoint('/api/dcim/devices/', ['depth' => 1, 'limit' => 500]);
+        $devRes = $client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 50, 20000);
         if (! $devRes['available']) {
             $this->error('Unable to query Nautobot devices: '.($devRes['error'] ?? 'unknown error'));
 
             return self::FAILURE;
+        }
+        if (! empty($devRes['truncated'])) {
+            $this->warn("Warning: Nautobot device list was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).').');
         }
 
         $muted = 0;

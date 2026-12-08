@@ -212,26 +212,190 @@ class NautobotClient
     }
 
     /**
-     * Fetch a paginated list (`results`) from Nautobot, returning [] on 404 (app not installed).
+     * Fetch a single page of a paginated Nautobot list endpoint, returning [] on 404 (app not installed)
+     * and explicitly reporting `next` URL and `truncated` flag.
      *
      * @param array<string, mixed> $query
-     * @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null}
+     * @return array{available:bool,items:list<array<string,mixed>>,count:int,next:string|null,truncated:bool,error:string|null}
      */
-    public function listEndpoint(string $path, array $query = []): array
+    public function listPage(string $path, array $query = []): array
     {
         $res = $this->get($path, $query);
         if ($res['status'] === 404) {
-            return ['available' => false, 'items' => [], 'count' => 0, 'error' => null];
+            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null];
         }
         if (! $res['ok'] || ! is_array($res['data'])) {
-            return ['available' => false, 'items' => [], 'count' => 0, 'error' => $res['error'] ?? 'Invalid response'];
+            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => $res['error'] ?? 'Invalid response'];
         }
         $items = isset($res['data']['results']) && is_array($res['data']['results'])
             ? array_values(array_filter($res['data']['results'], 'is_array'))
             : [];
         $count = (int) ($res['data']['count'] ?? count($items));
+        $next = isset($res['data']['next']) && is_string($res['data']['next']) && trim($res['data']['next']) !== ''
+            ? trim($res['data']['next'])
+            : null;
+        $truncated = $next !== null || $count > count($items);
 
-        return ['available' => true, 'items' => $items, 'count' => $count, 'error' => null];
+        return [
+            'available' => true,
+            'items' => $items,
+            'count' => $count,
+            'next' => $next,
+            'truncated' => $truncated,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Backwards-compatible alias for single-page list fetch (use `listAll()` or `paginate()` when full datasets are needed).
+     *
+     * @param array<string, mixed> $query
+     * @return array{available:bool,items:list<array<string,mixed>>,count:int,next:string|null,truncated:bool,error:string|null}
+     */
+    public function listEndpoint(string $path, array $query = []): array
+    {
+        return $this->listPage($path, $query);
+    }
+
+    /**
+     * Stream pages from a paginated Nautobot endpoint, following `next` safely (same-origin only)
+     * up to $maxPages / $maxItems.
+     *
+     * @param array<string, mixed> $query
+     * @return \Generator<int, array{available:bool,items:list<array<string,mixed>>,count:int,page:int,truncated:bool,error:string|null}>
+     */
+    public function paginate(string $path, array $query = [], int $maxPages = 50, int $maxItems = 10000): \Generator
+    {
+        $nextPath = $path;
+        $nextQuery = $query;
+        $pageNum = 0;
+        $seenItems = 0;
+        $maxPages = max(1, $maxPages);
+        $maxItems = max(1, $maxItems);
+
+        while ($nextPath !== null && $pageNum < $maxPages && $seenItems < $maxItems) {
+            $pageNum++;
+            $page = $this->listPage($nextPath, $nextQuery);
+            if (! $page['available']) {
+                yield [
+                    'available' => false,
+                    'items' => [],
+                    'count' => 0,
+                    'page' => $pageNum,
+                    'truncated' => false,
+                    'error' => $page['error'],
+                ];
+
+                return;
+            }
+
+            $remaining = $maxItems - $seenItems;
+            $slice = count($page['items']) > $remaining ? array_slice($page['items'], 0, $remaining) : $page['items'];
+            $seenItems += count($slice);
+
+            $resolvedNext = $page['next'] !== null ? $this->resolveSameOriginNext($page['next']) : null;
+            $hitLimit = $resolvedNext !== null && ($pageNum >= $maxPages || $seenItems >= $maxItems);
+            $hitItemCap = count($slice) < count($page['items']);
+
+            yield [
+                'available' => true,
+                'items' => $slice,
+                'count' => $page['count'],
+                'page' => $pageNum,
+                'truncated' => $hitLimit || $hitItemCap,
+                'error' => null,
+            ];
+
+            if ($resolvedNext === null || $hitLimit || $hitItemCap) {
+                return;
+            }
+            $nextPath = $resolvedNext['path'];
+            $nextQuery = $resolvedNext['query'];
+        }
+    }
+
+    /**
+     * Retrieve all pages from a Nautobot list endpoint (following `next`), with explicit
+     * safety limits and incomplete-result (`truncated`) detection.
+     *
+     * @param array<string, mixed> $query
+     * @return array{available:bool,items:list<array<string,mixed>>,count:int,pages:int,truncated:bool,error:string|null}
+     */
+    public function listAll(string $path, array $query = [], int $maxPages = 50, int $maxItems = 10000): array
+    {
+        if (! isset($query['limit'])) {
+            $query['limit'] = 250;
+        }
+        $all = [];
+        $totalCount = 0;
+        $pages = 0;
+        $truncated = false;
+        $available = false;
+
+        foreach ($this->paginate($path, $query, $maxPages, $maxItems) as $page) {
+            if (! $page['available']) {
+                if ($pages === 0) {
+                    return ['available' => false, 'items' => [], 'count' => 0, 'pages' => 0, 'truncated' => false, 'error' => $page['error']];
+                }
+                // Partial failure mid-pagination: mark truncated & surface error.
+                return ['available' => true, 'items' => $all, 'count' => $totalCount, 'pages' => $pages, 'truncated' => true, 'error' => $page['error']];
+            }
+            $available = true;
+            $pages = $page['page'];
+            $totalCount = max($totalCount, $page['count']);
+            foreach ($page['items'] as $item) {
+                $all[] = $item;
+            }
+            if ($page['truncated']) {
+                $truncated = true;
+            }
+        }
+
+        if ($totalCount > count($all)) {
+            $truncated = true;
+        }
+
+        return [
+            'available' => $available,
+            'items' => $all,
+            'count' => $totalCount > 0 ? $totalCount : count($all),
+            'pages' => $pages,
+            'truncated' => $truncated,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Parse a Nautobot pagination `next` URL into a same-origin path + query array (blocks off-origin SSRF).
+     *
+     * @return array{path:string,query:array<string,mixed>}|null
+     */
+    public function resolveSameOriginNext(string $nextUrl): ?array
+    {
+        $nextUrl = trim($nextUrl);
+        if ($nextUrl === '') {
+            return null;
+        }
+        $parsed = parse_url($nextUrl);
+        if (! is_array($parsed) || empty($parsed['path'])) {
+            return null;
+        }
+        if (! empty($parsed['host'])) {
+            $baseHost = strtolower((string) parse_url($this->baseUrl, PHP_URL_HOST));
+            $nextHost = strtolower((string) $parsed['host']);
+            if ($baseHost !== '' && $baseHost !== $nextHost) {
+                return null;
+            }
+        }
+        $query = [];
+        if (! empty($parsed['query'])) {
+            parse_str((string) $parsed['query'], $query);
+        }
+
+        return [
+            'path' => (string) $parsed['path'],
+            'query' => $query,
+        ];
     }
 
     /**
