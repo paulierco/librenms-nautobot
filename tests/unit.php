@@ -626,6 +626,58 @@ ok(NautobotClient::isRetryableStatus(429) === true
     && str_starts_with(NautobotClient::newCorrelationId(), 'nb-'),
     'NautobotClient resilience helpers handle 429/5xx retryability, Retry-After capping, and correlation IDs');
 
+// 3.1: Fleet Reconciliation, Documentation Quality Scores, Site Scorecards & 10-Dimension Facets.
+$fleetAudit = NautobotDataService::buildFleetAudit(
+    [
+        [
+            'id' => 'd1', 'name' => 'ro-sw01', 'status' => ['name' => 'Active'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Bocsig'],
+            'role' => ['name' => 'Switch'],
+            'device_type' => ['id' => 'dt-1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'Alcatel-Lucent']],
+            'rack' => ['id' => 'r1', 'name' => 'R01'],
+            'primary_ip4' => ['address' => '10.10.1.1/24'],
+            'serial' => 'SN-1',
+            'platform' => ['name' => 'Alcatel AOS 8'],
+            'custom_fields' => ['domain' => 'OT', 'environment' => 'Production'],
+        ],
+        [
+            'id' => 'd2', 'name' => 'de-sw01', 'status' => ['name' => 'Active'],
+            'location' => ['id' => 'loc-de', 'name' => 'Munich'],
+            'role' => ['name' => 'Switch'],
+            'device_type' => ['id' => 'dt-2', 'model' => 'C9300', 'manufacturer' => ['name' => 'Cisco']],
+            'primary_ip4' => ['address' => '10.20.1.1/24'],
+            'serial' => '',
+            'custom_fields' => ['domain' => 'IT', 'environment' => 'Laboratory'],
+        ],
+    ],
+    [
+        (object) ['device_id' => 1, 'hostname' => 'ro-sw01.bocsig', 'sysName' => 'ro-sw01', 'os' => 'aos8', 'ip' => '10.10.1.1', 'serial' => 'SN-1', 'status' => 1, 'last_polled' => gmdate('Y-m-d H:i:s')],
+        (object) ['device_id' => 2, 'hostname' => 'shadow-01', 'sysName' => 'shadow-01', 'os' => 'linux', 'ip' => '10.99.0.1', 'serial' => '', 'status' => 1, 'last_polled' => ''],
+    ],
+    'https://nb.local',
+    [
+        'locationHierarchy' => [
+            'loc-ro' => ['region' => 'EMEA', 'country' => 'Romania'],
+            'loc-de' => ['region' => 'EMEA', 'country' => 'Germany'],
+        ],
+        'locationResponsibles' => ['loc-ro' => 'Paul Iercosan'],
+        'hwDeviceTypeIds' => ['dt-1' => true],
+    ]
+);
+ok($fleetAudit['matchedCount'] === 1
+    && count($fleetAudit['shadowDevices']) === 1
+    && count($fleetAudit['monitoringGaps']) === 1
+    && $fleetAudit['quality']['serial_numbers'] === 50
+    && $fleetAudit['quality']['management_ips'] === 100
+    && count($fleetAudit['siteScores']) === 2
+    && $fleetAudit['siteScores'][0]['site'] === 'Munich'
+    && $fleetAudit['siteScores'][1]['site'] === 'Bocsig'
+    && $fleetAudit['siteScores'][1]['score'] === 100
+    && in_array('EMEA', $fleetAudit['facets']['regions'], true)
+    && in_array('OT', $fleetAudit['facets']['domains'], true)
+    && in_array('Laboratory', $fleetAudit['facets']['environments'], true),
+    'NautobotDataService::buildFleetAudit computes reconciliation KPIs, quality bars, per-site scores, and 10-dimension facets');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

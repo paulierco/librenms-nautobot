@@ -5,7 +5,11 @@
     $configured = !empty($fleet['configured']);
     $connected = !empty($fleet['connected']);
     $counts = $fleet['counts'] ?? [];
-    $audit = $fleet['audit'] ?? ['shadowDevices' => [], 'monitoringGaps' => [], 'driftDevices' => []];
+    $audit = $fleet['audit'] ?? ['shadowDevices' => [], 'monitoringGaps' => [], 'driftDevices' => [], 'ambiguousDevices' => [], 'quality' => [], 'siteScores' => [], 'facets' => []];
+    $quality = $audit['quality'] ?? [];
+    $siteScores = $audit['siteScores'] ?? [];
+    $facets = $audit['facets'] ?? [];
+    $ambiguousDevices = $audit['ambiguousDevices'] ?? [];
     $filterOpts = $fleet['filterOptions'] ?? ['locations' => [], 'roles' => [], 'tags' => []];
     $selLoc = (string) ($filterLocation ?? '');
     $selRole = (string) ($filterRole ?? '');
@@ -60,6 +64,13 @@
         .nb-kpi { border:1px solid var(--nb-border); border-radius:8px; padding:12px 14px; background:var(--nb-card); }
         .nb-kpi-num { font-size:22px; font-weight:700; color:var(--nb-ink); }
         .nb-kpi-lbl { font-size:11px; color:var(--nb-muted); text-transform:uppercase; }
+        .nb-rec-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px; margin-bottom:14px; }
+        .nb-rec-card { border:1px solid var(--nb-border); border-radius:8px; padding:12px 14px; background:var(--nb-card); }
+        .nb-rec-num { font-size:26px; font-weight:800; line-height:1.15; }
+        .nb-q-bar-wrap { height:8px; border-radius:999px; background:rgba(148,163,184,.22); overflow:hidden; margin-top:4px; }
+        .nb-q-bar { height:100%; border-radius:999px; transition:width .25s ease; }
+        .nb-filter-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(165px, 1fr)); gap:8px; margin-bottom:14px; padding:10px 12px; border:1px solid var(--nb-border); border-radius:8px; background:var(--nb-card); }
+        .nb-filter-grid label { font-size:10px; font-weight:700; color:var(--nb-muted); text-transform:uppercase; margin-bottom:2px; display:block; }
     </style>
 
     <div class="panel panel-default nb-ov">
@@ -102,55 +113,239 @@
                         {{ implode(', ', $fleet['truncatedDatasets']) }}. Fleet audit counts may be partial.
                     </div>
                 @endif
+                {{-- Infrastructure Reconciliation & Documentation Quality Dashboard --}}
+                <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
+                    <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-check-circle"></i> Infrastructure Reconciliation &amp; Documentation Quality</h4>
+                    <div class="nb-rec-grid">
+                        <div class="nb-rec-card">
+                            <div class="nb-kpi-lbl">Correctly Matched</div>
+                            <div class="nb-rec-num" style="color:#16a34a">{{ $counts['matched_devices'] ?? ($audit['matchedCount'] ?? 0) }}</div>
+                        </div>
+                        <div class="nb-rec-card">
+                            <div class="nb-kpi-lbl">Missing in Nautobot</div>
+                            <div class="nb-rec-num" style="color:#ea580c">{{ $counts['shadow_devices'] ?? 0 }}</div>
+                        </div>
+                        <div class="nb-rec-card">
+                            <div class="nb-kpi-lbl">Monitoring Gaps</div>
+                            <div class="nb-rec-num" style="color:#dc2626">{{ $counts['monitoring_gaps'] ?? 0 }}</div>
+                        </div>
+                        <div class="nb-rec-card">
+                            <div class="nb-kpi-lbl">Ambiguous Matches</div>
+                            <div class="nb-rec-num" style="color:#d97706">{{ $counts['ambiguous_devices'] ?? count($ambiguousDevices) }}</div>
+                        </div>
+                    </div>
+                    @php
+                        $qBars = [
+                            ['label' => 'Device inventory', 'pct' => (int) ($quality['device_inventory'] ?? 0)],
+                            ['label' => 'Serial numbers', 'pct' => (int) ($quality['serial_numbers'] ?? 0)],
+                            ['label' => 'Management IPs', 'pct' => (int) ($quality['management_ips'] ?? 0)],
+                            ['label' => 'Rack placement', 'pct' => (int) ($quality['rack_placement'] ?? 0)],
+                            ['label' => 'Platform & software', 'pct' => (int) ($quality['platform_software'] ?? 0)],
+                            ['label' => 'Lifecycle information', 'pct' => (int) ($quality['lifecycle_info'] ?? 0)],
+                        ];
+                    @endphp
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:10px 18px">
+                        @foreach($qBars as $qb)
+                            @php
+                                $qCol = $qb['pct'] >= 85 ? '#22c55e' : ($qb['pct'] >= 60 ? '#f59e0b' : '#ef4444');
+                            @endphp
+                            <div>
+                                <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600">
+                                    <span>{{ $qb['label'] }}</span>
+                                    <span style="color:{{ $qCol }}">{{ $qb['pct'] }}%</span>
+                                </div>
+                                <div class="nb-q-bar-wrap"><div class="nb-q-bar" style="width:{{ $qb['pct'] }}%;background:{{ $qCol }}"></div></div>
+                            </div>
+                        @endforeach
+                    </div>
+                </div>
+
                 <div class="nb-kpi-grid">
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Nautobot Devices</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['circuits'] ?? 0 }}</div><div class="nb-kpi-lbl">WAN / ISP Circuits</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ isset($counts['gc_compliance_pct']) && $counts['gc_compliance_pct'] !== null ? $counts['gc_compliance_pct'].'%' : '—' }}</div><div class="nb-kpi-lbl">Config Compliance</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['monitoring_gaps'] ?? 0 }}</div><div class="nb-kpi-lbl">Monitoring Gaps</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['shadow_devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Missing in Nautobot</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['drift_devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Devices With Drift</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['hw_notices'] !== null ? $counts['hw_notices'] : '—' }}</div><div class="nb-kpi-lbl">EoL Notices</div></div>
                     <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['maintenances'] !== null ? $counts['maintenances'] : '—' }}</div><div class="nb-kpi-lbl">Circuit Maintenances</div></div>
                 </div>
 
-                @if(count($filterOpts['locations']) > 0 || count($filterOpts['roles']) > 0 || count($filterOpts['tags']) > 0)
-                    <form method="GET" action="{{ route('nautobot.overview') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-                        @if($eolDays > 0)<input type="hidden" name="eol_days" value="{{ $eolDays }}">@endif
-                        <strong style="font-size:12px"><i class="fa fa-filter"></i> Filter:</strong>
-                        @if(count($filterOpts['locations']) > 0)
-                            <select name="location" class="form-control input-sm" onchange="this.form.submit()">
-                                <option value="">All Locations</option>
-                                @foreach($filterOpts['locations'] as $loc)
-                                    <option value="{{ $loc }}" {{ $selLoc === $loc ? 'selected' : '' }}>{{ $loc }}</option>
+                {{-- 10-Dimension Live Audit Filter Bar --}}
+                <div class="nb-filter-grid" id="nb-fleet-filters">
+                    <div>
+                        <label>Region</label>
+                        <select class="form-control input-sm" data-nb-flt="region">
+                            <option value="">All Regions</option>
+                            @foreach($facets['regions'] ?? [] as $v)<option value="{{ $v }}">{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>Country</label>
+                        <select class="form-control input-sm" data-nb-flt="country">
+                            <option value="">All Countries</option>
+                            @foreach($facets['countries'] ?? [] as $v)<option value="{{ $v }}">{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>Location / Site</label>
+                        <select class="form-control input-sm" data-nb-flt="location">
+                            <option value="">All Locations</option>
+                            @foreach($facets['locations'] ?? $filterOpts['locations'] as $v)<option value="{{ $v }}" {{ $selLoc === $v ? 'selected' : '' }}>{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>Device Role</label>
+                        <select class="form-control input-sm" data-nb-flt="role">
+                            <option value="">All Roles</option>
+                            @foreach($facets['roles'] ?? $filterOpts['roles'] as $v)<option value="{{ $v }}" {{ $selRole === $v ? 'selected' : '' }}>{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>Vendor</label>
+                        <select class="form-control input-sm" data-nb-flt="vendor">
+                            <option value="">All Vendors</option>
+                            @foreach($facets['vendors'] ?? [] as $v)<option value="{{ $v }}">{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>Device Model</label>
+                        <select class="form-control input-sm" data-nb-flt="model">
+                            <option value="">All Models</option>
+                            @foreach($facets['models'] ?? [] as $v)<option value="{{ $v }}">{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>Site Responsible</label>
+                        <select class="form-control input-sm" data-nb-flt="responsible">
+                            <option value="">All Engineers</option>
+                            @foreach($facets['responsibles'] ?? [] as $v)<option value="{{ $v }}">{{ $v }}</option>@endforeach
+                        </select>
+                    </div>
+                    <div>
+                        <label>IT vs. OT</label>
+                        <select class="form-control input-sm" data-nb-flt="domain">
+                            <option value="">All (IT &amp; OT)</option>
+                            <option value="IT">IT</option>
+                            <option value="OT">OT</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Prod vs. Lab</label>
+                        <select class="form-control input-sm" data-nb-flt="environment">
+                            <option value="">All Environments</option>
+                            <option value="Production">Production</option>
+                            <option value="Laboratory">Laboratory</option>
+                            <option value="Staging">Staging</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Last Successful Poll</label>
+                        <select class="form-control input-sm" data-nb-flt="poll">
+                            <option value="">Any Poll Time</option>
+                            <option value="1h">Last 1 hour</option>
+                            <option value="24h">Last 24 hours</option>
+                            <option value="stale">Stale (&gt; 24h)</option>
+                            <option value="never">Never polled</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Documentation Issue</label>
+                        <select class="form-control input-sm" data-nb-flt="issue">
+                            <option value="">All Issue Types</option>
+                            <option value="monitoring_gap">Monitoring Gap</option>
+                            <option value="missing_in_nautobot">Missing in Nautobot</option>
+                            <option value="ambiguous_match">Ambiguous Match</option>
+                            <option value="serial_missing_in_nautobot">Serial Missing in Nautobot</option>
+                            <option value="hardware_replacement_suspected">Serial Mismatch / RMA</option>
+                            <option value="serial_unavailable_snmp">Serial Unavailable via SNMP</option>
+                            <option value="duplicate_serial">Duplicate Serial</option>
+                            <option value="ip_missing">Missing Management IP</option>
+                            <option value="rack_missing">Missing Rack Placement</option>
+                            <option value="software_version_mismatch">Software Version Drift</option>
+                            <option value="status_reconciliation">Lifecycle Status Drift</option>
+                        </select>
+                    </div>
+                    <div style="display:flex;align-items:flex-end">
+                        <button type="button" class="btn btn-default btn-sm" id="nb-fleet-reset" style="width:100%"><i class="fa fa-times"></i> Reset Filters</button>
+                    </div>
+                </div>
+
+                {{-- Per-Site Documentation Quality Scorecards --}}
+                @if(count($siteScores) > 0)
+                    <h4 style="font-size:14px;font-weight:650;margin-top:4px"><i class="fa fa-trophy"></i> Site Documentation Quality Scores ({{ count($siteScores) }} sites)</h4>
+                    <div class="table-responsive" style="margin-bottom:16px">
+                        <table class="table table-striped table-condensed" style="font-size:12px">
+                            <thead>
+                                <tr>
+                                    <th>Site / Location</th>
+                                    <th>Region / Country</th>
+                                    <th>Responsible</th>
+                                    <th>Devices</th>
+                                    <th>Monitored</th>
+                                    <th>Serials</th>
+                                    <th>Mgmt IPs</th>
+                                    <th>Rack</th>
+                                    <th>Lifecycle</th>
+                                    <th style="min-width:140px">Quality Score</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach($siteScores as $ss)
+                                    @php
+                                        $sCol = $ss['grade'] === 'good' ? '#22c55e' : ($ss['grade'] === 'warn' ? '#f59e0b' : '#ef4444');
+                                    @endphp
+                                    <tr data-nb-fleet-row
+                                        data-region="{{ $ss['region'] }}"
+                                        data-country="{{ $ss['country'] }}"
+                                        data-location="{{ $ss['site'] }}"
+                                        data-responsible="{{ $ss['responsible'] }}"
+                                        data-domain="{{ $ss['domains'] }}"
+                                        data-environment="{{ $ss['environments'] }}">
+                                        <td><strong>{{ $ss['site'] }}</strong></td>
+                                        <td>{{ trim(($ss['region'] ?: '').' / '.($ss['country'] ?: ''), ' /') ?: '—' }}</td>
+                                        <td>{{ $ss['responsible'] ?: '—' }}</td>
+                                        <td>{{ $ss['device_count'] }}</td>
+                                        <td>{{ $ss['monitoring_pct'] }}%</td>
+                                        <td>{{ $ss['serial_pct'] }}%</td>
+                                        <td>{{ $ss['ip_pct'] }}%</td>
+                                        <td>{{ $ss['rack_pct'] }}%</td>
+                                        <td>{{ $ss['lifecycle_pct'] }}%</td>
+                                        <td>
+                                            <div style="display:flex;align-items:center;gap:8px">
+                                                <strong style="color:{{ $sCol }};min-width:34px">{{ $ss['score'] }}%</strong>
+                                                <div class="nb-q-bar-wrap" style="flex:1;margin:0"><div class="nb-q-bar" style="width:{{ $ss['score'] }}%;background:{{ $sCol }}"></div></div>
+                                            </div>
+                                        </td>
+                                    </tr>
                                 @endforeach
-                            </select>
-                        @endif
-                        @if(count($filterOpts['roles']) > 0)
-                            <select name="role" class="form-control input-sm" onchange="this.form.submit()">
-                                <option value="">All Roles</option>
-                                @foreach($filterOpts['roles'] as $rl)
-                                    <option value="{{ $rl }}" {{ $selRole === $rl ? 'selected' : '' }}>{{ $rl }}</option>
-                                @endforeach
-                            </select>
-                        @endif
-                        @if(count($filterOpts['tags']) > 0)
-                            <select name="tag" class="form-control input-sm" onchange="this.form.submit()">
-                                <option value="">All Tags</option>
-                                @foreach($filterOpts['tags'] as $tg)
-                                    <option value="{{ $tg }}" {{ $selTag === $tg ? 'selected' : '' }}>{{ $tg }}</option>
-                                @endforeach
-                            </select>
-                        @endif
-                        @if($selLoc !== '' || $selRole !== '' || $selTag !== '')
-                            <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs">Clear Filters</a>
-                        @endif
-                    </form>
+                            </tbody>
+                        </table>
+                    </div>
                 @endif
 
                 {{-- Sync & Drift Audit Report --}}
-                @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0)
+                @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0 || count($ambiguousDevices) > 0)
                     <h4 style="font-size:14px;font-weight:650;margin-top:6px"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(340px, 1fr));gap:14px;margin-bottom:18px">
+                        @if(count($ambiguousDevices) > 0)
+                            <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Ambiguous Matches — Manual Binding Needed ({{ count($ambiguousDevices) }})</div>
+                                <div class="table-responsive">
+                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                        <thead><tr><th>LibreNMS Host</th><th>Candidates</th><th>Locations</th><th class="text-right">Resolve</th></tr></thead>
+                                        <tbody>
+                                            @foreach(array_slice($ambiguousDevices, 0, 20) as $am)
+                                                <tr data-nb-fleet-row data-poll="{{ $am['last_polled_bucket'] ?? '' }}" data-issue="ambiguous_match">
+                                                    <td><strong>{{ $am['hostname'] }}</strong></td>
+                                                    <td><span class="label label-warning">{{ $am['candidate_count'] }}</span></td>
+                                                    <td>{{ $am['locations'] ?: '—' }}</td>
+                                                    <td class="text-right"><a href="{{ url('/device/device='.$am['device_id'].'/tab=nautobot/') }}" class="btn btn-warning btn-xs">Bind ↗</a></td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        @endif
                         @if(count($gapsFiltered) > 0)
                             <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
                                 <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($gapsFiltered) }})</div>
@@ -158,8 +353,18 @@
                                     <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>Device</th><th>Role</th><th>Location</th><th>IP</th><th class="text-right">Action</th></tr></thead>
                                         <tbody>
-                                            @foreach(array_slice($gapsFiltered, 0, 20) as $mg)
-                                                <tr>
+                                            @foreach(array_slice($gapsFiltered, 0, 50) as $mg)
+                                                <tr data-nb-fleet-row
+                                                    data-region="{{ $mg['region'] ?? '' }}"
+                                                    data-country="{{ $mg['country'] ?? '' }}"
+                                                    data-location="{{ $mg['location'] ?? '' }}"
+                                                    data-role="{{ $mg['role'] ?? '' }}"
+                                                    data-vendor="{{ $mg['vendor'] ?? '' }}"
+                                                    data-model="{{ $mg['model'] ?? '' }}"
+                                                    data-responsible="{{ $mg['responsible'] ?? '' }}"
+                                                    data-domain="{{ $mg['domain'] ?? '' }}"
+                                                    data-environment="{{ $mg['environment'] ?? '' }}"
+                                                    data-issue="{{ implode(',', $mg['issue_types'] ?? ['monitoring_gap']) }}">
                                                     <td>@if($mg['ui_url'] !== '')<a href="{{ $mg['ui_url'] }}" target="_blank" rel="noopener"><strong>{{ $mg['name'] }}</strong></a>@else<strong>{{ $mg['name'] }}</strong>@endif</td>
                                                     <td>{{ $mg['role'] ?: '—' }}</td>
                                                     <td>{{ $mg['location'] ?: '—' }}</td>
@@ -187,8 +392,11 @@
                                     <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>LibreNMS Host</th><th>OS</th><th>Serial</th></tr></thead>
                                         <tbody>
-                                            @foreach(array_slice($audit['shadowDevices'], 0, 20) as $sd)
-                                                <tr>
+                                            @foreach(array_slice($audit['shadowDevices'], 0, 50) as $sd)
+                                                <tr data-nb-fleet-row
+                                                    data-location="{{ $sd['location'] ?? '' }}"
+                                                    data-poll="{{ $sd['last_polled_bucket'] ?? '' }}"
+                                                    data-issue="missing_in_nautobot">
                                                     <td><a href="{{ url('/device/device='.$sd['device_id'].'/') }}"><strong>{{ $sd['hostname'] }}</strong></a></td>
                                                     <td><code>{{ $sd['os'] ?: '—' }}</code></td>
                                                     <td><code>{{ $sd['serial'] ?: '—' }}</code></td>
@@ -207,8 +415,19 @@
                                     <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>Device</th><th>Mismatches</th></tr></thead>
                                         <tbody>
-                                            @foreach(array_slice($audit['driftDevices'], 0, 20) as $dd)
-                                                <tr>
+                                            @foreach(array_slice($audit['driftDevices'], 0, 50) as $dd)
+                                                <tr data-nb-fleet-row
+                                                    data-region="{{ $dd['region'] ?? '' }}"
+                                                    data-country="{{ $dd['country'] ?? '' }}"
+                                                    data-location="{{ $dd['location'] ?? '' }}"
+                                                    data-role="{{ $dd['role'] ?? '' }}"
+                                                    data-vendor="{{ $dd['vendor'] ?? '' }}"
+                                                    data-model="{{ $dd['model'] ?? '' }}"
+                                                    data-responsible="{{ $dd['responsible'] ?? '' }}"
+                                                    data-domain="{{ $dd['domain'] ?? '' }}"
+                                                    data-environment="{{ $dd['environment'] ?? '' }}"
+                                                    data-poll="{{ $dd['last_polled_bucket'] ?? '' }}"
+                                                    data-issue="{{ implode(',', $dd['issue_types'] ?? []) }}">
                                                     <td><a href="{{ url('/device/device='.$dd['device_id'].'/tab=nautobot/') }}"><strong>{{ $dd['hostname'] }}</strong></a></td>
                                                     <td>
                                                         @foreach($dd['drifts'] as $dr)
@@ -351,6 +570,38 @@
     function esc(v) {
         return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
+
+    // 10-Dimension Live Fleet Filter
+    const fltBar = document.getElementById('nb-fleet-filters');
+    function applyFleetFilters() {
+        if (!fltBar) return;
+        const active = {};
+        fltBar.querySelectorAll('[data-nb-flt]').forEach((sel) => {
+            const val = (sel.value || '').trim().toLowerCase();
+            if (val !== '') active[sel.dataset.nbFlt] = val;
+        });
+        const keys = Object.keys(active);
+        document.querySelectorAll('[data-nb-fleet-row]').forEach((row) => {
+            let show = true;
+            for (const k of keys) {
+                const rv = (row.getAttribute('data-' + k) || '').trim().toLowerCase();
+                if (k === 'issue' || k === 'domain' || k === 'environment') {
+                    const tokens = rv.split(',').map((s) => s.trim()).filter(Boolean);
+                    if (!tokens.includes(active[k])) { show = false; break; }
+                } else if (rv !== active[k]) {
+                    show = false;
+                    break;
+                }
+            }
+            row.style.display = show ? '' : 'none';
+        });
+    }
+    fltBar?.addEventListener('change', applyFleetFilters);
+    document.getElementById('nb-fleet-reset')?.addEventListener('click', () => {
+        fltBar?.querySelectorAll('[data-nb-flt]').forEach((sel) => { sel.value = ''; });
+        applyFleetFilters();
+    });
+    applyFleetFilters();
 
     document.addEventListener('click', async (e) => {
         const btn = e.target.closest ? e.target.closest('[data-nb-add-device]') : null;
