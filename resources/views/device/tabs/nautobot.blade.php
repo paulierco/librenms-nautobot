@@ -129,7 +129,7 @@
                     </div>
                 @elseif($error)
                     <div class="alert alert-danger" style="margin:0">
-                        <strong>Nautobot API error:</strong> {{ $error }}
+                        <strong><i class="fa fa-exclamation-circle"></i> {{ $data['error_label'] ?? 'Nautobot API error' }}:</strong> {{ $error }}
                     </div>
                 @elseif(!$found && $ambiguous && count($candidates) > 0)
                     <div class="alert alert-danger" style="margin-bottom:12px">

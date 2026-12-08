@@ -54,7 +54,14 @@ final class DeviceMatcher
                     'ambiguous' => false,
                     'candidates' => [],
                     'error' => null,
+                    'error_type' => 'none',
                 ];
+            }
+            if ($res['status'] !== 404) {
+                return self::errorResult(
+                    $res['error'] ?? 'Failed to fetch pinned Nautobot device',
+                    NautobotClient::classifyHttpError((int) $res['status'], $res['error'] ?? null)
+                );
             }
         }
 
@@ -75,12 +82,19 @@ final class DeviceMatcher
                         'ambiguous' => false,
                         'candidates' => [],
                         'error' => null,
+                        'error_type' => 'none',
                     ];
+                }
+                if ($res['status'] !== 404) {
+                    return self::errorResult(
+                        $res['error'] ?? 'Failed to fetch mapped Nautobot device',
+                        NautobotClient::classifyHttpError((int) $res['status'], $res['error'] ?? null)
+                    );
                 }
             } else {
                 $hit = $this->findCandidates(['name' => $ov, 'depth' => 1, 'limit' => 10]);
                 if ($hit['error'] !== null) {
-                    return self::errorResult($hit['error']);
+                    return self::errorResult($hit['error'], $hit['error_type']);
                 }
                 if (count($hit['items']) > 0) {
                     return self::evaluateCandidates($hit['items'], $device, 'device map', $this->client->baseUrl(), true);
@@ -92,7 +106,7 @@ final class DeviceMatcher
         if ($hostname !== '' && filter_var($hostname, FILTER_VALIDATE_IP) === false) {
             $hit = $this->findCandidates(['name' => $hostname, 'depth' => 1, 'limit' => 10]);
             if ($hit['error'] !== null) {
-                return self::errorResult($hit['error']);
+                return self::errorResult($hit['error'], $hit['error_type']);
             }
             if (count($hit['items']) > 0) {
                 return self::evaluateCandidates($hit['items'], $device, 'hostname', $this->client->baseUrl(), true);
@@ -104,7 +118,7 @@ final class DeviceMatcher
                 if ($short !== '') {
                     $hitShort = $this->findCandidates(['name' => $short, 'depth' => 1, 'limit' => 10]);
                     if ($hitShort['error'] !== null) {
-                        return self::errorResult($hitShort['error']);
+                        return self::errorResult($hitShort['error'], $hitShort['error_type']);
                     }
                     if (count($hitShort['items']) > 0) {
                         return self::evaluateCandidates($hitShort['items'], $device, 'short hostname', $this->client->baseUrl(), false);
@@ -113,9 +127,12 @@ final class DeviceMatcher
             }
         }
 
-        // 4. SNMP sysName match.
+        // 4. SNMP sysName match (propagate API errors — never silently fall through to Not Found).
         if ($sysName !== '' && $sysName !== $hostname) {
             $hitSys = $this->findCandidates(['name' => $sysName, 'depth' => 1, 'limit' => 10]);
+            if ($hitSys['error'] !== null) {
+                return self::errorResult($hitSys['error'], $hitSys['error_type']);
+            }
             if (count($hitSys['items']) > 0) {
                 return self::evaluateCandidates($hitSys['items'], $device, 'sysName', $this->client->baseUrl(), false);
             }
@@ -123,6 +140,9 @@ final class DeviceMatcher
                 $shortSys = explode('.', $sysName, 2)[0];
                 if ($shortSys !== '') {
                     $hitShortSys = $this->findCandidates(['name' => $shortSys, 'depth' => 1, 'limit' => 10]);
+                    if ($hitShortSys['error'] !== null) {
+                        return self::errorResult($hitShortSys['error'], $hitShortSys['error_type']);
+                    }
                     if (count($hitShortSys['items']) > 0) {
                         return self::evaluateCandidates($hitShortSys['items'], $device, 'short sysName', $this->client->baseUrl(), false);
                     }
@@ -133,13 +153,14 @@ final class DeviceMatcher
         // 5. Fallback: primary IP search (validates primary IPv4/IPv6, ignores secondary/VRRP IPs, detects overlapping namespaces).
         if ($ip !== null && $ip !== '') {
             $canonIp = self::canonicalizeIp($ip);
-            // Nautobot 3 does not include IP addresses in the device `q` search.
-            // Resolve the IPAM object first (depth=1 to inspect namespace & role), then query devices carrying that IP.
             $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
                 'address' => $ip,
                 'depth' => 1,
                 'limit' => 20,
             ]);
+            if ($ipRes['error'] !== null) {
+                return self::errorResult($ipRes['error'], $ipRes['error_type']);
+            }
             $ipCandidates = [];
             $seenIds = [];
             $namespaces = [];
@@ -158,9 +179,11 @@ final class DeviceMatcher
                     $sharedVipRole = true;
                 }
                 $hitIp = $this->findCandidates(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                if ($hitIp['error'] !== null) {
+                    return self::errorResult($hitIp['error'], $hitIp['error_type']);
+                }
                 foreach ($hitIp['items'] as $cand) {
                     $cid = (string) ($cand['id'] ?? '');
-                    // Strictly require the matched IP to be the device's primary IPv4 or IPv6 management IP.
                     if ($cid !== '' && ! isset($seenIds[$cid]) && self::hasMatchingPrimaryIp($cand, $canonIp)) {
                         $seenIds[$cid] = true;
                         if ($nsName !== '' && empty($cand['_matched_namespace'])) {
@@ -184,8 +207,11 @@ final class DeviceMatcher
                 return $res;
             }
 
-            // Nautobot 2 fallback (still validates primary IPv4/IPv6 strictly).
+            // Nautobot 2 fallback (still validates primary IPv4/IPv6 strictly and propagates errors).
             $hitIp = $this->findCandidates(['q' => $ip, 'depth' => 1, 'limit' => 10]);
+            if ($hitIp['error'] !== null) {
+                return self::errorResult($hitIp['error'], $hitIp['error_type']);
+            }
             $v2Primary = array_values(array_filter(
                 $hitIp['items'],
                 static fn (array $cand): bool => self::hasMatchingPrimaryIp($cand, $canonIp)
@@ -205,6 +231,7 @@ final class DeviceMatcher
             'ambiguous' => false,
             'candidates' => [],
             'error' => null,
+            'error_type' => 'not_found',
         ];
     }
 
@@ -452,8 +479,8 @@ final class DeviceMatcher
         return '';
     }
 
-    /** @return array{device:null,matched_by:null,confidence:string,confidence_reason:string,write_safe:false,pinned:false,ambiguous:false,candidates:list<array<string,string>>,error:string} */
-    private static function errorResult(string $error): array
+    /** @return array{device:null,matched_by:null,confidence:string,confidence_reason:string,write_safe:false,pinned:false,ambiguous:false,candidates:list<array<string,string>>,error:string,error_type:string} */
+    private static function errorResult(string $error, string $errorType = 'api_error'): array
     {
         return [
             'device' => null,
@@ -465,6 +492,7 @@ final class DeviceMatcher
             'ambiguous' => false,
             'candidates' => [],
             'error' => $error,
+            'error_type' => $errorType,
         ];
     }
 
@@ -585,7 +613,8 @@ final class DeviceMatcher
 
         $nbSw = trim((string) ($nbDevice['software_version'] ?? ''));
         $lnmsVer = trim((string) ($lnmsDevice->version ?? ''));
-        if ($nbSw !== '' && $lnmsVer !== '' && ! str_contains(strtolower($lnmsVer), strtolower($nbSw))) {
+        $lnmsOs = trim((string) ($lnmsDevice->os ?? ''));
+        if ($nbSw !== '' && $lnmsVer !== '' && ! self::versionsMatch($nbSw, $lnmsVer, $lnmsOs)) {
             $drifts[] = [
                 'field' => 'Software Version',
                 'nautobot' => $nbSw,
@@ -595,6 +624,87 @@ final class DeviceMatcher
         }
 
         return $drifts;
+    }
+
+    /**
+     * Vendor-aware exact software version comparison (avoids false negatives like '17.9.1' matching '17.9.10').
+     * Supports Cisco IOS / IOS-XE / NX-OS, Alcatel-Lucent AOS6 / AOS8, Aruba AOS-CX, FortiOS, PAN-OS, Junos, and Huawei VRP.
+     */
+    public static function versionsMatch(string $expected, string $detected, string $osHint = ''): bool
+    {
+        $expNorm = self::normalizeSoftwareVersion($expected, $osHint);
+        $detNorm = self::normalizeSoftwareVersion($detected, $osHint);
+        if ($expNorm === '' || $detNorm === '') {
+            return false;
+        }
+        if (strcasecmp($expNorm, $detNorm) === 0) {
+            return true;
+        }
+        // Fallback: token-boundary match in raw detected string (never matches 17.9.1 inside 17.9.10).
+        $quoted = preg_quote($expNorm, '/');
+
+        return (bool) preg_match('/(?<![a-z0-9.])'.$quoted.'(?![a-z0-9.])/i', $detNorm);
+    }
+
+    /**
+     * Normalize vendor-specific software version strings into a canonical version token.
+     */
+    public static function normalizeSoftwareVersion(string $raw, string $osHint = ''): string
+    {
+        $s = trim($raw);
+        if ($s === '') {
+            return '';
+        }
+        $os = strtolower(trim($osHint));
+
+        // 1. Huawei VRP (e.g. "VRP (R) software, Version 5.170 (S5720 V200R022C00SPC500)" -> "V200R022C00SPC500")
+        if (preg_match('/\b(V\d{3}R\d{3}C\d{2}(?:SPC\d+)?)\b/i', $s, $m)) {
+            return strtoupper($m[1]);
+        }
+
+        // 2. Alcatel-Lucent AOS6 / AOS8 (e.g. "8.10.93.R03 GA" or "AOS 6.7.2.150.R04" -> "8.10.93.R03")
+        if (preg_match('/\b(\d+\.\d+\.\d+(?:\.\d+)?\.R\d+[A-Z0-9]*)\b/i', $s, $m)) {
+            return strtoupper($m[1]);
+        }
+
+        // 3. Junos (e.g. "23.4R2-S1.9", "21.4R3.15" -> "23.4R2-S1.9")
+        if (preg_match('/\b(\d+\.\d+[A-Z]\d+(?:[-.]S\d+(?:\.\d+)?)?(?:\.\d+)?)\b/i', $s, $m)) {
+            return strtoupper($m[1]);
+        }
+
+        // 4. Aruba AOS-CX (e.g. "FL.10.13.1000" or "AOS-CX TL.10.10.1050" -> "10.13.1000")
+        if (str_contains($os, 'arubaos-cx') || str_contains($os, 'aoscx') || preg_match('/\b[A-Z]{2}\.\d+\.\d+\.\d+\b/', $s)) {
+            if (preg_match('/\b(?:[A-Z]{2}\.)?(\d+\.\d+\.\d+(?:\.\d+)?)\b/', $s, $m)) {
+                return $m[1];
+            }
+        }
+
+        // 5. FortiOS (e.g. "v7.4.3,build2573,240514 (GA.F)" -> "7.4.3")
+        if (str_contains($os, 'forti') || preg_match('/\bv?\d+\.\d+\.\d+\s*,\s*build\d+/i', $s)) {
+            if (preg_match('/\bv?(\d+\.\d+\.\d+)\b/i', $s, $m)) {
+                return $m[1];
+            }
+        }
+
+        // 6. PAN-OS (e.g. "11.1.4-h7" or "PAN-OS 10.2.9-h1" -> "11.1.4-h7")
+        if (str_contains($os, 'panos') || preg_match('/\b\d+\.\d+\.\d+-h\d+\b/i', $s)) {
+            if (preg_match('/\b(\d+\.\d+\.\d+(?:-h\d+)?)\b/i', $s, $m)) {
+                return strtolower($m[1]);
+            }
+        }
+
+        // 7. Cisco IOS / IOS-XE / NX-OS (e.g. "15.2(4)E7", "10.3(4a)", "17.9.10a", "Version 17.9.1, RELEASE SOFTWARE")
+        if (preg_match('/\b(\d+\.\d+\([^)]+\)[A-Za-z0-9]*)\b/', $s, $m)) {
+            return strtoupper($m[1]);
+        }
+        if (preg_match('/\bVersion\s+([0-9]+(?:\.[0-9A-Za-z-]+)+)/i', $s, $m)) {
+            return rtrim($m[1], ',;');
+        }
+        if (preg_match('/\bv?(\d+\.\d+(?:\.\d+)+(?:[a-z]\d*|-[a-z0-9]+)?)\b/i', $s, $m)) {
+            return strtolower($m[1]);
+        }
+
+        return strtolower($s);
     }
 
     public static function extractIp(object $device): ?string
@@ -632,14 +742,14 @@ final class DeviceMatcher
         return is_array($decoded) ? $decoded : [];
     }
 
-    /** @return array{items:list<array<string,mixed>>,error:string|null} */
+    /** @return array{items:list<array<string,mixed>>,error:string|null,error_type:string} */
     private function findCandidates(array $query): array
     {
         $res = $this->client->listEndpoint('/api/dcim/devices/', $query);
         if ($res['error'] !== null) {
-            return ['items' => [], 'error' => $res['error']];
+            return ['items' => [], 'error' => $res['error'], 'error_type' => $res['error_type']];
         }
 
-        return ['items' => $res['items'], 'error' => null];
+        return ['items' => $res['items'], 'error' => null, 'error_type' => 'none'];
     }
 }

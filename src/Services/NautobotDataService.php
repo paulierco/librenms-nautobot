@@ -890,6 +890,8 @@ final class NautobotDataService
                 'configured' => true,
                 'found' => false,
                 'error' => $match['error'],
+                'error_type' => $match['error_type'] ?? 'api_error',
+                'error_label' => NautobotClient::errorTypeLabel((string) ($match['error_type'] ?? 'api_error')),
                 'baseUrl' => $this->client->baseUrl(),
             ];
         }
@@ -3782,10 +3784,14 @@ GQL;
     {
         $statusRes = $this->client->get('/api/status/');
         if (! $statusRes['ok']) {
+            $errType = NautobotClient::classifyHttpError((int) $statusRes['status'], $statusRes['error'] ?? null);
+
             return [
                 'configured' => true,
                 'connected' => false,
                 'error' => $statusRes['error'] ?? 'Unable to reach Nautobot',
+                'error_type' => $errType,
+                'error_label' => NautobotClient::errorTypeLabel($errType),
                 'baseUrl' => $this->client->baseUrl(),
             ];
         }
@@ -3795,6 +3801,18 @@ GQL;
         $apps = is_array($statusData['installed_apps'] ?? null) ? $statusData['installed_apps'] : [];
 
         $devicesRes = $this->client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 40, 10000);
+        if (! $devicesRes['available']) {
+            $errType = (string) ($devicesRes['error_type'] ?? 'api_error');
+
+            return [
+                'configured' => true,
+                'connected' => false,
+                'error' => $devicesRes['error'] ?? 'Unable to query Nautobot devices',
+                'error_type' => $errType,
+                'error_label' => NautobotClient::errorTypeLabel($errType),
+                'baseUrl' => $this->client->baseUrl(),
+            ];
+        }
         $circuitsRes = $this->client->listAll('/api/circuits/circuits/', ['depth' => 1, 'limit' => 250], 20, 5000);
         $gcAll = $this->client->listPage('/api/plugins/golden-config/config-compliance/', ['limit' => 1]);
         $gcNonCompliant = $this->client->listAll('/api/plugins/golden-config/config-compliance/', ['compliance' => 'false', 'depth' => 1, 'limit' => 250], 20, 5000);

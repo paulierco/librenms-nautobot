@@ -555,6 +555,47 @@ ok($fakeClient->resolveSameOriginNext('https://evil.example/api/dcim/devices/?of
     && $fakeClient->resolveSameOriginNext('https://nb.local/api/dcim/devices/?offset=2')['path'] === '/api/dcim/devices/',
     'NautobotClient::resolveSameOriginNext blocks off-origin pagination URLs (SSRF protection)');
 
+// P0 2.4: Strict media proxy origin (scheme, host, port), path prefix, and HTTPS downgrade blocking.
+$httpsClient = new NautobotClient('https://nb.local:8443', 'tok');
+ok($httpsClient->validateMediaUrl('https://nb.local:8443/media/image-attachments/rack.png')['ok'] === true
+    && $httpsClient->validateMediaUrl('http://nb.local:8443/media/image-attachments/rack.png')['ok'] === false
+    && $httpsClient->validateMediaUrl('https://nb.local:9443/media/image-attachments/rack.png')['ok'] === false
+    && $httpsClient->validateMediaUrl('https://nb.local:8443/api/users/tokens/')['ok'] === false
+    && $httpsClient->validateMediaUrl('/media/../etc/passwd')['ok'] === false
+    && $httpsClient->resolveSameOriginNext('http://nb.local:8443/api/dcim/devices/?offset=2') === null,
+    'NautobotClient::validateMediaUrl enforces scheme+host+port, blocks HTTPS downgrade and non-media paths');
+
+// P1 2.5: API errors (401/403/500/unreachable) propagate cleanly instead of returning Not Found.
+ok(NautobotClient::classifyHttpError(0) === 'connection_failed'
+    && NautobotClient::classifyHttpError(401) === 'auth_failed'
+    && NautobotClient::classifyHttpError(403) === 'access_denied'
+    && NautobotClient::classifyHttpError(503) === 'connection_failed',
+    'NautobotClient::classifyHttpError distinguishes connection, auth, and permission errors');
+
+class FakeAuthErrorClient extends NautobotClient {
+    public function get(string $path, array $query = []): array {
+        return ['ok' => false, 'status' => 401, 'data' => null, 'error' => 'Nautobot HTTP 401'];
+    }
+}
+$authErrMatcher = new DeviceMatcher(new FakeAuthErrorClient('https://nb.local', 'expired'));
+$authErrRes = $authErrMatcher->find((object) ['hostname' => 'sw01.lab', 'sysName' => 'sw01', 'ip' => '10.0.0.1']);
+ok($authErrRes['error'] !== null && $authErrRes['error_type'] === 'auth_failed',
+    'DeviceMatcher::find propagates 401 Authentication failed instead of treating device as Not Found');
+
+// P1 2.6: Vendor-aware exact software version comparison (fixes 17.9.1 vs 17.9.10 false negative).
+ok(DeviceMatcher::versionsMatch('17.9.1', '17.9.10', 'iosxe') === false
+    && DeviceMatcher::versionsMatch('17.9.1', 'Cisco IOS XE Software, Version 17.9.1, RELEASE SOFTWARE', 'iosxe') === true
+    && DeviceMatcher::versionsMatch('15.2(4)E7', '15.2(4)E7', 'ios') === true
+    && DeviceMatcher::versionsMatch('10.3(4a)', '10.3(4a)', 'nxos') === true
+    && DeviceMatcher::versionsMatch('8.10.93.R03', 'AOS 8.10.93.R03 GA', 'aos8') === true
+    && DeviceMatcher::versionsMatch('10.13.1000', 'FL.10.13.1000', 'arubaos-cx') === true
+    && DeviceMatcher::versionsMatch('10.13.100', 'FL.10.13.1000', 'arubaos-cx') === false
+    && DeviceMatcher::versionsMatch('7.4.3', 'v7.4.3,build2573,240514 (GA.F)', 'fortigate') === true
+    && DeviceMatcher::versionsMatch('11.1.4-h7', 'PAN-OS 11.1.4-h7', 'panos') === true
+    && DeviceMatcher::versionsMatch('23.4R2-S1.9', '23.4R2-S1.9', 'junos') === true
+    && DeviceMatcher::versionsMatch('V200R022C00SPC500', 'VRP (R) software, Version 5.170 (S5720 V200R022C00SPC500)', 'vrp') === true,
+    'DeviceMatcher::versionsMatch handles multi-vendor versions accurately and rejects 17.9.1 vs 17.9.10');
+
 // 7. Blade UI structural checks.
 $devBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');

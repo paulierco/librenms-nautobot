@@ -211,21 +211,73 @@ class NautobotClient
         return 'Nautobot HTTP '.$status;
     }
 
+    /** Allowed image MIME types for the media proxy (excludes SVG/HTML to prevent stored XSS). */
+    public const ALLOWED_IMAGE_MIMES = [
+        'image/png',
+        'image/jpeg',
+        'image/jpg',
+        'image/gif',
+        'image/webp',
+        'image/bmp',
+        'image/avif',
+    ];
+
+    /** Maximum image download size in bytes (8 MB). */
+    public const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
+
+    /** Classify a Nautobot HTTP status code into a structured UI error type. */
+    public static function classifyHttpError(int $status, ?string $error = null): string
+    {
+        if ($status === 0) {
+            return 'connection_failed';
+        }
+        if ($status === 401) {
+            return 'auth_failed';
+        }
+        if ($status === 403) {
+            return 'access_denied';
+        }
+        if ($status === 429) {
+            return 'rate_limited';
+        }
+        if ($status >= 500) {
+            return 'connection_failed';
+        }
+
+        return $error !== null && $error !== '' ? 'api_error' : 'none';
+    }
+
+    /** Human-readable label for a classified error type. */
+    public static function errorTypeLabel(string $errorType): string
+    {
+        return match ($errorType) {
+            'connection_failed' => 'Connection failed',
+            'auth_failed' => 'Authentication failed',
+            'access_denied' => 'Access denied',
+            'rate_limited' => 'Rate limited',
+            'incomplete' => 'Incomplete results',
+            default => 'API error',
+        };
+    }
+
     /**
      * Fetch a single page of a paginated Nautobot list endpoint, returning [] on 404 (app not installed)
-     * and explicitly reporting `next` URL and `truncated` flag.
+     * and explicitly reporting `next` URL, `truncated` flag, and classified `error_type`.
      *
      * @param array<string, mixed> $query
-     * @return array{available:bool,items:list<array<string,mixed>>,count:int,next:string|null,truncated:bool,error:string|null}
+     * @return array{available:bool,items:list<array<string,mixed>>,count:int,next:string|null,truncated:bool,error:string|null,error_type:string}
      */
     public function listPage(string $path, array $query = []): array
     {
         $res = $this->get($path, $query);
         if ($res['status'] === 404) {
-            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null];
+            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'not_found'];
         }
         if (! $res['ok'] || ! is_array($res['data'])) {
-            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => $res['error'] ?? 'Invalid response'];
+            $err = $res['error'] ?? 'Invalid response';
+            $errType = self::classifyHttpError((int) $res['status'], $err);
+
+            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => $err, 'error_type' => $errType];
         }
         $items = isset($res['data']['results']) && is_array($res['data']['results'])
             ? array_values(array_filter($res['data']['results'], 'is_array'))
@@ -243,6 +295,7 @@ class NautobotClient
             'next' => $next,
             'truncated' => $truncated,
             'error' => null,
+            'error_type' => 'none',
         ];
     }
 
@@ -284,6 +337,7 @@ class NautobotClient
                     'page' => $pageNum,
                     'truncated' => false,
                     'error' => $page['error'],
+                    'error_type' => $page['error_type'],
                 ];
 
                 return;
@@ -335,10 +389,10 @@ class NautobotClient
         foreach ($this->paginate($path, $query, $maxPages, $maxItems) as $page) {
             if (! $page['available']) {
                 if ($pages === 0) {
-                    return ['available' => false, 'items' => [], 'count' => 0, 'pages' => 0, 'truncated' => false, 'error' => $page['error']];
+                    return ['available' => false, 'items' => [], 'count' => 0, 'pages' => 0, 'truncated' => false, 'error' => $page['error'], 'error_type' => $page['error_type'] ?? 'api_error'];
                 }
                 // Partial failure mid-pagination: mark truncated & surface error.
-                return ['available' => true, 'items' => $all, 'count' => $totalCount, 'pages' => $pages, 'truncated' => true, 'error' => $page['error']];
+                return ['available' => true, 'items' => $all, 'count' => $totalCount, 'pages' => $pages, 'truncated' => true, 'error' => $page['error'], 'error_type' => $page['error_type'] ?? 'incomplete'];
             }
             $available = true;
             $pages = $page['page'];
@@ -362,11 +416,13 @@ class NautobotClient
             'pages' => $pages,
             'truncated' => $truncated,
             'error' => null,
+            'error_type' => $truncated ? 'incomplete' : 'none',
         ];
     }
 
     /**
-     * Parse a Nautobot pagination `next` URL into a same-origin path + query array (blocks off-origin SSRF).
+     * Parse a Nautobot pagination `next` URL into a same-origin path + query array
+     * (validates scheme, host, and effective port to prevent SSRF and HTTPS downgrade).
      *
      * @return array{path:string,query:array<string,mixed>}|null
      */
@@ -380,10 +436,8 @@ class NautobotClient
         if (! is_array($parsed) || empty($parsed['path'])) {
             return null;
         }
-        if (! empty($parsed['host'])) {
-            $baseHost = strtolower((string) parse_url($this->baseUrl, PHP_URL_HOST));
-            $nextHost = strtolower((string) $parsed['host']);
-            if ($baseHost !== '' && $baseHost !== $nextHost) {
+        if (! empty($parsed['host']) || ! empty($parsed['scheme'])) {
+            if (! self::matchesOrigin($this->baseUrl, $nextUrl)) {
                 return null;
             }
         }
@@ -396,6 +450,69 @@ class NautobotClient
             'path' => (string) $parsed['path'],
             'query' => $query,
         ];
+    }
+
+    /** Strictly compare scheme, host, and effective port (blocks HTTPS->HTTP downgrade & cross-port SSRF). */
+    public static function matchesOrigin(string $baseUrl, string $targetUrl): bool
+    {
+        $b = parse_url($baseUrl);
+        $t = parse_url($targetUrl);
+        if (! is_array($b) || ! is_array($t)) {
+            return false;
+        }
+        if (! empty($t['user']) || ! empty($t['pass'])) {
+            return false;
+        }
+        $bScheme = strtolower((string) ($b['scheme'] ?? ''));
+        $tScheme = strtolower((string) ($t['scheme'] ?? ''));
+        $bHost = strtolower((string) ($b['host'] ?? ''));
+        $tHost = strtolower((string) ($t['host'] ?? ''));
+        if ($bScheme === '' || $bHost === '' || $tScheme !== $bScheme || $tHost !== $bHost) {
+            return false;
+        }
+        $bPort = (int) ($b['port'] ?? ($bScheme === 'https' ? 443 : 80));
+        $tPort = (int) ($t['port'] ?? ($tScheme === 'https' ? 443 : 80));
+
+        return $bPort === $tPort;
+    }
+
+    /**
+     * Validate a Nautobot media URL or relative path: enforces same scheme/host/port,
+     * prevents HTTPS-to-HTTP downgrade, blocks path traversal, and restricts to Nautobot media paths.
+     *
+     * @return array{ok:bool,url:string,error:string|null}
+     */
+    public function validateMediaUrl(string $urlOrPath): array
+    {
+        $target = trim($urlOrPath);
+        if ($target === '') {
+            return ['ok' => false, 'url' => '', 'error' => 'Empty media URL'];
+        }
+
+        if (preg_match('/\A[a-z][a-z0-9+.-]*:/i', $target)) {
+            if (! self::matchesOrigin($this->baseUrl, $target)) {
+                return ['ok' => false, 'url' => '', 'error' => 'Off-origin, downgraded, or cross-port media URL blocked'];
+            }
+            $path = (string) (parse_url($target, PHP_URL_PATH) ?? '');
+            $fullUrl = $target;
+        } else {
+            if (str_starts_with($target, '//')) {
+                return ['ok' => false, 'url' => '', 'error' => 'Protocol-relative media URL blocked'];
+            }
+            $path = '/'.ltrim((string) (parse_url($target, PHP_URL_PATH) ?? ''), '/');
+            $fullUrl = $this->baseUrl.$path;
+        }
+
+        if (str_contains($path, '..') || str_contains($path, '\\')) {
+            return ['ok' => false, 'url' => '', 'error' => 'Invalid media path'];
+        }
+        $allowedPrefix = str_starts_with($path, '/media/')
+            || str_starts_with($path, '/api/extras/image-attachments/');
+        if (! $allowedPrefix) {
+            return ['ok' => false, 'url' => '', 'error' => 'Media path outside allowed Nautobot media prefixes'];
+        }
+
+        return ['ok' => true, 'url' => $fullUrl, 'error' => null];
     }
 
     /**
@@ -438,53 +555,73 @@ class NautobotClient
 
     /**
      * Fetch a binary media asset (e.g. Nautobot ImageAttachment) from the configured Nautobot host.
-     * Rejects off-origin URLs to prevent SSRF.
+     * Enforces strict scheme/host/port origin match, allowed media path, image MIME allowlist,
+     * disabled redirects, and streaming max-size cap (8 MB).
      *
      * @return array{ok:bool,status:int,body:string,content_type:string,error:string|null}
      */
-    public function getRaw(string $urlOrPath): array
+    public function getRaw(string $urlOrPath, int $maxBytes = self::MAX_MEDIA_BYTES): array
     {
         if (! $this->isConfigured()) {
             return ['ok' => false, 'status' => 0, 'body' => '', 'content_type' => '', 'error' => 'Not configured'];
         }
 
-        $target = trim($urlOrPath);
-        if (str_starts_with($target, 'http://') || str_starts_with($target, 'https://')) {
-            $baseHost = strtolower((string) parse_url($this->baseUrl, PHP_URL_HOST));
-            $targetHost = strtolower((string) parse_url($target, PHP_URL_HOST));
-            if ($baseHost === '' || $baseHost !== $targetHost) {
-                return ['ok' => false, 'status' => 403, 'body' => '', 'content_type' => '', 'error' => 'Off-origin media URL blocked'];
-            }
-            $url = $target;
-        } else {
-            $url = $this->baseUrl.'/'.ltrim($target, '/');
+        $check = $this->validateMediaUrl($urlOrPath);
+        if (! $check['ok']) {
+            return ['ok' => false, 'status' => 403, 'body' => '', 'content_type' => '', 'error' => $check['error']];
         }
+        $url = $check['url'];
 
         try {
             $resp = Http::timeout($this->timeout)
-                ->withOptions(['verify' => $this->verifySsl, 'allow_redirects' => false])
+                ->withOptions(['verify' => $this->verifySsl, 'allow_redirects' => false, 'stream' => true])
                 ->withHeaders(['Authorization' => 'Token '.$this->token])
                 ->get($url);
 
-            $ct = (string) ($resp->header('Content-Type') ?: 'application/octet-stream');
             if ($resp->status() >= 300 && $resp->status() < 400) {
                 return ['ok' => false, 'status' => 401, 'body' => '', 'content_type' => '', 'error' => 'Nautobot redirected media request to login'];
             }
-            if ($resp->ok()) {
-                if (str_contains(strtolower($ct), 'text/html')) {
-                    return ['ok' => false, 'status' => 401, 'body' => '', 'content_type' => '', 'error' => 'Nautobot returned HTML instead of image'];
-                }
-
-                return [
-                    'ok' => true,
-                    'status' => $resp->status(),
-                    'body' => $resp->body(),
-                    'content_type' => $ct,
-                    'error' => null,
-                ];
+            if (! $resp->ok()) {
+                return ['ok' => false, 'status' => $resp->status(), 'body' => '', 'content_type' => '', 'error' => 'HTTP '.$resp->status()];
             }
 
-            return ['ok' => false, 'status' => $resp->status(), 'body' => '', 'content_type' => '', 'error' => 'HTTP '.$resp->status()];
+            $rawCt = (string) ($resp->header('Content-Type') ?: '');
+            $mime = strtolower(trim(explode(';', $rawCt, 2)[0]));
+            if (! in_array($mime, self::ALLOWED_IMAGE_MIMES, true)) {
+                return ['ok' => false, 'status' => 415, 'body' => '', 'content_type' => '', 'error' => 'Unsupported media Content-Type: '.($mime ?: 'unknown')];
+            }
+
+            $contentLen = $resp->header('Content-Length');
+            if (is_numeric($contentLen) && (int) $contentLen > $maxBytes) {
+                return ['ok' => false, 'status' => 413, 'body' => '', 'content_type' => '', 'error' => 'Image exceeds maximum allowed size'];
+            }
+
+            // Stream response in 64 KB chunks so oversized payloads never exhaust PHP memory.
+            $stream = $resp->toPsrResponse()->getBody();
+            $body = '';
+            $readBytes = 0;
+            while (! $stream->eof()) {
+                $chunk = $stream->read(65536);
+                if ($chunk === '') {
+                    break;
+                }
+                $readBytes += strlen($chunk);
+                if ($readBytes > $maxBytes) {
+                    $stream->close();
+
+                    return ['ok' => false, 'status' => 413, 'body' => '', 'content_type' => '', 'error' => 'Image exceeds maximum allowed size'];
+                }
+                $body .= $chunk;
+            }
+            $stream->close();
+
+            return [
+                'ok' => true,
+                'status' => $resp->status(),
+                'body' => $body,
+                'content_type' => $mime,
+                'error' => null,
+            ];
         } catch (Throwable $e) {
             return ['ok' => false, 'status' => 0, 'body' => '', 'content_type' => '', 'error' => $e->getMessage()];
         }

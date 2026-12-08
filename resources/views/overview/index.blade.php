@@ -85,7 +85,7 @@
                 </div>
             @elseif(!$connected)
                 <div class="alert alert-danger" style="margin:0">
-                    <strong>Cannot connect to Nautobot ({{ $fleet['baseUrl'] ?? '' }}):</strong> {{ $fleet['error'] ?? 'Unknown error' }}
+                    <strong><i class="fa fa-exclamation-circle"></i> {{ $fleet['error_label'] ?? 'Connection failed' }} ({{ $fleet['baseUrl'] ?? '' }}):</strong> {{ $fleet['error'] ?? 'Unknown error' }}
                 </div>
             @else
                 @if(!empty($fleet['truncatedDatasets']))
