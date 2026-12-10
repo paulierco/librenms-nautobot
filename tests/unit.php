@@ -1097,4 +1097,7 @@ ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade
     && str_contains($settingsBlade, 'data-nautobot-settings') && str_contains($settingsBlade, 'Test Connection'),
     'Device tab, Port Cable tab, Fleet Overview, and Settings Blade templates contain all v0.4.0 sections');
 
+ok(str_contains($devBlade, 'data.optical_diagnostics') && ! str_contains($devBlade, 'json.optical_diagnostics'),
+    'Device tab trace handler references data.optical_diagnostics (not undefined json)');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

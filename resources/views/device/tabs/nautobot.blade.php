@@ -2946,8 +2946,8 @@
             if (hasIncomplete) {
                 html += '<div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>';
             }
-            if (json.optical_diagnostics) {
-                const od = json.optical_diagnostics;
+            if (data.optical_diagnostics) {
+                const od = data.optical_diagnostics;
                 const stCls = od.status === 'critical' ? 'label-danger' : (od.status === 'warning' ? 'label-warning' : 'label-success');
                 const fmtEnd = (e) => {
                     const parts = [];
