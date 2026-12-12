@@ -156,6 +156,23 @@
                     </div>
                 </div>
 
+                <div class="row" style="margin-top:6px">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-ownership-matrix">Configuration Ownership Matrix (JSON overrides, optional)</label>
+                            <textarea class="form-control" id="nb-ownership-matrix" name="ownership_matrix" rows="2" placeholder='{"device_role":"Nautobot","operational_status":"LibreNMS","configuration_history":"Oxidized"}'>{{ $settings['ownership_matrix'] ?? '' }}</textarea>
+                            <small class="text-muted">Defines authoritative source per attribute (prevents sync from overwriting intentional differences).</small>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-doc-weights">Documentation Completeness Weights (JSON, optional)</label>
+                            <textarea class="form-control" id="nb-doc-weights" name="doc_weights" rows="2" placeholder='{"device_identity":20,"rack_placement":15,"cable_documentation":25,"device_ownership":10,"lifecycle":10,"management_addressing":10,"compliance_information":10}'>{{ $settings['doc_weights'] ?? '' }}</textarea>
+                            <small class="text-muted">Custom category weights for Fleet &amp; Site Documentation Completeness Score.</small>
+                        </div>
+                    </div>
+                </div>
+
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                     <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save Settings</button>
                     <button type="button" class="btn btn-default" id="nb-test-btn"><i class="fa fa-plug"></i> Test Connection</button>

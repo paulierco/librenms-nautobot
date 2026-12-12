@@ -5382,6 +5382,65 @@ GQL;
             $sortedFacets[$fk] = $vals;
         }
 
+        // Weighted 7-category Documentation Completeness Assessment + Regional Rankings + Missing Mandatory Fields
+        $withOwner = 0;
+        $regionAgg = [];
+        foreach ($siteScores as &$ss) {
+            if ($ss['responsible'] !== '') {
+                $withOwner += $ss['device_count'];
+            }
+            $missing = [];
+            if ($ss['serial_pct'] < 100) {
+                $missing[] = 'Serial ('.(100 - $ss['serial_pct']).'% missing)';
+            }
+            if ($ss['ip_pct'] < 100) {
+                $missing[] = 'Mgmt IP ('.(100 - $ss['ip_pct']).'% missing)';
+            }
+            if ($ss['rack_pct'] < 100) {
+                $missing[] = 'Rack ('.(100 - $ss['rack_pct']).'% missing)';
+            }
+            if ($ss['responsible'] === '') {
+                $missing[] = 'Owner unassigned';
+            }
+            if ($ss['lifecycle_pct'] < 100) {
+                $missing[] = 'Lifecycle';
+            }
+            $ss['missing_fields'] = $missing;
+
+            $reg = $ss['region'] !== '' ? $ss['region'] : 'Unassigned';
+            if (! isset($regionAgg[$reg])) {
+                $regionAgg[$reg] = ['region' => $reg, 'sites' => 0, 'devices' => 0, 'score_sum' => 0];
+            }
+            $regionAgg[$reg]['sites']++;
+            $regionAgg[$reg]['devices'] += $ss['device_count'];
+            $regionAgg[$reg]['score_sum'] += $ss['score'];
+        }
+        unset($ss);
+
+        $regionalRankings = [];
+        foreach ($regionAgg as $ra) {
+            $avg = $ra['sites'] > 0 ? (int) round($ra['score_sum'] / $ra['sites']) : 0;
+            $regionalRankings[] = [
+                'region' => $ra['region'],
+                'sites' => $ra['sites'],
+                'devices' => $ra['devices'],
+                'score' => $avg,
+                'grade' => $avg >= 85 ? 'good' : ($avg >= 60 ? 'warn' : 'poor'),
+            ];
+        }
+        usort($regionalRankings, static fn (array $a, array $b): int => $b['score'] <=> $a['score'] ?: strcasecmp($a['region'], $b['region']));
+
+        $catCompletions = [
+            'device_identity' => (int) round(($quality['device_inventory'] + $quality['serial_numbers']) / 2),
+            'rack_placement' => $quality['rack_placement'],
+            'cable_documentation' => isset($meta['cableDocPct']) && is_numeric($meta['cableDocPct']) ? (int) $meta['cableDocPct'] : $quality['platform_software'],
+            'device_ownership' => $pct($withOwner, $nbTotal),
+            'lifecycle' => $quality['lifecycle_info'],
+            'management_addressing' => $quality['management_ips'],
+            'compliance_information' => isset($meta['compliancePct']) && is_numeric($meta['compliancePct']) ? (int) $meta['compliancePct'] : $quality['platform_software'],
+        ];
+        $weighted = DocumentationScoreStore::computeWeightedScore($catCompletions, SettingsStore::docWeights());
+
         return [
             'matchedCount' => $matchedCount,
             'ambiguousDevices' => $ambiguousDevices,
@@ -5391,6 +5450,14 @@ GQL;
             'quality' => $quality,
             'siteScores' => $siteScores,
             'facets' => $sortedFacets,
+            'docAssessment' => [
+                'overall' => $weighted['overall'],
+                'categories' => $weighted['categories'],
+                'regional_rankings' => $regionalRankings,
+                'monthly_progress' => DocumentationScoreStore::recordMonthlyProgress($weighted['overall']),
+                'exceptions' => DocumentationScoreStore::listExceptions(),
+                'ownership_matrix' => SettingsStore::ownershipMatrix(),
+            ],
         ];
     }
 

@@ -339,6 +339,126 @@
                     </div>
                 @endif
 
+                {{-- Weighted Documentation Completeness Assessment, Regional Rankings, Exceptions & Ownership Matrix --}}
+                @php
+                    $docAssess = is_array($audit['docAssessment'] ?? null) ? $audit['docAssessment'] : null;
+                    $docCats = is_array($docAssess['categories'] ?? null) ? $docAssess['categories'] : [];
+                    $regRanks = is_array($docAssess['regional_rankings'] ?? null) ? $docAssess['regional_rankings'] : [];
+                    $docMonthly = is_array($docAssess['monthly_progress'] ?? null) ? $docAssess['monthly_progress'] : [];
+                    $docExc = is_array($docAssess['exceptions'] ?? null) ? $docAssess['exceptions'] : ['all' => [], 'active_count' => 0, 'expiring_count' => 0, 'expired_count' => 0];
+                    $ownMatrix = is_array($docAssess['ownership_matrix'] ?? null) ? $docAssess['ownership_matrix'] : [];
+                @endphp
+                @if($docAssess !== null)
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(340px, 1fr));gap:14px;margin:14px 0 18px">
+                        <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                                <strong style="font-size:13px"><i class="fa fa-check-square-o"></i> Documentation Completeness Score</strong>
+                                <span class="label {{ ($docAssess['overall'] ?? 0) >= 85 ? 'label-success' : (($docAssess['overall'] ?? 0) >= 60 ? 'label-warning' : 'label-danger') }}" style="font-size:12px">{{ (int) ($docAssess['overall'] ?? 0) }}%</span>
+                            </div>
+                            <table class="table table-condensed table-striped" style="font-size:12px;margin:0">
+                                <thead><tr><th>Category</th><th class="text-right">Weight</th><th class="text-right">Completion</th></tr></thead>
+                                <tbody>
+                                    @foreach($docCats as $dc)
+                                        <tr>
+                                            <td>{{ $dc['label'] }}</td>
+                                            <td class="text-right text-muted">{{ $dc['weight'] }}%</td>
+                                            <td class="text-right"><strong>{{ $dc['completion'] }}%</strong></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                            @if(count($docMonthly) > 0)
+                                <div style="margin-top:8px;font-size:11px;color:var(--nb-muted)">
+                                    <strong>Monthly Progress:</strong>
+                                    @foreach($docMonthly as $mp)
+                                        <span class="label label-default" style="margin-right:4px">{{ $mp['month'] }}: {{ $mp['score'] }}%</span>
+                                    @endforeach
+                                </div>
+                            @endif
+                        </div>
+
+                        <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                            <strong style="font-size:13px;display:block;margin-bottom:8px"><i class="fa fa-globe"></i> Regional Rankings &amp; Accepted Exceptions</strong>
+                            @if(count($regRanks) > 0)
+                                <table class="table table-condensed table-striped" style="font-size:12px;margin-bottom:10px">
+                                    <thead><tr><th>#</th><th>Region</th><th class="text-right">Sites</th><th class="text-right">Devices</th><th class="text-right">Avg Score</th></tr></thead>
+                                    <tbody>
+                                        @foreach($regRanks as $idx => $rr)
+                                            <tr>
+                                                <td>{{ $idx + 1 }}</td>
+                                                <td><strong>{{ $rr['region'] }}</strong></td>
+                                                <td class="text-right">{{ $rr['sites'] }}</td>
+                                                <td class="text-right">{{ $rr['devices'] }}</td>
+                                                <td class="text-right"><strong>{{ $rr['score'] }}%</strong></td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            @endif
+                            <div style="font-size:11px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                                <span>
+                                    <strong>Exceptions:</strong>
+                                    <span class="label label-info">{{ (int) ($docExc['active_count'] ?? 0) }} active</span>
+                                    <span class="label label-warning">{{ (int) ($docExc['expiring_count'] ?? 0) }} expiring ≤30d</span>
+                                    @if((int) ($docExc['expired_count'] ?? 0) > 0)
+                                        <span class="label label-danger">{{ (int) $docExc['expired_count'] }} expired</span>
+                                    @endif
+                                </span>
+                                @if(!empty($isAdmin))
+                                    <button type="button" class="btn btn-default btn-xs" id="nb-open-exc-form"><i class="fa fa-plus"></i> Add Exception</button>
+                                @endif
+                            </div>
+                            @if(!empty($isAdmin))
+                                <div id="nb-exc-form" hidden style="padding:8px;border:1px solid var(--nb-border);border-radius:6px;margin-bottom:8px;font-size:11px">
+                                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
+                                        <input type="text" class="form-control input-sm" id="nb-exc-target" placeholder="Site or Device (e.g. Lab-Switch-01)">
+                                        <input type="text" class="form-control input-sm" id="nb-exc-cat" placeholder="Category (e.g. Rack placement)">
+                                        <input type="text" class="form-control input-sm" id="nb-exc-reason" placeholder="Reason (e.g. Temporary lab bench)">
+                                        <input type="date" class="form-control input-sm" id="nb-exc-exp" title="Expiration date">
+                                    </div>
+                                    <button type="button" class="btn btn-primary btn-xs" id="nb-exc-save">Save Exception</button>
+                                </div>
+                            @endif
+                            @if(!empty($docExc['all']))
+                                <div style="max-height:140px;overflow:auto">
+                                    <table class="table table-condensed" style="font-size:11px;margin:0">
+                                        <thead><tr><th>Target</th><th>Category / Reason</th><th>Expires</th>@if(!empty($isAdmin))<th></th>@endif</tr></thead>
+                                        <tbody>
+                                            @foreach($docExc['all'] as $ex)
+                                                <tr>
+                                                    <td><strong>{{ $ex['target'] }}</strong><br><small class="text-muted">{{ $ex['owner'] }}</small></td>
+                                                    <td>{{ $ex['category'] }}: {{ $ex['reason'] }}</td>
+                                                    <td class="text-nowrap">
+                                                        <span class="label {{ ($ex['status'] ?? '') === 'expired' ? 'label-danger' : (($ex['status'] ?? '') === 'expiring' ? 'label-warning' : 'label-default') }}">{{ $ex['expires_at'] ?: 'No expiry' }}</span>
+                                                    </td>
+                                                    @if(!empty($isAdmin))
+                                                        <td class="text-right"><button type="button" class="btn btn-link btn-xs text-danger" data-nb-del-exc="{{ $ex['id'] }}"><i class="fa fa-times"></i></button></td>
+                                                    @endif
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            @endif
+                        </div>
+
+                        <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                            <strong style="font-size:13px;display:block;margin-bottom:8px"><i class="fa fa-sitemap"></i> Configuration Ownership Matrix</strong>
+                            <table class="table table-condensed table-striped" style="font-size:12px;margin:0">
+                                <thead><tr><th>Attribute</th><th class="text-right">Authoritative Source</th></tr></thead>
+                                <tbody>
+                                    @foreach($ownMatrix as $om)
+                                        <tr>
+                                            <td>{{ $om['label'] }}</td>
+                                            <td class="text-right"><span class="label label-default">{{ $om['owner'] }}</span></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                @endif
+
                 {{-- Sync & Drift Audit Report --}}
                 @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0 || count($ambiguousDevices) > 0)
                     <h4 style="font-size:14px;font-weight:650;margin-top:6px"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
@@ -871,6 +991,39 @@
     });
     renderPresets('');
     applyFleetFilters();
+
+    // Accepted Documentation Exceptions (Add / Delete)
+    document.getElementById('nb-open-exc-form')?.addEventListener('click', () => {
+        const f = document.getElementById('nb-exc-form');
+        if (f) f.hidden = !f.hidden;
+    });
+    document.getElementById('nb-exc-save')?.addEventListener('click', async () => {
+        const target = (document.getElementById('nb-exc-target')?.value || '').trim();
+        const reason = (document.getElementById('nb-exc-reason')?.value || '').trim();
+        if (!target || !reason) { alert('Target and reason are required.'); return; }
+        const resp = await fetch(@json(route('nautobot.exception.add')), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+            body: JSON.stringify({
+                target,
+                category: (document.getElementById('nb-exc-cat')?.value || 'General').trim(),
+                reason,
+                expires_at: (document.getElementById('nb-exc-exp')?.value || '').trim(),
+            }),
+        });
+        if (resp.ok) window.location.reload();
+    });
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-nb-del-exc]') : null;
+        if (!btn) return;
+        const id = btn.dataset.nbDelExc;
+        if (!id || !confirm('Remove this documentation exception?')) return;
+        const resp = await fetch(@json(url('/plugin/nautobot/exception')) + '/' + encodeURIComponent(id), {
+            method: 'DELETE',
+            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+        });
+        if (resp.ok) window.location.reload();
+    });
 
     // 4.2 Firmware Upgrade Campaign live filter + CSV export
     function applyFwCampaign() {

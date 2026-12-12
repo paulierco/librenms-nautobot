@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/SettingsStore.php';
+require_once __DIR__.'/../src/Services/DocumentationScoreStore.php';
 require_once __DIR__.'/../src/Services/NautobotClient.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/NautobotDataService.php';
@@ -1204,5 +1205,47 @@ ok(str_contains($rmaNote, 'Old serial: OLD123')
     && str_contains($rmaNote, 'Existing cable relationships preserved: 8')
     && str_contains($rmaNote, 'Interface mapping changes: Uplink 1/1/49 -> 1/1/50'),
     'NautobotDataService::buildHardwareReplacementNote preserves all 9 RMA/replacement history fields');
+
+// 13a: Configurable Configuration Ownership Matrix (default + custom override).
+$GLOBALS['nb_cfg']['nautobot.ownership_matrix'] = '{"operational_status":"LibreNMS (Polled)","execution_status":"AWX"}';
+SettingsStore::clearMemo();
+$ownMat = SettingsStore::ownershipMatrix();
+$ownMap = [];
+foreach ($ownMat as $row) { $ownMap[$row['key']] = $row['owner']; }
+ok(count($ownMat) === 10
+    && $ownMap['device_role'] === 'Nautobot'
+    && $ownMap['configuration_history'] === 'Oxidized'
+    && $ownMap['operational_status'] === 'LibreNMS (Polled)'
+    && $ownMap['execution_status'] === 'AWX',
+    'SettingsStore::ownershipMatrix provides 10-attribute default ownership matrix with configurable overrides');
+$GLOBALS['nb_cfg']['nautobot.ownership_matrix'] = '';
+SettingsStore::clearMemo();
+
+// 13b: Weighted 7-category Documentation Completeness Score, monthly progress & expiring exceptions.
+require_once __DIR__.'/../src/Services/DocumentationScoreStore.php';
+$wScore = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::computeWeightedScore([
+    'device_identity' => 98,
+    'rack_placement' => 86,
+    'cable_documentation' => 61,
+    'device_ownership' => 90,
+    'lifecycle' => 78,
+    'management_addressing' => 100,
+    'compliance_information' => 82,
+]);
+// 98*.2 + 86*.15 + 61*.25 + 90*.1 + 78*.1 + 100*.1 + 82*.1 = 19.6+12.9+15.25+9+7.8+10+8.2 = 82.75 -> 83
+$tmpDoc = sys_get_temp_dir().'/nb-test-docscore-'.getmypid().'.json';
+@unlink($tmpDoc);
+$mProg = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress($wScore['overall'], '2026-12', $tmpDoc);
+$ex1 = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::addException(['target' => 'lab-sw01', 'category' => 'Rack placement', 'reason' => 'Bench test', 'owner' => 'alice', 'expires_at' => '2026-12-25'], $tmpDoc);
+$ex2 = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::addException(['target' => 'old-sw02', 'category' => 'Lifecycle', 'reason' => 'Decomm soon', 'owner' => 'bob', 'expires_at' => '2026-11-01'], $tmpDoc);
+$exList = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::listExceptions('2026-12-12', $tmpDoc);
+ok($wScore['overall'] === 83
+    && count($wScore['categories']) === 7
+    && count($mProg) === 1 && $mProg[0]['score'] === 83
+    && $exList['expiring_count'] === 1
+    && $exList['expired_count'] === 1
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::removeException($ex1['id'], $tmpDoc) === true,
+    'DocumentationScoreStore computes weighted 7-category score, tracks monthly progress, and classifies expiring/expired exceptions');
+@unlink($tmpDoc);
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

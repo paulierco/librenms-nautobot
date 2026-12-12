@@ -28,6 +28,12 @@ return [
     // Optional JSON status reconciliation matrix mapping lowercase Nautobot status -> 'ok'|'info'|'warning'|'danger' when LibreNMS sees device UP.
     'status_matrix' => (string) env('NAUTOBOT_STATUS_MATRIX', ''),
 
+    // Optional JSON Configuration Ownership Matrix defining which system is authoritative per attribute.
+    'ownership_matrix' => (string) env('NAUTOBOT_OWNERSHIP_MATRIX', ''),
+
+    // Optional JSON Documentation Completeness category weights (device_identity, rack_placement, cable_documentation, device_ownership, lifecycle, management_addressing, compliance_information).
+    'doc_weights' => (string) env('NAUTOBOT_DOC_WEIGHTS', ''),
+
     // Optional external deep-link templates for Device 360° bar ({hostname}, {short_hostname}, {ip}, {serial}, {device_id}, {nautobot_id}).
     'servicenow_url' => (string) env('NAUTOBOT_SERVICENOW_URL', ''),
     'ai_url' => (string) env('NAUTOBOT_AI_URL', ''),

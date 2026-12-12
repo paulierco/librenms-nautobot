@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 
@@ -114,5 +115,44 @@ final class NautobotOverviewController
         } catch (\Throwable $e) {
             return response()->json(['ok' => false, 'message' => $e->getMessage()], 500);
         }
+    }
+
+    /** Record an accepted documentation exception (admin only). */
+    public function addException(Request $request): JsonResponse
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()), 403);
+
+        $target = trim((string) $request->input('target', ''));
+        $reason = trim((string) $request->input('reason', ''));
+        if ($target === '' || $reason === '') {
+            return response()->json(['ok' => false, 'message' => 'Target device/site and reason are required.'], 422);
+        }
+        $entry = DocumentationScoreStore::addException([
+            'target' => $target,
+            'category' => (string) $request->input('category', 'General'),
+            'reason' => $reason,
+            'owner' => trim((string) $request->input('owner', '')) ?: (string) ($request->user()->username ?? 'admin'),
+            'expires_at' => (string) $request->input('expires_at', ''),
+        ]);
+        try {
+            Cache::forget('nautobot.fleet.overview');
+        } catch (\Throwable) {
+        }
+
+        return response()->json(['ok' => true, 'exception' => $entry]);
+    }
+
+    /** Remove an accepted documentation exception (admin only). */
+    public function removeException(string $exceptionId, Request $request): JsonResponse
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()), 403);
+
+        $removed = DocumentationScoreStore::removeException($exceptionId);
+        try {
+            Cache::forget('nautobot.fleet.overview');
+        } catch (\Throwable) {
+        }
+
+        return response()->json(['ok' => $removed], $removed ? 200 : 404);
     }
 }

@@ -158,6 +158,13 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/nautobot/add-device', [NautobotOverviewController::class, 'addDevice'])
         ->name('nautobot.add.device');
 
+    Route::post('/plugin/nautobot/exception', [NautobotOverviewController::class, 'addException'])
+        ->name('nautobot.exception.add');
+
+    Route::delete('/plugin/nautobot/exception/{exceptionId}', [NautobotOverviewController::class, 'removeException'])
+        ->where('exceptionId', 'exc-[a-f0-9]{8}')
+        ->name('nautobot.exception.remove');
+
     Route::get('/plugin/nautobot/settings', [NautobotSettingsController::class, 'show'])
         ->name('nautobot.settings');
 

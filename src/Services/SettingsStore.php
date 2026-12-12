@@ -38,6 +38,8 @@ final class SettingsStore
             'verify_ssl' => (bool) config('nautobot.verify_ssl', true),
             'ca_bundle' => trim((string) config('nautobot.ca_bundle', '')),
             'webhook_secret' => trim((string) config('nautobot.webhook_secret', '')),
+            'ownership_matrix' => (string) config('nautobot.ownership_matrix', ''),
+            'doc_weights' => (string) config('nautobot.doc_weights', ''),
             'timeout' => (int) config('nautobot.timeout', 8),
             'cache_ttl' => (int) config('nautobot.cache_ttl', 60),
             'use_graphql' => (bool) config('nautobot.use_graphql', false),
@@ -137,7 +139,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'webhook_secret'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'webhook_secret', 'ownership_matrix', 'doc_weights'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -217,6 +219,12 @@ final class SettingsStore
             if (array_key_exists('webhook_secret', $input)) {
                 $next['webhook_secret'] = trim((string) $input['webhook_secret']);
             }
+            if (array_key_exists('ownership_matrix', $input)) {
+                $next['ownership_matrix'] = trim((string) $input['ownership_matrix']);
+            }
+            if (array_key_exists('doc_weights', $input)) {
+                $next['doc_weights'] = trim((string) $input['doc_weights']);
+            }
 
             if (! empty($input['clear_token'])) {
                 unset($next['token_encrypted']);
@@ -243,6 +251,65 @@ final class SettingsStore
     public static function clearMemo(): void
     {
         self::$memo = null;
+    }
+
+    /** Default Configuration Ownership Matrix defining the authoritative system per attribute. */
+    public const DEFAULT_OWNERSHIP_MATRIX = [
+        'device_role' => ['label' => 'Device role', 'owner' => 'Nautobot'],
+        'physical_rack' => ['label' => 'Physical rack', 'owner' => 'Nautobot'],
+        'operational_status' => ['label' => 'Operational status', 'owner' => 'LibreNMS'],
+        'observed_firmware' => ['label' => 'Observed firmware', 'owner' => 'LibreNMS'],
+        'approved_firmware' => ['label' => 'Approved firmware', 'owner' => 'Nautobot'],
+        'physical_cable_documentation' => ['label' => 'Physical cable documentation', 'owner' => 'Nautobot'],
+        'discovered_neighbor' => ['label' => 'Discovered neighbor', 'owner' => 'LibreNMS'],
+        'configuration_history' => ['label' => 'Configuration history', 'owner' => 'Oxidized'],
+        'intended_configuration' => ['label' => 'Intended configuration', 'owner' => 'Nautobot / Git'],
+        'execution_status' => ['label' => 'Execution status', 'owner' => 'Semaphore'],
+    ];
+
+    /**
+     * Return the effective Configuration Ownership Matrix (merging optional JSON overrides).
+     *
+     * @return list<array{key:string,label:string,owner:string}>
+     */
+    public static function ownershipMatrix(): array
+    {
+        $raw = trim((string) self::get('ownership_matrix', ''));
+        $overrides = $raw !== '' ? json_decode($raw, true) : null;
+        if (! is_array($overrides)) {
+            $overrides = [];
+        }
+
+        $out = [];
+        foreach (self::DEFAULT_OWNERSHIP_MATRIX as $key => $meta) {
+            $owner = isset($overrides[$key]) && is_string($overrides[$key]) && trim($overrides[$key]) !== ''
+                ? trim($overrides[$key])
+                : $meta['owner'];
+            $out[] = ['key' => $key, 'label' => $meta['label'], 'owner' => $owner];
+        }
+
+        return $out;
+    }
+
+    /** Parse custom Documentation Completeness category weights (returns null when using defaults). @return array<string,int>|null */
+    public static function docWeights(): ?array
+    {
+        $raw = trim((string) self::get('doc_weights', ''));
+        if ($raw === '') {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            return null;
+        }
+        $out = [];
+        foreach ($decoded as $k => $v) {
+            if (is_string($k) && is_numeric($v)) {
+                $out[$k] = max(0, (int) $v);
+            }
+        }
+
+        return $out !== [] ? $out : null;
     }
 
     /**

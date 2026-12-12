@@ -1,0 +1,224 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\Nautobot\Services;
+
+use Throwable;
+
+/**
+ * Zero-migration persistence (`storage/app/nautobot-metrics/doc-score.json`) for:
+ * - Monthly fleet documentation completeness progress (`YYYY-MM` -> score %).
+ * - Accepted documentation exceptions with owner and expiration date (flagging expiring <= 30d).
+ */
+final class DocumentationScoreStore
+{
+    /** Default 7-category documentation completeness weights (sum = 100). */
+    public const DEFAULT_WEIGHTS = [
+        'device_identity' => ['label' => 'Device identity', 'weight' => 20],
+        'rack_placement' => ['label' => 'Rack placement', 'weight' => 15],
+        'cable_documentation' => ['label' => 'Cable documentation', 'weight' => 25],
+        'device_ownership' => ['label' => 'Device ownership', 'weight' => 10],
+        'lifecycle' => ['label' => 'Lifecycle', 'weight' => 10],
+        'management_addressing' => ['label' => 'Management addressing', 'weight' => 10],
+        'compliance_information' => ['label' => 'Compliance information', 'weight' => 10],
+    ];
+
+    /**
+     * Compute weighted documentation completeness score from category completion percentages (0-100).
+     *
+     * @param array<string, int|float> $completions Map of category key => completion % (0..100)
+     * @param array<string, int>|null  $customWeights Optional custom weight overrides
+     * @return array{overall:int,categories:list<array{key:string,label:string,weight:int,completion:int}>}
+     */
+    public static function computeWeightedScore(array $completions, ?array $customWeights = null): array
+    {
+        $rows = [];
+        $weightSum = 0;
+        $weightedTotal = 0.0;
+
+        foreach (self::DEFAULT_WEIGHTS as $key => $meta) {
+            $w = ($customWeights !== null && isset($customWeights[$key]) && is_numeric($customWeights[$key]))
+                ? max(0, (int) $customWeights[$key])
+                : $meta['weight'];
+            $pct = max(0, min(100, (int) round((float) ($completions[$key] ?? 0))));
+            $rows[] = [
+                'key' => $key,
+                'label' => $meta['label'],
+                'weight' => $w,
+                'completion' => $pct,
+            ];
+            $weightSum += $w;
+            $weightedTotal += $pct * $w;
+        }
+
+        $overall = $weightSum > 0 ? (int) round($weightedTotal / $weightSum) : 0;
+
+        return [
+            'overall' => $overall,
+            'categories' => $rows,
+        ];
+    }
+
+    /** Record the current month's overall documentation completeness snapshot and return up to 12 months. @return list<array{month:string,score:int}> */
+    public static function recordMonthlyProgress(int $score, ?string $month = null, ?string $pathOverride = null): array
+    {
+        $m = $month ?? gmdate('Y-m');
+        $state = self::load($pathOverride);
+        $monthly = is_array($state['monthly'] ?? null) ? $state['monthly'] : [];
+        $monthly[$m] = max(0, min(100, $score));
+        ksort($monthly);
+        if (count($monthly) > 12) {
+            $monthly = array_slice($monthly, -12, null, true);
+        }
+        $state['monthly'] = $monthly;
+        self::save($state, $pathOverride);
+
+        $out = [];
+        foreach ($monthly as $ym => $val) {
+            $out[] = ['month' => (string) $ym, 'score' => (int) $val];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Add an accepted documentation exception (e.g. legacy unmanaged device without rack or serial).
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function addException(array $input, ?string $pathOverride = null): array
+    {
+        $state = self::load($pathOverride);
+        $list = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
+        $id = 'exc-'.substr(md5(uniqid('', true)), 0, 8);
+        $entry = [
+            'id' => $id,
+            'target' => trim((string) ($input['target'] ?? '')),
+            'category' => trim((string) ($input['category'] ?? 'General')),
+            'reason' => trim((string) ($input['reason'] ?? '')),
+            'owner' => trim((string) ($input['owner'] ?? '')),
+            'expires_at' => trim((string) ($input['expires_at'] ?? '')),
+            'created_at' => gmdate('Y-m-d'),
+        ];
+        $list[] = $entry;
+        $state['exceptions'] = $list;
+        self::save($state, $pathOverride);
+
+        return $entry;
+    }
+
+    public static function removeException(string $id, ?string $pathOverride = null): bool
+    {
+        $state = self::load($pathOverride);
+        $list = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
+        $next = array_values(array_filter($list, static fn (array $e): bool => (string) ($e['id'] ?? '') !== $id));
+        if (count($next) === count($list)) {
+            return false;
+        }
+        $state['exceptions'] = $next;
+        self::save($state, $pathOverride);
+
+        return true;
+    }
+
+    /**
+     * Return all accepted exceptions classified as active, expiring (<= 30 days), or expired.
+     *
+     * @return array{all:list<array<string,mixed>>,active_count:int,expiring_count:int,expired_count:int}
+     */
+    public static function listExceptions(?string $todayYmd = null, ?string $pathOverride = null): array
+    {
+        $state = self::load($pathOverride);
+        $raw = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
+        $todayTs = strtotime($todayYmd ?? gmdate('Y-m-d')) ?: time();
+
+        $all = [];
+        $active = 0;
+        $expiring = 0;
+        $expired = 0;
+
+        foreach ($raw as $e) {
+            if (! is_array($e)) {
+                continue;
+            }
+            $exp = trim((string) ($e['expires_at'] ?? ''));
+            $status = 'active';
+            $daysLeft = null;
+            if ($exp !== '' && ($ts = strtotime($exp)) !== false) {
+                $daysLeft = (int) floor(($ts - $todayTs) / 86400);
+                if ($daysLeft < 0) {
+                    $status = 'expired';
+                    $expired++;
+                } elseif ($daysLeft <= 30) {
+                    $status = 'expiring';
+                    $expiring++;
+                } else {
+                    $active++;
+                }
+            } else {
+                $active++;
+            }
+            $e['status'] = $status;
+            $e['days_left'] = $daysLeft;
+            $all[] = $e;
+        }
+
+        return [
+            'all' => $all,
+            'active_count' => $active,
+            'expiring_count' => $expiring,
+            'expired_count' => $expired,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private static function load(?string $pathOverride = null): array
+    {
+        $path = $pathOverride ?? self::defaultPath();
+        if ($path === '' || ! is_file($path)) {
+            return [];
+        }
+        try {
+            $raw = @file_get_contents($path);
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+
+            return is_array($decoded) ? $decoded : [];
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /** @param array<string, mixed> $state */
+    private static function save(array $state, ?string $pathOverride = null): void
+    {
+        $path = $pathOverride ?? self::defaultPath();
+        if ($path === '') {
+            return;
+        }
+        try {
+            $dir = dirname($path);
+            if (! is_dir($dir)) {
+                @mkdir($dir, 0750, true);
+            }
+            $json = json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if (is_string($json)) {
+                @file_put_contents($path, $json, LOCK_EX);
+            }
+        } catch (Throwable) {
+        }
+    }
+
+    private static function defaultPath(): string
+    {
+        if (function_exists('storage_path')) {
+            try {
+                return storage_path('app/nautobot-metrics/doc-score.json');
+            } catch (Throwable) {
+            }
+        }
+
+        return '';
+    }
+}

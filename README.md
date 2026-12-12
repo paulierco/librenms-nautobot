@@ -27,7 +27,7 @@
 
 ---
 
-## Feature List (`v1.22.0`)
+## Feature List (`v1.23.0`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -82,7 +82,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.22.0
+./lnms plugin:add community/librenms-nautobot 1.23.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
