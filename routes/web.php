@@ -165,6 +165,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('exceptionId', 'exc-[a-f0-9]{8}')
         ->name('nautobot.exception.remove');
 
+    Route::post('/plugin/nautobot/queue/approve', [NautobotOverviewController::class, 'approveQueueBatch'])
+        ->name('nautobot.queue.approve');
+
     Route::get('/plugin/nautobot/settings', [NautobotSettingsController::class, 'show'])
         ->name('nautobot.settings');
 

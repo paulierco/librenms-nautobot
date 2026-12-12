@@ -459,6 +459,115 @@
                     </div>
                 @endif
 
+                {{-- Centralized Bulk Reconciliation Work Queue (10,000-device scale) --}}
+                @php
+                    $recQueue = is_array($audit['reconciliationQueue'] ?? null) ? $audit['reconciliationQueue'] : ['batches' => [], 'total_items' => 0, 'regions' => [], 'approval_history' => []];
+                @endphp
+                @if(!empty($recQueue['batches']))
+                    <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px" id="nb-rec-queue">
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+                            <div>
+                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ (int) ($recQueue['total_items'] ?? 0) }} items across {{ count($recQueue['batches']) }} batches)</strong>
+                            </div>
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                                <select class="form-control input-sm" id="nb-queue-region" style="width:auto">
+                                    <option value="">All Regions (Ownership)</option>
+                                    @foreach(($recQueue['regions'] ?? []) as $qReg)
+                                        <option value="{{ $qReg }}">{{ $qReg }}</option>
+                                    @endforeach
+                                </select>
+                                <button type="button" class="btn btn-default btn-xs" id="nb-queue-export-all"><i class="fa fa-download"></i> Export Full Queue CSV</button>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                <thead>
+                                    <tr>
+                                        <th>Issue</th>
+                                        <th class="text-right">Devices</th>
+                                        <th>Confidence</th>
+                                        <th>Regional Ownership</th>
+                                        <th class="text-right">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach($recQueue['batches'] as $qb)
+                                        @php
+                                            $qConf = (string) ($qb['confidence'] ?? 'Unknown');
+                                            $qCls = $qConf === 'High' ? 'label-success' : ($qConf === 'Medium' ? 'label-warning' : ($qConf === 'Low' ? 'label-danger' : 'label-default'));
+                                            $regParts = [];
+                                            foreach (($qb['regions'] ?? []) as $rName => $rCnt) {
+                                                $regParts[] = $rName.': '.$rCnt;
+                                            }
+                                        @endphp
+                                        <tr data-nb-q-batch="{{ $qb['key'] }}" data-nb-q-regions="{{ json_encode($qb['regions'] ?? []) }}">
+                                            <td><strong>{{ $qb['issue'] }}</strong></td>
+                                            <td class="text-right"><strong data-nb-q-count>{{ (int) $qb['count'] }}</strong></td>
+                                            <td><span class="label {{ $qCls }}" style="font-size:10px">{{ $qConf }}</span></td>
+                                            <td style="font-size:11px;color:var(--nb-muted)">{{ implode(' · ', array_slice($regParts, 0, 4)) ?: '—' }}</td>
+                                            <td class="text-right text-nowrap">
+                                                <button type="button" class="btn btn-primary btn-xs" data-nb-q-preview="{{ $qb['key'] }}">{{ $qb['action_label'] }}</button>
+                                                <button type="button" class="btn btn-default btn-xs" data-nb-q-csv="{{ $qb['key'] }}" title="Export batch CSV"><i class="fa fa-download"></i></button>
+                                                @if(!empty($isAdmin))
+                                                    <button type="button" class="btn btn-success btn-xs" data-nb-q-approve="{{ $qb['key'] }}" data-nb-q-issue="{{ $qb['issue'] }}" title="Approve batch & record in audit history"><i class="fa fa-check"></i> Approve</button>
+                                                @endif
+                                            </td>
+                                        </tr>
+                                        <tr data-nb-q-drawer="{{ $qb['key'] }}" hidden>
+                                            <td colspan="5" style="background:rgba(128,128,128,.05);padding:10px">
+                                                <div style="font-size:11px;margin-bottom:6px"><strong>Preview Changes — {{ $qb['issue'] }}</strong> (showing up to {{ count($qb['items']) }} items)</div>
+                                                <div style="max-height:220px;overflow:auto">
+                                                    <table class="table table-condensed" style="font-size:11px;margin:0">
+                                                        <thead><tr><th>Device / Target</th><th>Site</th><th>Region</th><th>Owner</th><th>Current State</th><th>Proposed Change</th></tr></thead>
+                                                        <tbody>
+                                                            @foreach($qb['items'] as $qi)
+                                                                <tr data-nb-q-item data-region="{{ $qi['region'] }}">
+                                                                    <td>
+                                                                        @if(!empty($qi['url']))
+                                                                            <a href="{{ str_starts_with($qi['url'], 'http') ? $qi['url'] : url($qi['url']) }}" target="_blank" rel="noopener"><strong>{{ $qi['device'] }}</strong> ↗</a>
+                                                                        @else
+                                                                            <strong>{{ $qi['device'] }}</strong>
+                                                                        @endif
+                                                                    </td>
+                                                                    <td>{{ $qi['site'] ?: '—' }}</td>
+                                                                    <td>{{ $qi['region'] }}</td>
+                                                                    <td>{{ $qi['owner'] ?: '—' }}</td>
+                                                                    <td><code>{{ $qi['current'] }}</code></td>
+                                                                    <td>{{ $qi['proposed'] }}</td>
+                                                                </tr>
+                                                            @endforeach
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                        @if(!empty($recQueue['approval_history']))
+                            <div style="margin-top:10px;border-top:1px solid var(--nb-border);padding-top:8px">
+                                <strong style="font-size:11px;color:var(--nb-muted);display:block;margin-bottom:4px">Recent Batch Approval History</strong>
+                                <div style="max-height:110px;overflow:auto">
+                                    <table class="table table-condensed" style="font-size:11px;margin:0">
+                                        <thead><tr><th>Time (UTC)</th><th>Approver</th><th>Batch</th><th>Details</th></tr></thead>
+                                        <tbody>
+                                            @foreach($recQueue['approval_history'] as $ah)
+                                                <tr>
+                                                    <td class="text-nowrap">{{ $ah['timestamp'] ?? '—' }}</td>
+                                                    <td><strong>{{ $ah['username'] ?? 'admin' }}</strong></td>
+                                                    <td><code>{{ $ah['object_uuid'] ?? '' }}</code></td>
+                                                    <td>{{ $ah['message'] ?? '' }}</td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        @endif
+                    </div>
+                @endif
+
                 {{-- Sync & Drift Audit Report --}}
                 @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0 || count($ambiguousDevices) > 0)
                     <h4 style="font-size:14px;font-weight:650;margin-top:6px"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
@@ -1023,6 +1132,84 @@
             headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
         });
         if (resp.ok) window.location.reload();
+    });
+
+    // Bulk Reconciliation Work Queue: Regional filter, Preview drawer, CSV export & Batch approval
+    const qRoot = document.getElementById('nb-rec-queue');
+    const qRegSel = document.getElementById('nb-queue-region');
+    function filterQueueByRegion() {
+        if (!qRoot || !qRegSel) return;
+        const reg = (qRegSel.value || '').trim();
+        qRoot.querySelectorAll('[data-nb-q-batch]').forEach((row) => {
+            let map = {};
+            try { map = JSON.parse(row.dataset.nbQRegions || '{}') || {}; } catch (e) {}
+            const cnt = reg === '' ? Object.values(map).reduce((a, b) => a + Number(b || 0), 0) : Number(map[reg] || 0);
+            const cntEl = row.querySelector('[data-nb-q-count]');
+            if (cntEl) cntEl.textContent = String(cnt);
+            row.style.display = cnt > 0 ? '' : 'none';
+            const drawer = qRoot.querySelector('[data-nb-q-drawer="' + row.dataset.nbQBatch + '"]');
+            if (drawer) {
+                if (cnt === 0) drawer.hidden = true;
+                drawer.querySelectorAll('[data-nb-q-item]').forEach((ir) => {
+                    ir.style.display = (reg === '' || ir.dataset.region === reg) ? '' : 'none';
+                });
+            }
+        });
+    }
+    qRegSel?.addEventListener('change', filterQueueByRegion);
+
+    function exportQueueCsv(batchKey) {
+        if (!qRoot) return;
+        const lines = ['Batch,Device,Site,Region,Owner,Current_State,Proposed_Change'];
+        const drawers = batchKey
+            ? qRoot.querySelectorAll('[data-nb-q-drawer="' + batchKey + '"]')
+            : qRoot.querySelectorAll('[data-nb-q-drawer]');
+        drawers.forEach((d) => {
+            const bk = d.dataset.nbQDrawer || '';
+            d.querySelectorAll('[data-nb-q-item]').forEach((tr) => {
+                if (tr.style.display === 'none') return;
+                const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim());
+                lines.push([bk, ...tds].map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(','));
+            });
+        });
+        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = batchKey ? ('nautobot-queue-' + batchKey + '.csv') : 'nautobot-reconciliation-queue.csv';
+        a.click();
+    }
+    document.getElementById('nb-queue-export-all')?.addEventListener('click', () => exportQueueCsv(''));
+
+    qRoot?.addEventListener('click', async (e) => {
+        const prevBtn = e.target.closest ? e.target.closest('[data-nb-q-preview]') : null;
+        if (prevBtn) {
+            const drawer = qRoot.querySelector('[data-nb-q-drawer="' + prevBtn.dataset.nbQPreview + '"]');
+            if (drawer) drawer.hidden = !drawer.hidden;
+            return;
+        }
+        const csvBtn = e.target.closest ? e.target.closest('[data-nb-q-csv]') : null;
+        if (csvBtn) {
+            exportQueueCsv(csvBtn.dataset.nbQCsv);
+            return;
+        }
+        const appBtn = e.target.closest ? e.target.closest('[data-nb-q-approve]') : null;
+        if (appBtn) {
+            const key = appBtn.dataset.nbQApprove;
+            const issue = appBtn.dataset.nbQIssue || key;
+            const row = qRoot.querySelector('[data-nb-q-batch="' + key + '"]');
+            const cnt = Number(row?.querySelector('[data-nb-q-count]')?.textContent || '0');
+            const reg = (qRegSel?.value || '').trim() || 'All Regions';
+            const notes = window.prompt('Optional approval / change ticket note for "' + issue + '" (' + cnt + ' items, ' + reg + '):', '');
+            if (notes === null) return;
+            appBtn.disabled = true;
+            const resp = await fetch(@json(route('nautobot.queue.approve')), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+                body: JSON.stringify({ batch_key: key, issue, region: reg, count: cnt, notes }),
+            });
+            if (resp.ok) window.location.reload();
+            else appBtn.disabled = false;
+        }
     });
 
     // 4.2 Firmware Upgrade Campaign live filter + CSV export

@@ -5441,7 +5441,8 @@ GQL;
         ];
         $weighted = DocumentationScoreStore::computeWeightedScore($catCompletions, SettingsStore::docWeights());
 
-        return [
+        $exceptionsData = DocumentationScoreStore::listExceptions();
+        $result = [
             'matchedCount' => $matchedCount,
             'ambiguousDevices' => $ambiguousDevices,
             'shadowDevices' => $shadowDevices,
@@ -5455,9 +5456,217 @@ GQL;
                 'categories' => $weighted['categories'],
                 'regional_rankings' => $regionalRankings,
                 'monthly_progress' => DocumentationScoreStore::recordMonthlyProgress($weighted['overall']),
-                'exceptions' => DocumentationScoreStore::listExceptions(),
+                'exceptions' => $exceptionsData,
                 'ownership_matrix' => SettingsStore::ownershipMatrix(),
             ],
+        ];
+        $result['reconciliationQueue'] = self::buildReconciliationQueue($result);
+
+        return $result;
+    }
+
+    /**
+     * Build the centralized Bulk Reconciliation Work Queue grouping fleet-wide discrepancies
+     * into actionable batches with confidence levels, regional ownership breakdown, preview items,
+     * and expiring documentation exceptions.
+     *
+     * @param array<string, mixed> $audit
+     * @return array{batches:list<array<string,mixed>>,total_items:int,regions:list<string>,approval_history:list<array<string,mixed>>}
+     */
+    public static function buildReconciliationQueue(array $audit): array
+    {
+        $defs = [
+            'serial_missing_in_nautobot' => ['issue' => 'Missing serial number', 'confidence' => 'High', 'action' => 'Review batch'],
+            'hardware_replacement_suspected' => ['issue' => 'Serial mismatch / RMA', 'confidence' => 'High', 'action' => 'Review RMA batch'],
+            'software_version_mismatch' => ['issue' => 'Firmware mismatch', 'confidence' => 'High', 'action' => 'Review campaign'],
+            'monitoring_gap' => ['issue' => 'Monitoring gap (missing in LibreNMS)', 'confidence' => 'High', 'action' => 'Review batch'],
+            'missing_in_nautobot' => ['issue' => 'Undocumented device (missing in Nautobot)', 'confidence' => 'Medium', 'action' => 'Review batch'],
+            'ambiguous_match' => ['issue' => 'Duplicate hostname / ambiguous match', 'confidence' => 'Low', 'action' => 'Manual review'],
+            'rack_missing' => ['issue' => 'Missing rack position', 'confidence' => 'Unknown', 'action' => 'Assign owner'],
+            'ip_missing' => ['issue' => 'Missing management IP', 'confidence' => 'Medium', 'action' => 'Assign owner'],
+            'status_reconciliation' => ['issue' => 'Lifecycle status drift', 'confidence' => 'Medium', 'action' => 'Review batch'],
+            'expiring_exception' => ['issue' => 'Expiring / expired exception', 'confidence' => 'High', 'action' => 'Renew or resolve'],
+        ];
+
+        $buckets = [];
+        $allRegions = [];
+        $push = static function (string $key, array $item) use (&$buckets, &$allRegions): void {
+            $reg = trim((string) ($item['region'] ?? '')) ?: 'Unassigned';
+            $allRegions[$reg] = true;
+            if (! isset($buckets[$key])) {
+                $buckets[$key] = ['items' => [], 'regions' => []];
+            }
+            $buckets[$key]['regions'][$reg] = ($buckets[$key]['regions'][$reg] ?? 0) + 1;
+            if (count($buckets[$key]['items']) < 250) {
+                $item['region'] = $reg;
+                $buckets[$key]['items'][] = $item;
+            }
+        };
+
+        // 1. Drift items (serial missing, RMA, firmware mismatch, status drift, etc.)
+        foreach (($audit['driftDevices'] ?? []) as $d) {
+            if (! is_array($d)) {
+                continue;
+            }
+            $rawTypes = $d['issue_types'] ?? '';
+            $types = is_array($rawTypes)
+                ? array_values(array_filter(array_map('trim', array_map('strval', $rawTypes))))
+                : array_values(array_filter(array_map('trim', explode(',', (string) $rawTypes))));
+            $rawFields = $d['fields'] ?? '';
+            $fields = is_array($rawFields) ? implode(', ', array_map('strval', $rawFields)) : (string) $rawFields;
+            foreach ($types as $t) {
+                if (! isset($defs[$t])) {
+                    continue;
+                }
+                $push($t, [
+                    'device' => (string) ($d['name'] ?? ''),
+                    'site' => (string) ($d['location'] ?? ''),
+                    'region' => (string) ($d['region'] ?? ''),
+                    'owner' => (string) ($d['responsible'] ?? ''),
+                    'current' => $fields !== '' ? $fields : $t,
+                    'proposed' => 'Reconcile via LibreNMS / Nautobot',
+                    'url' => ! empty($d['device_id']) ? '/device/device='.((int) $d['device_id']).'/tab=nautobot/' : (string) ($d['url'] ?? ''),
+                ]);
+            }
+        }
+
+        // 2. Monitoring gaps
+        foreach (($audit['monitoringGaps'] ?? []) as $g) {
+            if (! is_array($g)) {
+                continue;
+            }
+            $push('monitoring_gap', [
+                'device' => (string) ($g['name'] ?? ''),
+                'site' => (string) ($g['location'] ?? ''),
+                'region' => (string) ($g['region'] ?? ''),
+                'owner' => (string) ($g['responsible'] ?? ''),
+                'current' => 'Not monitored in LibreNMS',
+                'proposed' => 'Add to LibreNMS ('.((string) ($g['ip'] ?? '') ?: 'by hostname').')',
+                'url' => (string) ($g['url'] ?? ''),
+            ]);
+        }
+
+        // 3. Undocumented / shadow devices
+        foreach (($audit['shadowDevices'] ?? []) as $s) {
+            if (! is_array($s)) {
+                continue;
+            }
+            $push('missing_in_nautobot', [
+                'device' => (string) ($s['hostname'] ?? ''),
+                'site' => '',
+                'region' => 'Unassigned',
+                'owner' => '',
+                'current' => 'Monitored in LibreNMS only ('.((string) ($s['os'] ?? '')).')',
+                'proposed' => 'Create Nautobot device from proposal',
+                'url' => ! empty($s['device_id']) ? '/device/device='.((int) $s['device_id']).'/tab=nautobot/' : '',
+            ]);
+        }
+
+        // 4. Ambiguous / duplicate hostname matches
+        foreach (($audit['ambiguousDevices'] ?? []) as $am) {
+            if (! is_array($am)) {
+                continue;
+            }
+            $push('ambiguous_match', [
+                'device' => (string) ($am['hostname'] ?? ''),
+                'site' => (string) ($am['locations'] ?? ''),
+                'region' => 'Unassigned',
+                'owner' => '',
+                'current' => ((int) ($am['candidate_count'] ?? 2)).' Nautobot candidates',
+                'proposed' => 'Pin exact Nautobot UUID binding',
+                'url' => ! empty($am['device_id']) ? '/device/device='.((int) $am['device_id']).'/tab=nautobot/' : '',
+            ]);
+        }
+
+        // 5. Site-level missing rack / management IP rollups
+        foreach (($audit['siteScores'] ?? []) as $ss) {
+            if (! is_array($ss)) {
+                continue;
+            }
+            $cnt = (int) ($ss['device_count'] ?? 0);
+            if ($cnt <= 0) {
+                continue;
+            }
+            if ((int) ($ss['rack_pct'] ?? 100) < 100) {
+                $miss = max(1, (int) round($cnt * (100 - (int) $ss['rack_pct']) / 100));
+                $push('rack_missing', [
+                    'device' => $ss['site'].' ('.$miss.' device(s))',
+                    'site' => (string) ($ss['site'] ?? ''),
+                    'region' => (string) ($ss['region'] ?? ''),
+                    'owner' => (string) ($ss['responsible'] ?? ''),
+                    'current' => 'Rack placement '.$ss['rack_pct'].'%',
+                    'proposed' => 'Assign rack & U-position to site owner',
+                    'url' => '',
+                ]);
+            }
+            if ((int) ($ss['ip_pct'] ?? 100) < 100) {
+                $miss = max(1, (int) round($cnt * (100 - (int) $ss['ip_pct']) / 100));
+                $push('ip_missing', [
+                    'device' => $ss['site'].' ('.$miss.' device(s))',
+                    'site' => (string) ($ss['site'] ?? ''),
+                    'region' => (string) ($ss['region'] ?? ''),
+                    'owner' => (string) ($ss['responsible'] ?? ''),
+                    'current' => 'Mgmt IP '.$ss['ip_pct'].'%',
+                    'proposed' => 'Document primary management IP',
+                    'url' => '',
+                ]);
+            }
+        }
+
+        // 6. Expiring / expired documentation exceptions
+        $excAll = is_array($audit['docAssessment']['exceptions']['all'] ?? null) ? $audit['docAssessment']['exceptions']['all'] : [];
+        foreach ($excAll as $ex) {
+            if (! is_array($ex) || ! in_array((string) ($ex['status'] ?? ''), ['expiring', 'expired'], true)) {
+                continue;
+            }
+            $push('expiring_exception', [
+                'device' => (string) ($ex['target'] ?? ''),
+                'site' => (string) ($ex['category'] ?? ''),
+                'region' => 'Unassigned',
+                'owner' => (string) ($ex['owner'] ?? ''),
+                'current' => ucfirst((string) $ex['status']).' ('.((string) ($ex['expires_at'] ?? '')).')',
+                'proposed' => 'Resolve gap or renew exception',
+                'url' => '',
+            ]);
+        }
+
+        $batches = [];
+        $total = 0;
+        foreach ($defs as $key => $meta) {
+            if (empty($buckets[$key]['items'])) {
+                continue;
+            }
+            $cnt = array_sum($buckets[$key]['regions']);
+            $total += $cnt;
+            arsort($buckets[$key]['regions']);
+            $batches[] = [
+                'key' => $key,
+                'issue' => $meta['issue'],
+                'count' => $cnt,
+                'confidence' => $meta['confidence'],
+                'action_label' => $meta['action'],
+                'regions' => $buckets[$key]['regions'],
+                'items' => $buckets[$key]['items'],
+            ];
+        }
+
+        $regions = array_keys($allRegions);
+        sort($regions, SORT_NATURAL | SORT_FLAG_CASE);
+
+        $approvals = [];
+        if (class_exists(WriteAuditStore::class)) {
+            foreach (WriteAuditStore::recentAll(30) as $row) {
+                if (($row['action'] ?? '') === 'queue_batch_approve') {
+                    $approvals[] = $row;
+                }
+            }
+        }
+
+        return [
+            'batches' => $batches,
+            'total_items' => $total,
+            'regions' => $regions,
+            'approval_history' => array_slice($approvals, 0, 15),
         ];
     }
 

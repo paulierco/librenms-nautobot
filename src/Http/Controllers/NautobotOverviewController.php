@@ -12,6 +12,7 @@ use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
+use LibreNMS\Plugins\Nautobot\Services\WriteAuditStore;
 
 final class NautobotOverviewController
 {
@@ -154,5 +155,38 @@ final class NautobotOverviewController
         }
 
         return response()->json(['ok' => $removed], $removed ? 200 : 404);
+    }
+
+    /** Record an administrator batch approval in the Bulk Reconciliation Work Queue audit trail. */
+    public function approveQueueBatch(Request $request): JsonResponse
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()), 403);
+
+        $batchKey = trim((string) $request->input('batch_key', ''));
+        $issue = trim((string) $request->input('issue', $batchKey));
+        $region = trim((string) $request->input('region', 'All Regions'));
+        $count = max(0, (int) $request->input('count', 0));
+        $notes = trim((string) $request->input('notes', ''));
+        if ($batchKey === '') {
+            return response()->json(['ok' => false, 'message' => 'Missing batch key.'], 422);
+        }
+
+        $entry = WriteAuditStore::record(
+            $request->user(),
+            0,
+            'fleet-queue',
+            'queue_batch_approve',
+            $batchKey,
+            ['region' => $region, 'count' => $count],
+            ['issue' => $issue, 'region' => $region, 'count' => $count, 'notes' => $notes],
+            true,
+            "Approved {$issue} ({$count} item(s), {$region})"
+        );
+        try {
+            Cache::forget('nautobot.fleet.overview');
+        } catch (\Throwable) {
+        }
+
+        return response()->json(['ok' => true, 'approval' => $entry]);
     }
 }

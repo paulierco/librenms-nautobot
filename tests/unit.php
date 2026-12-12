@@ -1248,4 +1248,36 @@ ok($wScore['overall'] === 83
     'DocumentationScoreStore computes weighted 7-category score, tracks monthly progress, and classifies expiring/expired exceptions');
 @unlink($tmpDoc);
 
+// 14: Centralized Bulk Reconciliation Work Queue (regional breakdown, confidence levels, expiring exceptions).
+$qRes = NautobotDataService::buildReconciliationQueue([
+    'driftDevices' => [
+        ['name' => 'sw-ro-1', 'location' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'issue_types' => 'serial_missing_in_nautobot,software_version_mismatch', 'fields' => 'Serial, Software', 'device_id' => 1],
+    ],
+    'monitoringGaps' => [
+        ['name' => 'sw-de-2', 'location' => 'Munich', 'region' => 'EMEA', 'responsible' => 'Bob', 'ip' => '10.1.1.2', 'url' => 'https://nb.local/d/2'],
+    ],
+    'shadowDevices' => [
+        ['hostname' => 'unknown-01', 'os' => 'iosxe', 'device_id' => 9],
+    ],
+    'ambiguousDevices' => [
+        ['hostname' => 'core-sw01', 'candidate_count' => 2, 'locations' => 'SiteA, SiteB', 'device_id' => 10],
+    ],
+    'siteScores' => [
+        ['site' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'device_count' => 10, 'rack_pct' => 80, 'ip_pct' => 100],
+    ],
+    'docAssessment' => [
+        'exceptions' => ['all' => [['target' => 'lab-sw1', 'category' => 'Rack', 'owner' => 'Alice', 'status' => 'expiring', 'expires_at' => '2026-12-20']]],
+    ],
+]);
+$qKeys = array_column($qRes['batches'], 'key');
+ok(in_array('serial_missing_in_nautobot', $qKeys, true)
+    && in_array('software_version_mismatch', $qKeys, true)
+    && in_array('monitoring_gap', $qKeys, true)
+    && in_array('missing_in_nautobot', $qKeys, true)
+    && in_array('ambiguous_match', $qKeys, true)
+    && in_array('rack_missing', $qKeys, true)
+    && in_array('expiring_exception', $qKeys, true)
+    && in_array('EMEA', $qRes['regions'], true),
+    'NautobotDataService::buildReconciliationQueue groups fleet drift, gaps, ambiguity, rack issues & expiring exceptions by region');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
