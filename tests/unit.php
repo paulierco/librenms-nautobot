@@ -1180,4 +1180,29 @@ ok($cLldp['level'] === 'discovered_adjacency' && $cLldp['label'] === 'Logical Ad
     && $cVer['level'] === 'physically_verified' && $cVer['label'] === 'Physically Verified',
     'NautobotDataService::classifyCableConfidence distinguishes discovered LLDP/CDP adjacency from physically verified cabling');
 
+// 12d: Guided Hardware Replacement workflow note preserves all 9 audit fields.
+$rmaNote = NautobotDataService::buildHardwareReplacementNote([
+    'action' => 'approve',
+    'old_serial' => 'OLD123',
+    'new_serial' => 'NEW456',
+    'old_model' => 'OS6860-P24',
+    'new_model' => 'OS6860N-P24M',
+    'replacement_date' => '2026-12-12',
+    'rma_number' => 'RMA-2026-0412',
+    'change_ref' => 'CHG0012345',
+    'rack_position' => 'R01 / U20 (Front)',
+    'cable_count' => 8,
+    'interface_changes' => 'Uplink 1/1/49 -> 1/1/50',
+]);
+ok(str_contains($rmaNote, 'Old serial: OLD123')
+    && str_contains($rmaNote, 'New serial: NEW456')
+    && str_contains($rmaNote, 'Replacement date: 2026-12-12')
+    && str_contains($rmaNote, 'RMA number: RMA-2026-0412')
+    && str_contains($rmaNote, 'Change reference: CHG0012345')
+    && str_contains($rmaNote, 'Previous hardware: OS6860-P24')
+    && str_contains($rmaNote, 'Preserved rack position: R01 / U20 (Front)')
+    && str_contains($rmaNote, 'Existing cable relationships preserved: 8')
+    && str_contains($rmaNote, 'Interface mapping changes: Uplink 1/1/49 -> 1/1/50'),
+    'NautobotDataService::buildHardwareReplacementNote preserves all 9 RMA/replacement history fields');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

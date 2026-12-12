@@ -190,13 +190,22 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
-    /** Reconcile a detected hardware replacement: update Nautobot serial and preserve history in Notes. */
+    /** Reconcile a detected hardware replacement (approve RMA update or open investigation) and preserve history. */
     public function applyRmaUpdate(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
         $this->authorizeWrite($device, $request, 'device_rack', $service);
 
-        $res = $service->applyHardwareReplacementUpdate($device);
-        $this->audit($request, $device, 'rma_update', '', [], ['observed_serial' => (string) ($device->serial ?? '')], $res);
+        $meta = $request->only(['action', 'replacement_date', 'rma_number', 'change_ref', 'interface_changes', 'cable_count', 'rack_position']);
+        $res = $service->applyHardwareReplacementUpdate($device, $meta);
+        $this->audit(
+            $request,
+            $device,
+            ($meta['action'] ?? 'approve') === 'investigate' ? 'rma_investigate' : 'rma_update',
+            '',
+            ['serial' => (string) ($res['old_serial'] ?? '')],
+            array_merge($meta, ['observed_serial' => (string) ($device->serial ?? '')]),
+            $res
+        );
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }

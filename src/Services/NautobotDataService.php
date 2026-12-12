@@ -3733,19 +3733,101 @@ GQL;
     }
 
     /**
-     * Reconcile a detected hardware replacement: update Nautobot serial and preserve previous
-     * hardware history in a Nautobot Device Note.
+     * Format a structured Nautobot Note preserving all hardware replacement / RMA or investigation metadata:
+     * old/new serial, replacement date, RMA number, change reference, previous hardware history,
+     * preserved rack position, existing cable count, and interface mapping changes.
      *
-     * @return array{ok:bool,message:string}
+     * @param array<string, mixed> $ctx
      */
-    public function applyHardwareReplacementUpdate(object $lnmsDevice): array
+    public static function buildHardwareReplacementNote(array $ctx): string
+    {
+        $isInvestigate = strtolower(trim((string) ($ctx['action'] ?? 'approve'))) === 'investigate';
+        $header = $isInvestigate
+            ? '[Hardware Replacement — Investigation Opened]'
+            : '[RMA / Hardware Replacement — Approved]';
+
+        $lines = [
+            $header,
+            'Old serial: '.(trim((string) ($ctx['old_serial'] ?? '')) ?: 'unset'),
+            'New serial: '.(trim((string) ($ctx['new_serial'] ?? '')) ?: 'unavailable'),
+            'Previous hardware: '.(trim((string) ($ctx['old_model'] ?? '')) ?: '—'),
+            'Detected hardware: '.(trim((string) ($ctx['new_model'] ?? '')) ?: '—'),
+            'Replacement date: '.(trim((string) ($ctx['replacement_date'] ?? '')) ?: gmdate('Y-m-d')),
+        ];
+        if (trim((string) ($ctx['rma_number'] ?? '')) !== '') {
+            $lines[] = 'RMA number: '.trim((string) $ctx['rma_number']);
+        }
+        if (trim((string) ($ctx['change_ref'] ?? '')) !== '') {
+            $lines[] = 'Change reference: '.trim((string) $ctx['change_ref']);
+        }
+        if (trim((string) ($ctx['rack_position'] ?? '')) !== '') {
+            $lines[] = 'Preserved rack position: '.trim((string) $ctx['rack_position']);
+        }
+        if (isset($ctx['cable_count']) && is_numeric($ctx['cable_count'])) {
+            $lines[] = 'Existing cable relationships preserved: '.(int) $ctx['cable_count'];
+        }
+        if (trim((string) ($ctx['interface_changes'] ?? '')) !== '') {
+            $lines[] = 'Interface mapping changes: '.trim((string) $ctx['interface_changes']);
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Guided hardware replacement reconciliation:
+     * - `action = 'approve'` (default): updates Nautobot serial (preserving rack position & cables)
+     *   and archives full RMA / change / hardware history in Nautobot Notes.
+     * - `action = 'investigate'`: keeps Nautobot serial untouched and records an investigation Note.
+     *
+     * @param array<string, mixed> $meta
+     * @return array{ok:bool,message:string,old_serial?:string,new_serial?:string}
+     */
+    public function applyHardwareReplacementUpdate(object $lnmsDevice, array $meta = []): array
     {
         $match = $this->matcher->find($lnmsDevice);
         if ($match['device'] === null) {
             return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
         }
-        $oldSerial = trim((string) ($match['device']['serial'] ?? ''));
+        $nb = DeviceMatcher::normalizeDevice($match['device'], $this->client->baseUrl());
+        $oldSerial = trim((string) ($nb['serial'] ?? ''));
         $newSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        $action = strtolower(trim((string) ($meta['action'] ?? 'approve')));
+
+        $rackPos = trim((string) ($meta['rack_position'] ?? ''));
+        if ($rackPos === '' && $nb['rack'] !== '') {
+            $rackPos = $nb['rack']
+                .($nb['position'] !== null ? ' / U'.$nb['position'] : '')
+                .($nb['face'] !== '' ? ' ('.$nb['face'].')' : '');
+        }
+
+        $note = self::buildHardwareReplacementNote([
+            'action' => $action,
+            'old_serial' => $oldSerial,
+            'new_serial' => $newSerial,
+            'old_model' => (string) ($nb['model'] ?? ''),
+            'new_model' => (string) ($lnmsDevice->hardware ?? ''),
+            'replacement_date' => trim((string) ($meta['replacement_date'] ?? '')) ?: gmdate('Y-m-d'),
+            'rma_number' => trim((string) ($meta['rma_number'] ?? '')),
+            'change_ref' => trim((string) ($meta['change_ref'] ?? '')),
+            'rack_position' => $rackPos,
+            'cable_count' => isset($meta['cable_count']) && is_numeric($meta['cable_count']) ? (int) $meta['cable_count'] : null,
+            'interface_changes' => trim((string) ($meta['interface_changes'] ?? '')),
+        ]);
+
+        if ($action === 'investigate') {
+            $nRes = $this->addDeviceNote($lnmsDevice, $note);
+            if (! $nRes['ok']) {
+                return $nRes;
+            }
+
+            return [
+                'ok' => true,
+                'old_serial' => $oldSerial,
+                'new_serial' => $newSerial,
+                'message' => 'Investigation note recorded in Nautobot (serial left unchanged pending review).',
+            ];
+        }
+
         if ($newSerial === '') {
             return ['ok' => false, 'message' => 'No live serial number available in LibreNMS.'];
         }
@@ -3755,15 +3837,14 @@ GQL;
             return $upd;
         }
 
-        $note = sprintf(
-            '[RMA / Hardware Replacement] Updated serial from %s to %s (detected via LibreNMS on %s UTC).',
-            $oldSerial !== '' ? $oldSerial : 'unset',
-            $newSerial,
-            gmdate('Y-m-d H:i')
-        );
         $this->addDeviceNote($lnmsDevice, $note);
 
-        return ['ok' => true, 'message' => "Updated serial to {$newSerial} and archived previous serial in Nautobot Notes."];
+        return [
+            'ok' => true,
+            'old_serial' => $oldSerial,
+            'new_serial' => $newSerial,
+            'message' => "Approved replacement: updated serial to {$newSerial}, preserved rack/cables, and archived full RMA history in Nautobot Notes.",
+        ];
     }
 
     /**

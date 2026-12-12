@@ -315,30 +315,70 @@
                         </div>
                         <div id="nb-bind-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
                     @endif
-                    {{-- 3.4 Hardware Replacement Detection Card --}}
+                    {{-- 3.4 Guided Hardware Replacement Workflow Card --}}
                     @if(is_array($hwReplacement) && !empty($hwReplacement['detected']))
+                        @php
+                            $rmaRackPos = ($nb['rack'] ?? '') !== '' ? trim($nb['rack'].($nb['position'] !== null ? ' / U'.$nb['position'] : '').($nb['face'] !== '' ? ' ('.$nb['face'].')' : '')) : 'Unracked';
+                            $rmaCableCount = count($cables['items'] ?? []);
+                            $rmaLldpDiff = count($lldpAudit['mismatches'] ?? []) + count($lldpAudit['undocumented'] ?? []);
+                        @endphp
                         <div class="alert alert-danger" style="padding:12px 14px;margin-bottom:12px">
                             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-                                <strong><i class="fa fa-exclamation-triangle"></i> Hardware Replacement Detected</strong>
+                                <strong><i class="fa fa-exclamation-triangle"></i> Hardware Replacement Detected — Guided Workflow</strong>
                                 @if($wDevice)
-                                    <button type="button" class="btn btn-danger btn-xs" id="nb-rma-update-btn">
-                                        <i class="fa fa-refresh"></i> Update Serial &amp; Archive RMA Note
-                                    </button>
+                                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                        <span style="font-size:11px;align-self:center">Expected replacement?</span>
+                                        <button type="button" class="btn btn-success btn-xs" id="nb-rma-yes-btn"><i class="fa fa-check"></i> Yes — Start Workflow</button>
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-rma-no-btn"><i class="fa fa-search"></i> No — Open Investigation</button>
+                                    </div>
                                 @endif
                             </div>
                             <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;font-size:12px;margin-bottom:6px">
                                 <div style="padding:8px 10px;border-radius:6px;background:rgba(0,0,0,.06)">
                                     <div style="font-size:10px;text-transform:uppercase;opacity:.75">Documented Hardware (Nautobot)</div>
                                     <div><strong>{{ $hwReplacement['documented_model'] }}</strong></div>
-                                    <div>Serial: <code>{{ $hwReplacement['documented_serial'] }}</code></div>
+                                    <div>Old Serial: <code>{{ $hwReplacement['documented_serial'] }}</code></div>
                                 </div>
                                 <div style="padding:8px 10px;border-radius:6px;background:rgba(0,0,0,.06)">
                                     <div style="font-size:10px;text-transform:uppercase;opacity:.75">Detected Hardware (LibreNMS)</div>
                                     <div><strong>{{ $hwReplacement['detected_model'] }}</strong></div>
-                                    <div>Serial: <code>{{ $hwReplacement['detected_serial'] }}</code></div>
+                                    <div>New Serial: <code>{{ $hwReplacement['detected_serial'] }}</code></div>
                                 </div>
                             </div>
-                            <div style="font-size:11px">{{ implode(' · ', $hwReplacement['reasons'] ?? []) }}</div>
+                            <div style="font-size:11px;margin-bottom:6px">{{ implode(' · ', $hwReplacement['reasons'] ?? []) }}</div>
+                            @if($wDevice)
+                                <div id="nb-rma-workflow" hidden style="margin-top:8px;padding:10px 12px;border-radius:6px;background:rgba(255,255,255,.85);color:#111;font-size:12px">
+                                    <div style="margin-bottom:8px;font-size:11px">
+                                        <strong>1. Preserved Infrastructure:</strong>
+                                        Rack: <code>{{ $rmaRackPos }}</code> ·
+                                        Existing Cables: <strong>{{ $rmaCableCount }}</strong> (preserved) ·
+                                        LLDP/Interface Audit Diffs: <strong>{{ $rmaLldpDiff }}</strong>
+                                    </div>
+                                    <div class="row" style="margin-bottom:6px">
+                                        <div class="col-sm-4">
+                                            <label style="font-size:11px;margin:0">Replacement Date</label>
+                                            <input type="date" class="form-control input-sm" id="nb-rma-date" value="{{ gmdate('Y-m-d') }}">
+                                        </div>
+                                        <div class="col-sm-4">
+                                            <label style="font-size:11px;margin:0">RMA Number</label>
+                                            <input type="text" class="form-control input-sm" id="nb-rma-num" placeholder="e.g. RMA-2026-0412">
+                                        </div>
+                                        <div class="col-sm-4">
+                                            <label style="font-size:11px;margin:0">Change Reference</label>
+                                            <input type="text" class="form-control input-sm" id="nb-rma-chg" placeholder="e.g. CHG0012345">
+                                        </div>
+                                    </div>
+                                    <div style="margin-bottom:8px">
+                                        <label style="font-size:11px;margin:0">Interface Mapping Changes / Notes (optional)</label>
+                                        <input type="text" class="form-control input-sm" id="nb-rma-ifmap" placeholder="e.g. Uplink moved 1/1/49 -> 1/1/50, all other ports unchanged">
+                                    </div>
+                                    <input type="hidden" id="nb-rma-rack" value="{{ $rmaRackPos }}">
+                                    <input type="hidden" id="nb-rma-cables" value="{{ $rmaCableCount }}">
+                                    <button type="button" class="btn btn-danger btn-xs" id="nb-rma-update-btn">
+                                        <i class="fa fa-check-circle"></i> Approve &amp; Update Nautobot (Preserve History, Rack &amp; Cables)
+                                    </button>
+                                </div>
+                            @endif
                             <div id="nb-rma-msg" style="font-size:12px;margin-top:6px" hidden></div>
                         </div>
                     @endif
@@ -2044,25 +2084,50 @@
     const rmaUpdateEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/rma-update'));
     const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
 
-    // 3.4 1-click RMA Serial Update + History Note
-    document.getElementById('nb-rma-update-btn')?.addEventListener('click', async (e) => {
-        if (!confirm('Update the Nautobot device serial to the live LibreNMS serial and record an RMA note?')) return;
-        const btn = e.currentTarget;
+    // 3.4 Guided Hardware Replacement Workflow (Expected -> Approve & Archive | Unexpected -> Open Investigation)
+    document.getElementById('nb-rma-yes-btn')?.addEventListener('click', () => {
+        const wf = document.getElementById('nb-rma-workflow');
+        if (wf) wf.hidden = !wf.hidden;
+    });
+    async function submitRmaAction(action, btn) {
         const msg = document.getElementById('nb-rma-msg');
-        btn.disabled = true;
-        if (msg) { msg.hidden = false; msg.textContent = 'Updating Nautobot serial & recording RMA note…'; }
+        if (btn) btn.disabled = true;
+        if (msg) { msg.hidden = false; msg.textContent = action === 'investigate' ? 'Recording hardware investigation note in Nautobot…' : 'Updating Nautobot serial & archiving full RMA history…'; }
         try {
+            const payload = {
+                action,
+                replacement_date: document.getElementById('nb-rma-date')?.value || '',
+                rma_number: document.getElementById('nb-rma-num')?.value || '',
+                change_ref: document.getElementById('nb-rma-chg')?.value || '',
+                interface_changes: document.getElementById('nb-rma-ifmap')?.value || '',
+                rack_position: document.getElementById('nb-rma-rack')?.value || '',
+                cable_count: document.getElementById('nb-rma-cables')?.value || '',
+            };
             const resp = await fetch(rmaUpdateEndpoint, {
                 method: 'POST',
-                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify(payload),
             });
             const data = await resp.json();
-            if (!resp.ok || !data.ok) throw new Error(data.message || 'RMA update failed');
-            window.location.reload();
+            if (!resp.ok || !data.ok) throw new Error(data.message || 'RMA workflow action failed');
+            if (action === 'investigate') {
+                if (msg) msg.innerHTML = '<span class="text-success"><strong>' + esc(data.message) + '</strong></span>';
+                if (btn) btn.disabled = false;
+            } else {
+                window.location.reload();
+            }
         } catch (err) {
             if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
-            btn.disabled = false;
+            if (btn) btn.disabled = false;
         }
+    }
+    document.getElementById('nb-rma-no-btn')?.addEventListener('click', (e) => {
+        if (!confirm('Open an unexpected hardware change investigation note in Nautobot (serial will NOT be changed)?')) return;
+        submitRmaAction('investigate', e.currentTarget);
+    });
+    document.getElementById('nb-rma-update-btn')?.addEventListener('click', (e) => {
+        if (!confirm('Approve replacement, update Nautobot serial, and archive full RMA/change/rack/cable history?')) return;
+        submitRmaAction('approve', e.currentTarget);
     });
 
     // 3.5 Bulk LLDP/CDP Cable Documentation + 3.6 Topology History Toggle
