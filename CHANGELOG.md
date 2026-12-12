@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.25.0 (2026-12-12)
+
+- Offline Site Packages, Spare Equipment Planning, Change Impact & Site Readiness.
+
+## v1.24.0 (2026-12-12)
+
+- Centralized Bulk Reconciliation Work Queue.
+
+## v1.23.0 (2026-12-12)
+
+- Configuration Ownership Matrix & Weighted Documentation Completeness Assessment.
+
+## v1.22.0 (2026-12-12)
+
+- Guided Hardware Replacement & Investigation Workflow.
+
+## v1.21.1 (2026-12-12)
+
+- Cable Documentation Confidence (Logical Adjacency vs Physically Verified) and Broken Binding State Machine & Virtual Chassis Member-Level Serial Reconciliation (`v1.21.0`).
+
+## v1.20.1 (2026-12-10)
+
+- Fix cable trace JS ReferenceError (`json is not defined`), following Fiber Optical Diagnostics, AI/MCP Read-Only API, Nautobot Adapters & 10k-Device Scale Tests (`v1.7.0`–`v1.20.0`).
+
 ## v1.6.4
 
 - **Fixed Nautobot 3.2 Breakout Cable Branches (`cables-to-cable-terminations`):**
