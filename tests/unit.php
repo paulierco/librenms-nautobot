@@ -1171,4 +1171,13 @@ ok($vcRec['has_drift'] === true
     && count($vcRma['reasons']) === 2,
     'NautobotDataService::reconcileVirtualChassisSerials reconciles per-member stack serials and feeds RMA detection');
 
+// 12c: Cable documentation confidence (distinguishes discovered LLDP/CDP adjacency vs physically verified cabling).
+$cLldp = NautobotDataService::classifyCableConfidence(['cable_label' => '[LLDP Observed] sw1 1/1/1 <-> sw2 1/1/1', 'cable_status' => 'Planned']);
+$cPlan = NautobotDataService::classifyCableConfidence(['cable_label' => 'PATCH-A-12', 'cable_status' => 'Planned']);
+$cVer = NautobotDataService::classifyCableConfidence(['cable_label' => 'SW 1/1/5 -> PP-01 FP-1', 'cable_status' => 'Connected']);
+ok($cLldp['level'] === 'discovered_adjacency' && $cLldp['label'] === 'Logical Adjacency'
+    && $cPlan['level'] === 'planned_unverified'
+    && $cVer['level'] === 'physically_verified' && $cVer['label'] === 'Physically Verified',
+    'NautobotDataService::classifyCableConfidence distinguishes discovered LLDP/CDP adjacency from physically verified cabling');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

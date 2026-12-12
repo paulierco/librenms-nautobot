@@ -4772,6 +4772,7 @@ GQL;
         foreach ($items as &$item) {
             $item['local_port_url'] = '';
             $item['optical'] = null;
+            $item['confidence'] = self::classifyCableConfidence($item);
             if ($localDeviceId > 0 && ! empty($item['name'])) {
                 $localPortId = self::lookupLocalPortId($localDeviceId, (string) $item['name']);
                 if ($localPortId !== null) {
@@ -4922,6 +4923,48 @@ GQL;
             'rx' => $rx,
             'status' => $status,
             'label' => implode(' / ', $parts).' dBm',
+        ];
+    }
+
+    /**
+     * Classify a documented Nautobot cable as physically verified cabling vs. a discovered
+     * logical adjacency (LLDP/CDP — which may traverse patch panels, media converters,
+     * passive optical infrastructure, unmanaged switches, or breakout connections).
+     *
+     * @param array<string, mixed> $cableItem
+     * @return array{level:string,label:string,badge:string,tooltip:string}
+     */
+    public static function classifyCableConfidence(array $cableItem): array
+    {
+        $label = trim((string) ($cableItem['cable_label'] ?? $cableItem['label'] ?? ''));
+        $labelA = trim((string) ($cableItem['cable_label_a'] ?? ''));
+        $status = strtolower(trim((string) ($cableItem['cable_status'] ?? $cableItem['status'] ?? '')));
+        $combined = strtolower($label.' '.$labelA);
+
+        $isLogical = (bool) preg_match('/\[(?:lldp|cdp)\b|\b(?:lldp|cdp)\s*(?:observed|fiber|:)|\bdiscovered\b/i', $combined);
+        if ($isLogical) {
+            return [
+                'level' => 'discovered_adjacency',
+                'label' => 'Logical Adjacency',
+                'badge' => 'label-warning',
+                'tooltip' => 'Discovered via LLDP/CDP — may traverse patch panels, media converters, passive optical infrastructure, unmanaged switches, or breakout cables. Verify physical path before marking Connected.',
+            ];
+        }
+
+        if (in_array($status, ['planned', 'proposed', 'staging', 'decommissioning'], true)) {
+            return [
+                'level' => 'planned_unverified',
+                'label' => 'Planned / Unverified',
+                'badge' => 'label-default',
+                'tooltip' => 'Cable status is '.ucfirst($status).' — not yet marked physically connected and verified.',
+            ];
+        }
+
+        return [
+            'level' => 'physically_verified',
+            'label' => 'Physically Verified',
+            'badge' => 'label-success',
+            'tooltip' => 'Physically verified cabling documented in Nautobot.',
         ];
     }
 

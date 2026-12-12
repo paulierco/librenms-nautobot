@@ -1320,6 +1320,9 @@
                                                         @else
                                                             {{ ($cb['cable_label_a'] ?? '') ?: ($cb['cable_label'] ?: '—') }}
                                                         @endif
+                                                        @if(!empty($cb['confidence']) && is_array($cb['confidence']))
+                                                            <br><span class="label {{ $cb['confidence']['badge'] ?? 'label-default' }}" style="font-size:9px;margin-top:2px;display:inline-block" title="{{ $cb['confidence']['tooltip'] ?? '' }}">{{ $cb['confidence']['label'] ?? '' }}</span>
+                                                        @endif
                                                     </td>
                                                     <td>{{ trim($cb['cable_type'].($cb['cable_length'] !== '' ? ' · '.$cb['cable_length'] : '')) ?: '—' }}</td>
                                                     <td>
