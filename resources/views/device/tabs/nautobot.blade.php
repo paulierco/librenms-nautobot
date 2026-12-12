@@ -135,6 +135,60 @@
                     <div class="alert alert-danger" style="margin:0">
                         <strong><i class="fa fa-exclamation-circle"></i> {{ $data['error_label'] ?? 'Nautobot API error' }}:</strong> {{ $error }}
                     </div>
+                @elseif(!$found && !empty($data['broken_binding']))
+                    <div class="alert alert-danger" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
+                        <div>
+                            <strong><i class="fa fa-chain-broken"></i> Broken Pinned Nautobot Binding (Reconciliation Required)</strong><br>
+                            <span style="font-size:12px">{{ $confidenceReason }}</span>
+                        </div>
+                        @if($isAdmin && !empty($data['pinned']))
+                            <button type="button" class="btn btn-default btn-xs" id="nb-unbind-device"><i class="fa fa-unlink"></i> Clear Broken Binding</button>
+                        @endif
+                    </div>
+                    @if(count($candidates) > 0)
+                        <div class="nb-card">
+                            <h4><span><i class="fa fa-exchange"></i> Unconfirmed Replacement Candidates for <code>{{ $device->hostname }}</code></span></h4>
+                            <div id="nb-bind-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
+                            <div class="table-responsive">
+                                <table class="nb-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Nautobot Device</th>
+                                            <th>Location</th>
+                                            <th>Primary IP</th>
+                                            <th>Serial</th>
+                                            <th>Role / Status</th>
+                                            @if($isAdmin)<th class="text-right">Reconcile</th>@endif
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach($candidates as $cand)
+                                            <tr>
+                                                <td>
+                                                    @if(!empty($cand['url']))
+                                                        <a href="{{ $cand['url'] }}" target="_blank" rel="noopener"><strong>{{ $cand['name'] }}</strong> ↗</a>
+                                                    @else
+                                                        <strong>{{ $cand['name'] }}</strong>
+                                                    @endif
+                                                </td>
+                                                <td>{{ $cand['location'] ?: '—' }}</td>
+                                                <td><code>{{ $cand['primary_ip'] ?: '—' }}</code></td>
+                                                <td><code>{{ $cand['serial'] ?: '—' }}</code></td>
+                                                <td>{{ trim(($cand['role'] ?: '').' · '.($cand['status'] ?: ''), ' ·') ?: '—' }}</td>
+                                                @if($isAdmin)
+                                                    <td class="text-right text-nowrap">
+                                                        <button type="button" class="btn btn-primary btn-xs" data-nb-bind-uuid="{{ $cand['id'] }}">
+                                                            <i class="fa fa-thumb-tack"></i> Bind Replacement
+                                                        </button>
+                                                    </td>
+                                                @endif
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    @endif
                 @elseif(!$found && $ambiguous && count($candidates) > 0)
                     <div class="alert alert-danger" style="margin-bottom:12px">
                         <strong><i class="fa fa-exclamation-triangle"></i> Ambiguous Nautobot Device Match ({{ count($candidates) }} candidates)</strong><br>
@@ -555,6 +609,45 @@
                                         </span>
                                     @endforeach
                                 </div>
+                                @php
+                                    $vcRec = is_array($data['vcReconciliation'] ?? null) ? $data['vcReconciliation'] : ['members' => []];
+                                @endphp
+                                @if(!empty($vcRec['members']))
+                                    <div class="table-responsive" style="margin-bottom:8px">
+                                        <table class="nb-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>Member</th>
+                                                    <th>Nautobot Device</th>
+                                                    <th>Nautobot Serial</th>
+                                                    <th>LibreNMS Serial</th>
+                                                    <th>Status</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach($vcRec['members'] as $vm)
+                                                    @php
+                                                        $vmSt = (string) ($vm['status'] ?? '');
+                                                        $vmCls = $vmSt === 'matched' ? 'label-success' : ($vmSt === 'replacement_suspected' ? 'label-danger' : 'label-warning');
+                                                    @endphp
+                                                    <tr>
+                                                        <td><strong>#{{ $vm['member'] }}</strong></td>
+                                                        <td>
+                                                            @if(!empty($vm['ui_url']))
+                                                                <a href="{{ $vm['ui_url'] }}" target="_blank" rel="noopener">{{ $vm['name'] }} ↗</a>
+                                                            @else
+                                                                {{ $vm['name'] }}
+                                                            @endif
+                                                        </td>
+                                                        <td><code>{{ $vm['nautobot_serial'] }}</code></td>
+                                                        <td><code>{{ $vm['librenms_serial'] }}</code></td>
+                                                        <td><span class="label {{ $vmCls }}" style="font-size:10px">{{ $vm['status_label'] }}</span></td>
+                                                    </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                @endif
                             @endif
                             @if(count($nb['custom_fields']) > 0)
                                 <div class="table-responsive" style="margin-bottom:6px">

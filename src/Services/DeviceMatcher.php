@@ -31,7 +31,7 @@ final class DeviceMatcher
      *   error:string|null
      * }
      */
-    public function find(object $device): array
+    public function find(object $device, ?string $pinnedUuidOverride = null): array
     {
         $map = self::parseMap((string) SettingsStore::get('device_map', '{}'));
         $idKey = (string) ($device->device_id ?? '');
@@ -40,15 +40,29 @@ final class DeviceMatcher
         $ip = self::extractIp($device);
 
         // 0. Persistent LibreNMS device_id -> Nautobot UUID binding (highest confidence).
-        $pinnedUuid = $idKey !== '' ? SettingsStore::getDeviceBinding($idKey) : null;
+        // CRITICAL: If a pinned UUID returns HTTP 404 (deleted in Nautobot), NEVER silently fall back
+        // to another device with the same hostname! Mark as `broken_binding` and surface unconfirmed
+        // replacement candidates for explicit admin reconciliation.
+        $pinnedUuid = $pinnedUuidOverride !== null
+            ? trim($pinnedUuidOverride)
+            : ($idKey !== '' ? SettingsStore::getDeviceBinding($idKey) : null);
         if ($pinnedUuid !== null && self::isUuid($pinnedUuid)) {
             $res = $this->client->get('/api/dcim/devices/'.$pinnedUuid.'/', ['depth' => 1]);
             if ($res['ok'] && is_array($res['data']) && isset($res['data']['id'])) {
+                $lnmsSerial = trim((string) ($device->serial ?? ''));
+                $nbSerial = trim((string) ($res['data']['serial'] ?? ''));
+                $serialChanged = $lnmsSerial !== '' && $nbSerial !== '' && strcasecmp($lnmsSerial, $nbSerial) !== 0;
+
                 return [
                     'device' => $res['data'],
                     'matched_by' => 'pinned UUID binding',
                     'confidence' => 'exact',
-                    'confidence_reason' => 'Explicitly bound to this Nautobot UUID.',
+                    'confidence_reason' => $serialChanged
+                        ? "Pinned Nautobot UUID verified, but hardware serial changed (Nautobot: {$nbSerial} → LibreNMS: {$lnmsSerial}). Start replacement workflow."
+                        : 'Explicitly bound to this Nautobot UUID.',
+                    'binding_state' => $serialChanged ? 'replacement_suspected' : 'verified_binding',
+                    'broken_binding' => false,
+                    'broken_uuid' => null,
                     'write_safe' => true,
                     'pinned' => true,
                     'ambiguous' => false,
@@ -57,12 +71,30 @@ final class DeviceMatcher
                     'error_type' => 'none',
                 ];
             }
-            if ($res['status'] !== 404) {
-                return self::errorResult(
-                    $res['error'] ?? 'Failed to fetch pinned Nautobot device',
-                    NautobotClient::classifyHttpError((int) $res['status'], $res['error'] ?? null)
-                );
+            if ($res['status'] === 404) {
+                $suggested = $this->collectReplacementCandidates($device, $hostname, $sysName, $ip);
+
+                return [
+                    'device' => null,
+                    'matched_by' => 'broken pinned UUID binding',
+                    'confidence' => 'broken',
+                    'confidence_reason' => "Pinned Nautobot UUID ({$pinnedUuid}) was deleted or no longer exists (HTTP 404). Automatic fallback is blocked until an administrator reconciles or unbinds this device.",
+                    'binding_state' => 'broken_binding',
+                    'broken_binding' => true,
+                    'broken_uuid' => $pinnedUuid,
+                    'write_safe' => false,
+                    'pinned' => true,
+                    'ambiguous' => false,
+                    'candidates' => $suggested,
+                    'error' => null,
+                    'error_type' => 'broken_binding',
+                ];
             }
+
+            return self::errorResult(
+                $res['error'] ?? 'Failed to fetch pinned Nautobot device',
+                NautobotClient::classifyHttpError((int) $res['status'], $res['error'] ?? null)
+            );
         }
 
         // 1. Explicit NAUTOBOT_DEVICE_MAP override (UUID or exact device name).
@@ -77,6 +109,9 @@ final class DeviceMatcher
                         'matched_by' => 'device map (UUID)',
                         'confidence' => 'exact',
                         'confidence_reason' => 'Matched via explicit device map UUID.',
+                        'binding_state' => 'verified_binding',
+                        'broken_binding' => false,
+                        'broken_uuid' => null,
                         'write_safe' => true,
                         'pinned' => false,
                         'ambiguous' => false,
@@ -85,12 +120,30 @@ final class DeviceMatcher
                         'error_type' => 'none',
                     ];
                 }
-                if ($res['status'] !== 404) {
-                    return self::errorResult(
-                        $res['error'] ?? 'Failed to fetch mapped Nautobot device',
-                        NautobotClient::classifyHttpError((int) $res['status'], $res['error'] ?? null)
-                    );
+                if ($res['status'] === 404) {
+                    $suggested = $this->collectReplacementCandidates($device, $hostname, $sysName, $ip);
+
+                    return [
+                        'device' => null,
+                        'matched_by' => 'broken device map UUID',
+                        'confidence' => 'broken',
+                        'confidence_reason' => "Explicit NAUTOBOT_DEVICE_MAP UUID ({$ov}) returned HTTP 404. Automatic fallback is blocked until reconciled.",
+                        'binding_state' => 'broken_binding',
+                        'broken_binding' => true,
+                        'broken_uuid' => $ov,
+                        'write_safe' => false,
+                        'pinned' => false,
+                        'ambiguous' => false,
+                        'candidates' => $suggested,
+                        'error' => null,
+                        'error_type' => 'broken_binding',
+                    ];
                 }
+
+                return self::errorResult(
+                    $res['error'] ?? 'Failed to fetch mapped Nautobot device',
+                    NautobotClient::classifyHttpError((int) $res['status'], $res['error'] ?? null)
+                );
             } else {
                 $hit = $this->findCandidates(['name' => $ov, 'depth' => 1, 'limit' => 10]);
                 if ($hit['error'] !== null) {
@@ -226,6 +279,9 @@ final class DeviceMatcher
             'matched_by' => null,
             'confidence' => 'none',
             'confidence_reason' => 'No matching device found in Nautobot.',
+            'binding_state' => 'missing_binding',
+            'broken_binding' => false,
+            'broken_uuid' => null,
             'write_safe' => false,
             'pinned' => false,
             'ambiguous' => false,
@@ -233,6 +289,52 @@ final class DeviceMatcher
             'error' => null,
             'error_type' => 'not_found',
         ];
+    }
+
+    /**
+     * Collect unconfirmed replacement candidates when a pinned UUID binding is broken (HTTP 404).
+     * Never auto-selects or enables writes; returned purely for administrator review & re-binding.
+     *
+     * @return list<array<string, string>>
+     */
+    private function collectReplacementCandidates(object $device, string $hostname, string $sysName, ?string $ip): array
+    {
+        $seen = [];
+        $out = [];
+        $baseUrl = $this->client->baseUrl();
+        $add = static function (array $items) use (&$seen, &$out, $baseUrl): void {
+            foreach ($items as $c) {
+                $cid = (string) ($c['id'] ?? '');
+                if ($cid !== '' && ! isset($seen[$cid])) {
+                    $seen[$cid] = true;
+                    $out[] = self::summarizeCandidate($c, $baseUrl);
+                }
+            }
+        };
+
+        if ($hostname !== '' && filter_var($hostname, FILTER_VALIDATE_IP) === false) {
+            $h1 = $this->findCandidates(['name' => $hostname, 'depth' => 1, 'limit' => 5]);
+            if ($h1['error'] === null) {
+                $add($h1['items']);
+            }
+            if (str_contains($hostname, '.')) {
+                $short = explode('.', $hostname, 2)[0];
+                if ($short !== '') {
+                    $h2 = $this->findCandidates(['name' => $short, 'depth' => 1, 'limit' => 5]);
+                    if ($h2['error'] === null) {
+                        $add($h2['items']);
+                    }
+                }
+            }
+        }
+        if ($sysName !== '' && $sysName !== $hostname) {
+            $h3 = $this->findCandidates(['name' => $sysName, 'depth' => 1, 'limit' => 5]);
+            if ($h3['error'] === null) {
+                $add($h3['items']);
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -308,6 +410,9 @@ final class DeviceMatcher
                 'matched_by' => $matchedBy,
                 'confidence' => 'ambiguous',
                 'confidence_reason' => 'Multiple Nautobot devices ('.count($items).') matched "'.$matchedBy.'". Bind the exact Nautobot device manually.',
+                'binding_state' => 'ambiguous',
+                'broken_binding' => false,
+                'broken_uuid' => null,
                 'write_safe' => false,
                 'pinned' => false,
                 'ambiguous' => true,
@@ -347,6 +452,9 @@ final class DeviceMatcher
                 'matched_by' => $matchedBy,
                 'confidence' => 'low',
                 'confidence_reason' => "Serial mismatch (LibreNMS: {$lnmsSerial} vs Nautobot: {$nbSerial}). Writes disabled until device binding is confirmed.",
+                'binding_state' => 'replacement_suspected',
+                'broken_binding' => false,
+                'broken_uuid' => null,
                 'write_safe' => false,
                 'pinned' => false,
                 'ambiguous' => false,
@@ -365,6 +473,9 @@ final class DeviceMatcher
                 'matched_by' => $matchedBy,
                 'confidence' => 'high',
                 'confidence_reason' => $reason,
+                'binding_state' => 'missing_binding',
+                'broken_binding' => false,
+                'broken_uuid' => null,
                 'write_safe' => true,
                 'pinned' => false,
                 'ambiguous' => false,

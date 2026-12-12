@@ -1100,4 +1100,75 @@ ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade
 ok(str_contains($devBlade, 'data.optical_diagnostics') && ! str_contains($devBlade, 'json.optical_diagnostics'),
     'Device tab trace handler references data.optical_diagnostics (not undefined json)');
 
+// 12a: Regression test — Deleted pinned Nautobot object must NEVER fall back to another device with the same hostname.
+$deletedUuid = '11111111-2222-3333-4444-555555555555';
+$replacementUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+$mockBrokenClient = new class($deletedUuid, $replacementUuid) extends NautobotClient {
+    public function __construct(private string $delId, private string $repId) {
+        parent::__construct('https://nb.local', 'tok', true, 8);
+    }
+    public function get(string $path, array $query = []): array {
+        if (str_contains($path, $this->delId)) {
+            return ['ok' => false, 'status' => 404, 'data' => ['detail' => 'Not found.'], 'error' => 'Nautobot HTTP 404'];
+        }
+        if ($path === '/api/dcim/devices/' && ($query['name'] ?? '') === 'core-sw01') {
+            return [
+                'ok' => true,
+                'status' => 200,
+                'data' => [
+                    'count' => 1,
+                    'results' => [[
+                        'id' => $this->repId,
+                        'name' => 'core-sw01',
+                        'serial' => 'NEW-SERIAL-B',
+                        'status' => ['name' => 'Active'],
+                        'role' => ['name' => 'Switch'],
+                        'location' => ['name' => 'Bocsig'],
+                    ]],
+                ],
+                'error' => null,
+            ];
+        }
+
+        return ['ok' => true, 'status' => 200, 'data' => ['count' => 0, 'results' => []], 'error' => null];
+    }
+};
+$brokenMatcher = new DeviceMatcher($mockBrokenClient);
+$brokenRes = $brokenMatcher->find((object) ['device_id' => 77, 'hostname' => 'core-sw01', 'sysName' => 'core-sw01', 'serial' => 'NEW-SERIAL-B'], $deletedUuid);
+ok($brokenRes['device'] === null
+    && $brokenRes['write_safe'] === false
+    && $brokenRes['broken_binding'] === true
+    && $brokenRes['binding_state'] === 'broken_binding'
+    && $brokenRes['broken_uuid'] === $deletedUuid
+    && count($brokenRes['candidates']) === 1
+    && $brokenRes['candidates'][0]['id'] === $replacementUuid,
+    'DeviceMatcher::find blocks fallback on deleted pinned UUID (HTTP 404) and surfaces unconfirmed replacement candidate');
+
+// 12b: Virtual Chassis member-level serial reconciliation & hardware replacement integration.
+$vcRec = NautobotDataService::reconcileVirtualChassisSerials(
+    [
+        ['vc_position' => 1, 'name' => 'sw-stack-1', 'serial' => 'ABC123', 'ui_url' => ''],
+        ['vc_position' => 2, 'name' => 'sw-stack-2', 'serial' => 'DEF456', 'ui_url' => ''],
+        ['vc_position' => 3, 'name' => 'sw-stack-3', 'serial' => 'GHI789', 'ui_url' => ''],
+        ['vc_position' => 4, 'name' => 'sw-stack-4', 'serial' => 'JKL120', 'ui_url' => ''],
+    ],
+    [1 => 'ABC123', 2 => 'DEF456', 3 => 'XYZ987']
+);
+$vcRma = NautobotDataService::detectHardwareReplacement(
+    ['model' => 'OmniSwitch 6860', 'serial' => 'ABC123'],
+    (object) ['hardware' => 'OmniSwitch 6860', 'serial' => 'ABC123'],
+    [],
+    $vcRec
+);
+ok($vcRec['has_drift'] === true
+    && $vcRec['replacement_count'] === 1
+    && $vcRec['unavailable_count'] === 1
+    && $vcRec['members'][0]['status_label'] === 'Matched'
+    && $vcRec['members'][1]['status_label'] === 'Matched'
+    && $vcRec['members'][2]['status_label'] === 'Replacement suspected'
+    && $vcRec['members'][3]['status_label'] === 'Member unavailable'
+    && $vcRma !== null
+    && count($vcRma['reasons']) === 2,
+    'NautobotDataService::reconcileVirtualChassisSerials reconciles per-member stack serials and feeds RMA detection');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
