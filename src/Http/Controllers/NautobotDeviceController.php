@@ -47,6 +47,17 @@ final class NautobotDeviceController
         return response()->json($ctx);
     }
 
+    /** Pre-change impact comparison showing discovered relationships that may be affected. */
+    public function changeImpact(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(NautobotServiceProvider::isEnabled(), 403);
+
+        $action = trim((string) $request->query('action', 'update'));
+
+        return response()->json($service->buildChangeImpact($device, $action));
+    }
+
     /** On-demand cable / patch panel trace for an interface UUID on this device. */
     public function trace(Device $device, string $interfaceId, NautobotDataService $service): JsonResponse
     {

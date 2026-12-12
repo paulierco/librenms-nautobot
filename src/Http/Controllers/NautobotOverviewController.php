@@ -189,4 +189,68 @@ final class NautobotOverviewController
 
         return response()->json(['ok' => true, 'approval' => $entry]);
     }
+
+    /** Generate a complete offline/printable Site Documentation Package for local IT & field engineers. */
+    public function sitePackage(Request $request, NautobotDataService $service): mixed
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && $request->user() !== null, 403);
+
+        $siteName = trim((string) $request->query('site', ''));
+        $fleet = $service->fleetOverview(false);
+        $audit = is_array($fleet['audit'] ?? null) ? $fleet['audit'] : [];
+
+        $siteScore = null;
+        foreach (($audit['siteScores'] ?? []) as $ss) {
+            if (strcasecmp((string) ($ss['site'] ?? ''), $siteName) === 0) {
+                $siteScore = $ss;
+                break;
+            }
+        }
+        $siteReadiness = null;
+        foreach (($audit['siteReadiness'] ?? []) as $sr) {
+            if (strcasecmp((string) ($sr['site'] ?? ''), $siteName) === 0) {
+                $siteReadiness = $sr;
+                break;
+            }
+        }
+
+        $devices = array_values(array_filter(
+            is_array($fleet['devices'] ?? null) ? $fleet['devices'] : [],
+            static fn (array $d): bool => $siteName === '' || strcasecmp((string) ($d['location'] ?? ''), $siteName) === 0
+        ));
+        $racks = [];
+        foreach ($devices as $d) {
+            $rk = trim((string) ($d['rack'] ?? '')) ?: 'Unracked';
+            $racks[$rk][] = $d;
+        }
+        ksort($racks);
+
+        $circuits = array_values(array_filter(
+            is_array($fleet['circuitHealth'] ?? null) ? $fleet['circuitHealth'] : [],
+            static fn (array $c): bool => $siteName === '' || strcasecmp((string) ($c['location'] ?? ''), $siteName) === 0
+        ));
+        $drift = array_values(array_filter(
+            is_array($audit['driftDevices'] ?? null) ? $audit['driftDevices'] : [],
+            static fn (array $d): bool => $siteName === '' || strcasecmp((string) ($d['location'] ?? ''), $siteName) === 0
+        ));
+        $gaps = array_values(array_filter(
+            is_array($audit['monitoringGaps'] ?? null) ? $audit['monitoringGaps'] : [],
+            static fn (array $g): bool => $siteName === '' || strcasecmp((string) ($g['location'] ?? ''), $siteName) === 0
+        ));
+
+        return view('nautobot::site.package', [
+            'siteName' => $siteName !== '' ? $siteName : 'All Sites',
+            'generatedAt' => gmdate('Y-m-d H:i').' UTC',
+            'siteScore' => $siteScore,
+            'siteReadiness' => $siteReadiness,
+            'devices' => $devices,
+            'racks' => $racks,
+            'circuits' => $circuits,
+            'maintenances' => is_array($fleet['maintenances'] ?? null) ? $fleet['maintenances'] : [],
+            'hwNotices' => is_array($fleet['hwNotices'] ?? null) ? $fleet['hwNotices'] : [],
+            'drift' => $drift,
+            'gaps' => $gaps,
+            'exceptions' => is_array($audit['docAssessment']['exceptions']['all'] ?? null) ? $audit['docAssessment']['exceptions']['all'] : [],
+        ]);
+    }
 }

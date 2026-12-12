@@ -1280,4 +1280,28 @@ ok(in_array('serial_missing_in_nautobot', $qKeys, true)
     && in_array('EMEA', $qRes['regions'], true),
     'NautobotDataService::buildReconciliationQueue groups fleet drift, gaps, ambiguity, rack issues & expiring exceptions by region');
 
+// 15: Spare Equipment Planning, Site Readiness Assessment & Pre-Change Impact Comparison.
+$spPlan = NautobotDataService::buildSpareEquipmentPlan(
+    [
+        ['device_type' => ['id' => 'dt1', 'model' => 'OS6860N-P24M', 'manufacturer' => ['name' => 'ALE']], 'location' => ['id' => 'l1'], 'status' => ['name' => 'Active']],
+        ['device_type' => ['id' => 'dt1', 'model' => 'OS6860N-P24M', 'manufacturer' => ['name' => 'ALE']], 'location' => ['id' => 'l1'], 'status' => ['name' => 'Active']],
+        ['device_type' => ['id' => 'dt2', 'model' => 'C9300-48P', 'manufacturer' => ['name' => 'Cisco']], 'location' => ['id' => 'l1'], 'status' => ['name' => 'Active']],
+        ['device_type' => ['id' => 'dt2', 'model' => 'C9300-48P', 'manufacturer' => ['name' => 'Cisco']], 'location' => ['id' => 'l1'], 'status' => ['name' => 'Staged']],
+    ],
+    ['l1' => ['region' => 'EMEA']],
+    ['dt1' => true]
+);
+$readiness = NautobotDataService::buildFleetSiteReadiness([
+    ['site' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'monitoring_pct' => 100, 'serial_pct' => 95, 'ip_pct' => 100, 'score' => 92],
+    ['site' => 'NewPlant', 'region' => 'NA', 'responsible' => '', 'monitoring_pct' => 60, 'serial_pct' => 50, 'ip_pct' => 70, 'score' => 55],
+]);
+$impact = NautobotDataService::summarizeChangeImpact('core-sw01', 'rma_update', 12, 2, 18, 1);
+ok(count($spPlan) === 2
+    && $spPlan[0]['model'] === 'OS6860N-P24M' && $spPlan[0]['deficit'] === 1 && $spPlan[0]['status'] === 'Approaching EoL'
+    && $spPlan[1]['model'] === 'C9300-48P' && $spPlan[1]['spares'] === 1 && $spPlan[1]['status'] === 'Adequate'
+    && $readiness[0]['status'] === 'Ready' && $readiness[0]['passed'] === 7
+    && $readiness[1]['status'] === 'Not Ready'
+    && count($impact['warnings']) === 4,
+    'NautobotDataService builds Spare Equipment Plans, 7-point Site Readiness Assessments, and Pre-Change Impact Summaries');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

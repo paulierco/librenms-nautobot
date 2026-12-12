@@ -303,12 +303,23 @@
                                     <th>Rack</th>
                                     <th>Lifecycle</th>
                                     <th style="min-width:140px">Quality Score</th>
+                                    <th>Readiness</th>
+                                    <th class="text-right">Offline Doc</th>
                                 </tr>
                             </thead>
                             <tbody>
+                                @php
+                                    $readinessBySite = [];
+                                    foreach (($audit['siteReadiness'] ?? []) as $srRow) {
+                                        $readinessBySite[(string) ($srRow['site'] ?? '')] = $srRow;
+                                    }
+                                @endphp
                                 @foreach($siteScores as $ss)
                                     @php
                                         $sCol = $ss['grade'] === 'good' ? '#22c55e' : ($ss['grade'] === 'warn' ? '#f59e0b' : '#ef4444');
+                                        $srItem = $readinessBySite[(string) $ss['site']] ?? null;
+                                        $srSt = (string) ($srItem['status'] ?? '');
+                                        $srCls = $srSt === 'Ready' ? 'label-success' : ($srSt === 'Needs Attention' ? 'label-warning' : 'label-danger');
                                     @endphp
                                     <tr data-nb-fleet-row
                                         data-region="{{ $ss['region'] }}"
@@ -331,6 +342,16 @@
                                                 <strong style="color:{{ $sCol }};min-width:34px">{{ $ss['score'] }}%</strong>
                                                 <div class="nb-q-bar-wrap" style="flex:1;margin:0"><div class="nb-q-bar" style="width:{{ $ss['score'] }}%;background:{{ $sCol }}"></div></div>
                                             </div>
+                                        </td>
+                                        <td class="text-nowrap">
+                                            @if($srItem !== null)
+                                                <span class="label {{ $srCls }}" style="font-size:10px">{{ $srSt }} ({{ $srItem['passed'] }}/{{ $srItem['total'] }})</span>
+                                            @else
+                                                —
+                                            @endif
+                                        </td>
+                                        <td class="text-right text-nowrap">
+                                            <a href="{{ route('nautobot.site.package', ['site' => $ss['site']]) }}" target="_blank" class="btn btn-default btn-xs" title="Generate offline printable Site Documentation Package"><i class="fa fa-file-text-o"></i> Package</a>
                                         </td>
                                     </tr>
                                 @endforeach
@@ -565,6 +586,47 @@
                                 </div>
                             </div>
                         @endif
+                    </div>
+                @endif
+
+                {{-- 10. Spare Equipment Planning (Deployed vs Available Spares & EoL per Region) --}}
+                @php
+                    $sparePlan = is_array($audit['sparePlan'] ?? null) ? $audit['sparePlan'] : [];
+                @endphp
+                @if(count($sparePlan) > 0)
+                    <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px">
+                        <strong style="font-size:14px;display:block;margin-bottom:8px"><i class="fa fa-cubes"></i> Spare Equipment Planning ({{ count($sparePlan) }} hardware models across regions)</strong>
+                        <div class="table-responsive" style="max-height:240px;overflow:auto">
+                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                <thead>
+                                    <tr>
+                                        <th>Region</th>
+                                        <th>Vendor</th>
+                                        <th>Hardware Model</th>
+                                        <th class="text-right">Deployed</th>
+                                        <th class="text-right">Available Spares</th>
+                                        <th class="text-right">Recommended (5%)</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach(array_slice($sparePlan, 0, 40) as $sp)
+                                        @php
+                                            $spCls = $sp['status'] === 'Approaching EoL' ? 'label-danger' : ($sp['status'] === 'Spare Shortage' ? 'label-warning' : 'label-success');
+                                        @endphp
+                                        <tr>
+                                            <td>{{ $sp['region'] }}</td>
+                                            <td>{{ $sp['vendor'] }}</td>
+                                            <td><strong>{{ $sp['model'] }}</strong></td>
+                                            <td class="text-right">{{ (int) $sp['deployed'] }}</td>
+                                            <td class="text-right">{{ (int) $sp['spares'] }}</td>
+                                            <td class="text-right">{{ (int) $sp['recommended_spares'] }}@if($sp['deficit'] > 0) <span class="text-danger">(-{{ (int) $sp['deficit'] }})</span>@endif</td>
+                                            <td><span class="label {{ $spCls }}" style="font-size:10px">{{ $sp['status'] }}</span></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 @endif
 

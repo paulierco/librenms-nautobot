@@ -26,6 +26,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.api');
 
+    Route::get('/device/{device}/nautobot/impact', [NautobotDeviceController::class, 'changeImpact'])
+        ->whereNumber('device')
+        ->name('device.nautobot.impact');
+
     Route::get('/device/{device}/nautobot/trace/{interfaceId}', [NautobotDeviceController::class, 'trace'])
         ->whereNumber('device')
         ->where('interfaceId', '[a-f0-9-]{8,64}')
@@ -167,6 +171,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::post('/plugin/nautobot/queue/approve', [NautobotOverviewController::class, 'approveQueueBatch'])
         ->name('nautobot.queue.approve');
+
+    Route::get('/plugin/nautobot/site-package', [NautobotOverviewController::class, 'sitePackage'])
+        ->name('nautobot.site.package');
 
     Route::get('/plugin/nautobot/settings', [NautobotSettingsController::class, 'show'])
         ->name('nautobot.settings');

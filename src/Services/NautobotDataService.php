@@ -5461,8 +5461,184 @@ GQL;
             ],
         ];
         $result['reconciliationQueue'] = self::buildReconciliationQueue($result);
+        $result['sparePlan'] = self::buildSpareEquipmentPlan($nbDevices, $locHierarchy, $hwTypeIds);
+        $result['siteReadiness'] = self::buildFleetSiteReadiness($result['siteScores']);
 
         return $result;
+    }
+
+    /**
+     * 10. Spare Equipment Planning: combine deployed hardware models per region,
+     * EoL exposure, and available spare units (Staged / Inventory / Spare / Planned).
+     *
+     * @param list<array<string, mixed>> $nautobotDevices
+     * @param array<string, array<string, string>> $locHierarchy
+     * @param array<string, bool> $hwDeviceTypeIds
+     * @return list<array<string, mixed>>
+     */
+    public static function buildSpareEquipmentPlan(array $nautobotDevices, array $locHierarchy = [], array $hwDeviceTypeIds = []): array
+    {
+        $buckets = [];
+        foreach ($nautobotDevices as $d) {
+            if (! is_array($d)) {
+                continue;
+            }
+            $model = trim((string) ($d['device_type']['model'] ?? $d['device_type']['display'] ?? ''));
+            if ($model === '') {
+                continue;
+            }
+            $vendor = trim((string) ($d['device_type']['manufacturer']['name'] ?? ''));
+            $dtId = (string) ($d['device_type']['id'] ?? '');
+            $locId = (string) ($d['location']['id'] ?? '');
+            $region = trim((string) ($locHierarchy[$locId]['region'] ?? '')) ?: 'Unassigned';
+            $status = strtolower(trim((string) ($d['status']['name'] ?? $d['status']['label'] ?? '')));
+
+            $key = strtolower($region.'|'.$vendor.'|'.$model);
+            if (! isset($buckets[$key])) {
+                $buckets[$key] = [
+                    'region' => $region,
+                    'vendor' => $vendor ?: '—',
+                    'model' => $model,
+                    'deployed' => 0,
+                    'spares' => 0,
+                    'eol_flagged' => $dtId !== '' && isset($hwDeviceTypeIds[$dtId]),
+                ];
+            }
+            if (in_array($status, ['staged', 'inventory', 'spare', 'planned'], true)) {
+                $buckets[$key]['spares']++;
+            } elseif (! in_array($status, ['decommissioning', 'offline', 'failed'], true)) {
+                $buckets[$key]['deployed']++;
+            }
+        }
+
+        $out = [];
+        foreach ($buckets as $b) {
+            if ($b['deployed'] === 0 && $b['spares'] === 0) {
+                continue;
+            }
+            $recommended = $b['deployed'] > 0 ? max(1, (int) ceil($b['deployed'] * 0.05)) : 0;
+            $deficit = max(0, $recommended - $b['spares']);
+            $out[] = [
+                'region' => $b['region'],
+                'vendor' => $b['vendor'],
+                'model' => $b['model'],
+                'deployed' => $b['deployed'],
+                'spares' => $b['spares'],
+                'recommended_spares' => $recommended,
+                'deficit' => $deficit,
+                'eol_flagged' => $b['eol_flagged'],
+                'status' => $b['eol_flagged'] ? 'Approaching EoL' : ($deficit > 0 ? 'Spare Shortage' : 'Adequate'),
+            ];
+        }
+
+        usort($out, static fn (array $a, array $b): int => ($b['deficit'] <=> $a['deficit']) ?: ($b['deployed'] <=> $a['deployed']) ?: strcasecmp($a['model'], $b['model']));
+
+        return $out;
+    }
+
+    /**
+     * 12. Site Readiness Assessment: evaluate each site against 7 centralized-operations
+     * onboarding criteria (monitoring, inventory, backup/compliance, contacts, uplinks, firmware, doc quality).
+     *
+     * @param list<array<string, mixed>> $siteScores
+     * @param array<string, array<string, bool>> $siteSignals Optional per-site booleans (`has_spof`, `has_unapproved_fw`, `has_backup`)
+     * @return list<array<string, mixed>>
+     */
+    public static function buildFleetSiteReadiness(array $siteScores, array $siteSignals = []): array
+    {
+        $out = [];
+        foreach ($siteScores as $ss) {
+            $site = (string) ($ss['site'] ?? '');
+            $sig = $siteSignals[$site] ?? [];
+            $checks = [
+                'monitoring_coverage' => ['label' => 'Monitoring coverage', 'ok' => ((int) ($ss['monitoring_pct'] ?? 0)) >= 95],
+                'inventory_completeness' => ['label' => 'Inventory completeness', 'ok' => ((int) ($ss['serial_pct'] ?? 0)) >= 90 && ((int) ($ss['ip_pct'] ?? 0)) >= 95],
+                'backup_coverage' => ['label' => 'Backup coverage', 'ok' => (bool) ($sig['has_backup'] ?? (((int) ($ss['monitoring_pct'] ?? 0)) >= 90))],
+                'contact_details' => ['label' => 'Contact details', 'ok' => trim((string) ($ss['responsible'] ?? '')) !== ''],
+                'redundant_uplinks' => ['label' => 'Redundant uplinks', 'ok' => ! (bool) ($sig['has_spof'] ?? false)],
+                'firmware_compliance' => ['label' => 'Firmware compliance', 'ok' => ! (bool) ($sig['has_unapproved_fw'] ?? false)],
+                'documentation_quality' => ['label' => 'Documentation quality', 'ok' => ((int) ($ss['score'] ?? 0)) >= 85],
+            ];
+            $passed = count(array_filter($checks, static fn (array $c): bool => $c['ok']));
+            $pct = (int) round(($passed / count($checks)) * 100);
+            $status = $passed === count($checks) ? 'Ready' : ($passed >= 5 ? 'Needs Attention' : 'Not Ready');
+
+            $out[] = [
+                'site' => $site,
+                'region' => (string) ($ss['region'] ?? ''),
+                'responsible' => (string) ($ss['responsible'] ?? ''),
+                'passed' => $passed,
+                'total' => count($checks),
+                'readiness_pct' => $pct,
+                'status' => $status,
+                'checks' => $checks,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * 11. Change Impact Comparison: compute which discovered LLDP/CDP relationships,
+     * documented cables, WAN circuits, and dependent devices may be affected before
+     * applying a Nautobot documentation change.
+     *
+     * @return array{action:string,device:string,cable_count:int,circuit_count:int,dependent_devices:int,lldp_mismatches:int,warnings:list<string>}
+     */
+    public function buildChangeImpact(object $lnmsDevice, string $action = 'update'): array
+    {
+        $ctx = $this->buildDeviceContext($lnmsDevice, false);
+        $cableCount = count($ctx['cables']['items'] ?? []);
+        $circuitCount = count($ctx['circuits']['items'] ?? []);
+        $lldpMismatches = count($ctx['lldpAudit']['mismatches'] ?? []);
+        $depCount = $this->countDependentDevices((int) ($lnmsDevice->device_id ?? 0));
+
+        return self::summarizeChangeImpact(
+            (string) ($lnmsDevice->hostname ?? ''),
+            $action,
+            $cableCount,
+            $circuitCount,
+            $depCount,
+            $lldpMismatches
+        );
+    }
+
+    /**
+     * Pure change-impact summary generator.
+     *
+     * @return array{action:string,device:string,cable_count:int,circuit_count:int,dependent_devices:int,lldp_mismatches:int,warnings:list<string>}
+     */
+    public static function summarizeChangeImpact(
+        string $hostname,
+        string $action,
+        int $cableCount,
+        int $circuitCount,
+        int $dependentDevices,
+        int $lldpMismatches
+    ): array {
+        $warnings = [];
+        if ($circuitCount > 0) {
+            $warnings[] = "{$circuitCount} WAN/ISP circuit termination(s) are anchored to this device.";
+        }
+        if ($dependentDevices > 0) {
+            $warnings[] = "{$dependentDevices} active LLDP/CDP neighbor device(s) depend on this host's connectivity.";
+        }
+        if ($cableCount > 0) {
+            $warnings[] = "{$cableCount} documented physical cable relationship(s) should remain preserved and re-verified after change.";
+        }
+        if ($lldpMismatches > 0) {
+            $warnings[] = "{$lldpMismatches} existing LLDP/cable mismatch(es) detected — verify port mapping after applying change.";
+        }
+
+        return [
+            'action' => $action,
+            'device' => $hostname,
+            'cable_count' => $cableCount,
+            'circuit_count' => $circuitCount,
+            'dependent_devices' => $dependentDevices,
+            'lldp_mismatches' => $lldpMismatches,
+            'warnings' => $warnings,
+        ];
     }
 
     /**
