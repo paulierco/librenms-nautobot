@@ -45,7 +45,7 @@ final class SyncMaintenanceCommand extends Command
         $wait = SuppressionStateStore::$sharedLockWaitSeconds;
         $lock = SuppressionStateStore::acquireLock(SuppressionStateStore::SHARED_ALERT_LOCK, null, $wait);
         if ($lock === null) {
-            $this->error("Timed out after {$wait}s waiting for shared alert sync lock (".SuppressionStateStore::SHARED_ALERT_LOCK.'). Aborting.');
+            $this->error(SuppressionStateStore::formatLockFailure(SuppressionStateStore::SHARED_ALERT_LOCK, $wait).' Aborting.');
 
             return self::FAILURE;
         }

@@ -42,7 +42,7 @@ final class SyncLocationsCommand extends Command
 
         $lock = SuppressionStateStore::acquireLock('sync-locations');
         if ($lock === null) {
-            $this->error('Another nautobot:sync-locations process is already running. Aborting.');
+            $this->error(SuppressionStateStore::formatLockFailure('sync-locations', 0).' Aborting.');
 
             return self::FAILURE;
         }

@@ -36,6 +36,11 @@ final class SyncCacheCommand extends Command
 
         $lock = SuppressionStateStore::acquireLock('sync-cache');
         if ($lock === null) {
+            if (SuppressionStateStore::lastLockErrorKind() === 'io') {
+                $this->error(SuppressionStateStore::formatLockFailure('sync-cache', 0));
+
+                return self::FAILURE;
+            }
             $this->warn('Another nautobot:sync-cache process is already running. Skipping.');
 
             return self::SUCCESS;

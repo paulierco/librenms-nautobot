@@ -47,7 +47,7 @@ final class SyncStatusCommand extends Command
         $wait = SuppressionStateStore::$sharedLockWaitSeconds;
         $lock = SuppressionStateStore::acquireLock(SuppressionStateStore::SHARED_ALERT_LOCK, null, $wait);
         if ($lock === null) {
-            $this->error("Timed out after {$wait}s waiting for shared alert sync lock (".SuppressionStateStore::SHARED_ALERT_LOCK.'). Aborting to prevent concurrent mutations.');
+            $this->error(SuppressionStateStore::formatLockFailure(SuppressionStateStore::SHARED_ALERT_LOCK, $wait).' Aborting to prevent concurrent mutations.');
 
             return self::FAILURE;
         }
@@ -118,7 +118,19 @@ final class SyncStatusCommand extends Command
             $matched = self::matchSingleDevice($devName);
             if ($matched['ambiguous']) {
                 $skippedAmbiguous++;
-                $this->warn("Skipping ambiguous Nautobot host '{$devName}' (matched multiple LibreNMS devices).");
+                $mutedCandidates = [];
+                foreach ($matched['candidate_ids'] as $candId) {
+                    $matchedDeviceIds[$candId] = true;
+                    if (in_array(SuppressionStateStore::REASON_STATUS, SuppressionStateStore::reasonsFor($candId), true)) {
+                        $candDev = Device::query()->find($candId, ['device_id', 'hostname']);
+                        $mutedCandidates[] = $candDev !== null ? "{$candDev->hostname} (#{$candId})" : "#{$candId}";
+                    }
+                }
+                if ($mutedCandidates !== []) {
+                    $this->warn("Skipping ambiguous Nautobot host '{$devName}' (matched multiple LibreNMS devices; plugin-muted candidate(s): ".implode(', ', $mutedCandidates).'; leaving disable_notify unchanged).');
+                } else {
+                    $this->warn("Skipping ambiguous Nautobot host '{$devName}' (matched multiple LibreNMS devices).");
+                }
                 continue;
             }
             $device = $matched['device'];
@@ -279,34 +291,42 @@ final class SyncStatusCommand extends Command
      * Shared across sync commands (`sync-status`, `sync-maintenance`, `sync-locations`).
      *
      * @param list<string> $columns
-     * @return array{device:?Device,ambiguous:bool}
+     * @return array{device:?Device,ambiguous:bool,candidate_ids:list<int>}
      */
     public static function matchSingleDevice(string $devName, array $columns = ['device_id', 'hostname', 'disable_notify']): array
     {
         $exact = Device::query()
             ->where('hostname', $devName)
-            ->limit(2)
             ->get($columns);
         if ($exact->count() === 1) {
-            return ['device' => $exact->first(), 'ambiguous' => false];
+            return ['device' => $exact->first(), 'ambiguous' => false, 'candidate_ids' => []];
         }
         if ($exact->count() > 1) {
-            return ['device' => null, 'ambiguous' => true];
+            $ids = [];
+            foreach ($exact as $cand) {
+                $ids[] = (int) $cand->device_id;
+            }
+
+            return ['device' => null, 'ambiguous' => true, 'candidate_ids' => $ids];
         }
 
         $broad = Device::query()
             ->where('hostname', 'LIKE', $devName.'.%')
             ->orWhere('sysName', $devName)
-            ->limit(2)
             ->get($columns);
         if ($broad->count() === 1) {
-            return ['device' => $broad->first(), 'ambiguous' => false];
+            return ['device' => $broad->first(), 'ambiguous' => false, 'candidate_ids' => []];
         }
         if ($broad->count() > 1) {
-            return ['device' => null, 'ambiguous' => true];
+            $ids = [];
+            foreach ($broad as $cand) {
+                $ids[] = (int) $cand->device_id;
+            }
+
+            return ['device' => null, 'ambiguous' => true, 'candidate_ids' => $ids];
         }
 
-        return ['device' => null, 'ambiguous' => false];
+        return ['device' => null, 'ambiguous' => false, 'candidate_ids' => []];
     }
 
     /** @return list<string> */

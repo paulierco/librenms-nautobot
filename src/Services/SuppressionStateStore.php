@@ -32,6 +32,9 @@ final class SuppressionStateStore
     /** Default wait timeout (seconds) when acquiring the shared alert sync lock. */
     public static int $sharedLockWaitSeconds = 60;
     private static bool $sharedAlertLockHeldInProcess = false;
+    /** @var 'busy'|'io'|null Reason the most recent acquireLock() call returned null. */
+    private static ?string $lastLockErrorKind = null;
+    private static string $lastLockPath = '';
     private const TABLE = 'nautobot_suppression_state';
     private const METRICS_TABLE = 'nautobot_api_metrics';
     private const IMPORT_MARKER_KEY = 'legacy_sup_imported';
@@ -516,25 +519,63 @@ final class SuppressionStateStore
         });
     }
 
+    /** @return 'busy'|'io'|null */
+    public static function lastLockErrorKind(): ?string
+    {
+        return self::$lastLockErrorKind;
+    }
+
+    public static function lastLockPath(): string
+    {
+        return self::$lastLockPath;
+    }
+
+    public static function formatLockFailure(string $name, int $waitSeconds = 0): string
+    {
+        $path = self::$lastLockPath !== '' ? self::$lastLockPath : $name;
+        if (self::$lastLockErrorKind === 'io') {
+            return "Cannot open lock file '{$path}' (check owner and permissions).";
+        }
+        if ($waitSeconds > 0) {
+            return "Timed out after {$waitSeconds}s waiting for shared alert sync lock ({$name}) at '{$path}'.";
+        }
+
+        return "Lock '{$name}' ('{$path}') is held by another process.";
+    }
+
     /**
      * Acquire an exclusive concurrency lock for a sync command, waiting up to `$waitSeconds`.
+     * Call `lastLockErrorKind()` / `formatLockFailure()` when `null` is returned to distinguish
+     * a busy lock (`'busy'`) from an unopenable lock directory/file (`'io'`).
      *
      * @return resource|null
      */
     public static function acquireLock(string $name, ?string $dirOverride = null, int $waitSeconds = 0)
     {
+        self::$lastLockErrorKind = null;
+        self::$lastLockPath = '';
+
         $safe = preg_replace('/[^a-z0-9_-]+/i', '_', $name) ?: 'sync';
         $dir = $dirOverride ?? self::defaultDir();
         if ($dir === '') {
+            self::$lastLockErrorKind = 'io';
+            self::$lastLockPath = '(empty lock directory)';
+
             return null;
         }
+        $lockPath = rtrim($dir, '/').'/'.$safe.'.lock';
+        self::$lastLockPath = $lockPath;
+
         try {
-            if (! is_dir($dir)) {
-                @mkdir($dir, 0750, true);
+            if (! is_dir($dir) && ! @mkdir($dir, 0750, true) && ! is_dir($dir)) {
+                self::$lastLockErrorKind = 'io';
+
+                return null;
             }
-            $lockPath = rtrim($dir, '/').'/'.$safe.'.lock';
             $fp = @fopen($lockPath, 'c+');
             if (! is_resource($fp)) {
+                self::$lastLockErrorKind = 'io';
+
                 return null;
             }
             $deadline = microtime(true) + max(0, $waitSeconds);
@@ -548,12 +589,15 @@ final class SuppressionStateStore
                 }
                 if ($waitSeconds <= 0 || microtime(true) >= $deadline) {
                     @fclose($fp);
+                    self::$lastLockErrorKind = 'busy';
 
                     return null;
                 }
                 usleep(100_000);
             }
         } catch (Throwable) {
+            self::$lastLockErrorKind = 'io';
+
             return null;
         }
     }
@@ -573,7 +617,7 @@ final class SuppressionStateStore
         $lockDir = $pathOverride !== null ? dirname($pathOverride) : null;
         $lock = self::acquireLock(self::SHARED_ALERT_LOCK, $lockDir, self::$sharedLockWaitSeconds);
         if ($lock === null) {
-            throw new \RuntimeException('Timed out waiting for shared alert sync lock ('.self::SHARED_ALERT_LOCK.').');
+            throw new \RuntimeException(self::formatLockFailure(self::SHARED_ALERT_LOCK, self::$sharedLockWaitSeconds));
         }
         try {
             return $fn();

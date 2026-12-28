@@ -38,6 +38,11 @@ final class RecordTopologyHistoryCommand extends Command
         if (! $dryRun) {
             $lock = SuppressionStateStore::acquireLock('topology_history');
             if ($lock === null) {
+                if (SuppressionStateStore::lastLockErrorKind() === 'io') {
+                    $this->error(SuppressionStateStore::formatLockFailure('topology_history', 0));
+
+                    return self::FAILURE;
+                }
                 $this->warn('Another nautobot:record-topology run is already active; skipping.');
 
                 return self::SUCCESS;

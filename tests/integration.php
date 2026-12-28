@@ -1348,5 +1348,103 @@ $nbStatusOverrides = [];
 $nbOmitDevices = [];
 $nbForceTruncated = false;
 
+echo "\n=== NEXT RELEASE ITEM 1: Distinguish unopenable lock vs busy lock timeout ===\n";
+$lockDirPath = storage_path('app/nautobot-suppression');
+$lockFilePath = $lockDirPath.'/sync-alerts.lock';
+@mkdir($lockDirPath, 0750, true);
+@unlink($lockFilePath);
+@mkdir($lockFilePath, 0750, true); // Directory at lock-file path makes fopen('c+') fail immediately (even as root).
+$tLockStart = microtime(true);
+$prevWaitUnopen = SuppressionStateStore::$sharedLockWaitSeconds;
+SuppressionStateStore::$sharedLockWaitSeconds = 5;
+try {
+    $ioExit = Artisan::call('nautobot:sync-status');
+    $ioOut = Artisan::output();
+    $ioElapsed = microtime(true) - $tLockStart;
+    $jsonIoErr = '';
+    try {
+        SuppressionStateStore::recordMute(1, SuppressionStateStore::REASON_STATUS, false, ['status' => 'Planned'], $lockDirPath.'/owned-io-test.json');
+    } catch (Throwable $e) {
+        $jsonIoErr = $e->getMessage();
+    }
+} finally {
+    SuppressionStateStore::$sharedLockWaitSeconds = $prevWaitUnopen;
+    @rmdir($lockFilePath);
+}
+$check(
+    $ioExit !== 0
+    && $ioElapsed < 1.0
+    && str_contains($ioOut, $lockFilePath)
+    && str_contains(strtolower($ioOut), 'cannot open')
+    && str_contains(strtolower($ioOut), 'permission')
+    && ! str_contains(strtolower($ioOut), 'timed out')
+    && str_contains(strtolower($jsonIoErr), 'cannot open'),
+    'next-item1: unopenable lock fails immediately with path and permissions message (including withJsonLock)',
+    "exit={$ioExit} elapsed=".round($ioElapsed, 2).'s out='.trim($ioOut)." jsonErr={$jsonIoErr}"
+);
+
+echo "\n=== NEXT RELEASE ITEM 2: Ambiguous devices with plugin mute not reported as missing ===\n";
+$resetMute();
+$amb1 = new Device();
+$amb1->hostname = 'amb-a.example.com';
+$amb1->sysName = 'amb-switch';
+$amb1->os = 'aos';
+$amb1->ip = '10.10.0.61';
+$amb1->status = 1;
+$amb1->status_reason = '';
+$amb1->disabled = 0;
+$amb1->disable_notify = 0;
+$amb1->save();
+$amb2 = new Device();
+$amb2->hostname = 'amb-b.example.com';
+$amb2->sysName = 'amb-switch';
+$amb2->os = 'aos';
+$amb2->ip = '10.10.0.62';
+$amb2->status = 1;
+$amb2->status_reason = '';
+$amb2->disabled = 0;
+$amb2->disable_notify = 0;
+$amb2->save();
+$amb3 = new Device();
+$amb3->hostname = 'amb-c.example.com';
+$amb3->sysName = 'amb-switch';
+$amb3->os = 'aos';
+$amb3->ip = '10.10.0.63';
+$amb3->status = 1;
+$amb3->status_reason = '';
+$amb3->disabled = 0;
+$amb3->disable_notify = 1;
+$amb3->save();
+// Put plugin mute on the 3rd matching device so any limit(2) misses it!
+DB::table('nautobot_suppression_state')->insert([
+    'device_id' => $amb3->device_id,
+    'manual_preexisting' => 0,
+    'reasons_json' => json_encode(['nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Planned', 'owned_by_status' => true]]),
+    'updated_at' => gmdate('Y-m-d H:i:s'),
+]);
+$nbExtraDevices = [[
+    'id' => 'amb-uuid-1', 'name' => 'amb-switch',
+    'status' => ['name' => 'Planned'],
+    'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+]];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$ambOut = Artisan::output();
+$amb3After = (int) Device::query()->find($amb3->device_id)->disable_notify;
+$amb1->delete();
+$amb2->delete();
+$amb3->delete();
+$nbExtraDevices = [];
+DB::table('nautobot_suppression_state')->delete();
+$check(
+    $amb3After === 1
+    && str_contains($ambOut, 'amb-switch')
+    && str_contains($ambOut, 'amb-c.example.com')
+    && str_contains(strtolower($ambOut), 'plugin-muted')
+    && ! str_contains($ambOut, 'not matched in Nautobot')
+    && str_contains($ambOut, 'Missing from Nautobot: 0'),
+    'next-item2: ambiguous 3rd muted device warned only in ambiguous warning, Missing from Nautobot=0, disable_notify unchanged',
+    "amb3Mute={$amb3After} out=".trim($ambOut)
+);
+
 echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
 exit($failed > 0 ? 1 : 0);
