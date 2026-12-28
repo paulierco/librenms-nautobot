@@ -41,14 +41,42 @@ namespace Illuminate\Http {
     class RedirectResponse {}
 }
 namespace Illuminate\Support\Facades {
-    class Cache { public static function __callStatic(string $n, array $a): mixed { return null; } }
-    class Crypt { public static function __callStatic(string $n, array $a): mixed { return ''; } }
-    class DB { public static function __callStatic(string $n, array $a): mixed { return null; } }
-    class Gate { public static function authorize(string $ability, mixed $args = null): void {} }
-    class Http { public static function __callStatic(string $n, array $a): mixed { return null; } }
+    class Cache {
+        public static function get(string $key, mixed $default = null): mixed { return $default; }
+        public static function put(string $key, mixed $value, mixed $ttl = null): bool { return true; }
+        public static function has(string $key): bool { return false; }
+        public static function forget(string $key): bool { return true; }
+        public static function remember(string $key, mixed $ttl, callable $callback): mixed { return null; }
+    }
+    class Crypt {
+        public static function encryptString(string $value): string { return $value; }
+        public static function decryptString(string $payload): string { return $payload; }
+    }
+    class DB {
+        public static function table(string $table): mixed { return null; }
+        public static function __callStatic(string $n, array $a): mixed { return null; }
+    }
+    class Gate {
+        public static function authorize(string $ability, mixed $args = null): void {}
+        public static function allows(string $ability, mixed $args = null): bool { return false; }
+    }
+    class Http {
+        public static function timeout(int|float $seconds): mixed { return null; }
+        public static function connectTimeout(int|float $seconds): mixed { return null; }
+        public static function __callStatic(string $n, array $a): mixed { return null; }
+    }
     class Log { public static function __callStatic(string $n, array $a): void {} }
-    class Route { public static function __callStatic(string $n, array $a): mixed { return null; } }
-    class Artisan { public static function __callStatic(string $n, array $a): mixed { return 0; } }
+    class Route {
+        public static function middleware(mixed $middleware): mixed { return null; }
+        public static function get(string $uri, mixed $action = null): mixed { return null; }
+        public static function post(string $uri, mixed $action = null): mixed { return null; }
+        public static function patch(string $uri, mixed $action = null): mixed { return null; }
+        public static function delete(string $uri, mixed $action = null): mixed { return null; }
+    }
+    class Artisan {
+        public static function call(string $command, array $parameters = []): int { return 0; }
+        public static function output(): string { return ''; }
+    }
 }
 namespace Illuminate\Container {
     class Container { public static function getInstance(): self { return new self(); } public function bound(string $k): bool { return false; } public function make(string $k): mixed { return null; } }
@@ -56,6 +84,7 @@ namespace Illuminate\Container {
 namespace App\Models {
     class Device { public static function query(): mixed { return null; } public int $device_id = 0; public string $hostname = ''; public string $sysName = ''; public ?string $ip = null; public string $serial = ''; public string $hardware = ''; public string $version = ''; public string $os = ''; public int $disable_notify = 0; public function save(): bool { return true; } }
     class Port { public static function query(): mixed { return null; } }
+    class Location { public static function query(): mixed { return null; } }
     class Link { public static function query(): mixed { return null; } }
     class Sensor { public static function query(): mixed { return null; } }
     class Plugin { public static function query(): mixed { return null; } }
@@ -98,4 +127,5 @@ namespace {
     function app(?string $abstract = null): mixed { return null; }
     function storage_path(string $path = ''): string { return $path; }
     function session(?string $key = null): mixed { return null; }
+    function request(?string $key = null, mixed $default = null): mixed { return null; }
 }
