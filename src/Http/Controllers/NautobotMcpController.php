@@ -8,6 +8,7 @@ use App\Models\Device;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
@@ -32,53 +33,149 @@ final class NautobotMcpController
         ]);
     }
 
-    /** Execute a single read-only MCP tool by name. */
+    /** Execute a single read-only MCP tool by name (HTTP helper endpoint). */
     public function call(Request $request, NautobotDataService $service): JsonResponse
     {
         abort_unless(NautobotServiceProvider::isEnabled(), 403);
 
         $tool = trim((string) $request->input('tool', ''));
         $args = is_array($request->input('arguments')) ? $request->input('arguments') : [];
+        $isBearer = (bool) $request->attributes->get(NautobotApiAuth::ATTR_BEARER, false);
 
+        return $this->dispatchTool($request, $tool, $args, $service, $isBearer);
+    }
+
+    /**
+     * Standard MCP JSON-RPC 2.0 endpoint (`POST /api/nautobot/v1/mcp`).
+     * Supports `initialize`, `notifications/initialized`, `tools/list`, and `tools/call`.
+     * Protected by `NautobotApiAuth` (Bearer API token or authenticated LibreNMS session).
+     */
+    public function jsonRpc(Request $request, NautobotDataService $service): JsonResponse
+    {
+        abort_unless(NautobotServiceProvider::isEnabled(), 403);
+
+        $payload = json_decode((string) $request->getContent(), true);
+        if (! is_array($payload)) {
+            $payload = $request->all();
+        }
+        $id = $payload['id'] ?? null;
+        $method = trim((string) ($payload['method'] ?? ''));
+        $params = is_array($payload['params'] ?? null) ? $payload['params'] : [];
+        $isBearer = (bool) $request->attributes->get(NautobotApiAuth::ATTR_BEARER, false);
+
+        if ($method === 'notifications/initialized') {
+            return response()->json(['jsonrpc' => '2.0', 'id' => $id, 'result' => new \stdClass()], 200);
+        }
+
+        if ($method === 'initialize') {
+            return response()->json([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'protocolVersion' => '2024-11-05',
+                    'capabilities' => ['tools' => ['listChanged' => false]],
+                    'serverInfo' => ['name' => 'librenms-nautobot', 'version' => '1.27.0'],
+                ],
+            ]);
+        }
+
+        if ($method === 'tools/list') {
+            $tools = array_map(static function (array $t): array {
+                $props = [];
+                foreach ($t['parameters'] as $k => $desc) {
+                    $props[$k] = ['type' => str_contains($desc, 'int') ? 'integer' : 'string', 'description' => $desc];
+                }
+
+                return [
+                    'name' => $t['name'],
+                    'description' => $t['description'],
+                    'inputSchema' => ['type' => 'object', 'properties' => $props],
+                ];
+            }, self::toolManifest());
+
+            return response()->json([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => ['tools' => $tools],
+            ]);
+        }
+
+        if ($method === 'tools/call') {
+            $tool = trim((string) ($params['name'] ?? ''));
+            $args = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+            $resp = $this->dispatchTool($request, $tool, $args, $service, $isBearer);
+            $status = method_exists($resp, 'getStatusCode') ? (int) $resp->getStatusCode() : 200;
+            $data = method_exists($resp, 'getData') ? $resp->getData(true) : [];
+            if ($status >= 400) {
+                return response()->json([
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => [
+                        'isError' => true,
+                        'content' => [['type' => 'text', 'text' => (string) json_encode($data, JSON_UNESCAPED_SLASHES)]],
+                    ],
+                ], $status);
+            }
+
+            return response()->json([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'isError' => false,
+                    'content' => [['type' => 'text', 'text' => (string) json_encode($data['result'] ?? $data, JSON_UNESCAPED_SLASHES)]],
+                ],
+            ]);
+        }
+
+        return response()->json([
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'error' => ['code' => -32601, 'message' => 'Method not found: '.$method],
+        ], 404);
+    }
+
+    /** @param array<string, mixed> $args */
+    private function dispatchTool(Request $request, string $tool, array $args, NautobotDataService $service, bool $isBearer): JsonResponse
+    {
         return match ($tool) {
-            'get_device_context' => $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            'get_device_context' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'device' => $ctx['device'] ?? null,
                 'match_confidence' => $ctx['confidence'] ?? null,
                 'contacts' => $ctx['contacts'] ?? [],
                 'cached_at' => $ctx['cached_at'] ?? null,
             ]),
-            'get_device_documentation_drift' => $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            'get_device_documentation_drift' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'drift' => $ctx['drift'] ?? [],
                 'hardware_replacement' => $ctx['hardwareReplacement'] ?? null,
                 'lldp_audit' => $ctx['lldpAudit'] ?? null,
             ]),
-            'get_cable_trace' => $this->handleCableTrace($args, $service),
-            'get_interface_intent' => $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            'get_cable_trace' => $this->handleCableTrace($args, $service, $isBearer),
+            'get_interface_intent' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'cables' => $ctx['cables']['items'] ?? [],
                 'lldp_audit' => $ctx['lldpAudit'] ?? null,
             ]),
-            'get_circuit_context' => $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            'get_circuit_context' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'circuits' => $ctx['circuits'] ?? [],
                 'circuit_maintenances' => $ctx['circuits']['maintenances'] ?? [],
             ]),
-            'get_device_lifecycle' => $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            'get_device_lifecycle' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'lifecycle' => $ctx['lifecycle'] ?? [],
                 'software' => $ctx['software'] ?? [],
             ]),
-            'get_compliance_status' => $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            'get_compliance_status' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'golden_config' => $ctx['goldenConfig'] ?? [],
             ]),
-            'get_location_inventory' => $this->handleLocationInventory($request, $args, $service),
-            'get_monitoring_gaps' => $this->handleFleetSlice($request, $service, 'monitoringGaps'),
-            'get_undocumented_devices' => $this->handleFleetSlice($request, $service, 'shadowDevices'),
-            'get_redundancy_issues' => $this->handleRedundancy($request, $args, $service),
-            'get_site_documentation_score' => $this->handleSiteScore($request, $args, $service),
+            'get_location_inventory' => $this->handleLocationInventory($request, $args, $service, $isBearer),
+            'get_monitoring_gaps' => $this->handleFleetSlice($request, $service, 'monitoringGaps', $isBearer),
+            'get_undocumented_devices' => $this->handleFleetSlice($request, $service, 'shadowDevices', $isBearer),
+            'get_redundancy_issues' => $this->handleRedundancy($request, $args, $service, $isBearer),
+            'get_site_documentation_score' => $this->handleSiteScore($request, $args, $service, $isBearer),
             default => response()->json(['ok' => false, 'error' => 'Unknown read-only MCP tool: '.$tool], 404),
         };
     }
@@ -124,26 +221,30 @@ final class NautobotMcpController
      * @param array<string, mixed> $args
      * @param callable(array<string, mixed>): array<string, mixed> $projector
      */
-    private function handleDeviceTool(array $args, NautobotDataService $service, callable $projector): JsonResponse
+    private function handleDeviceTool(array $args, NautobotDataService $service, bool $isBearer, callable $projector): JsonResponse
     {
         $device = $this->resolveDevice($args);
         if ($device === null) {
             return response()->json(['ok' => false, 'error' => 'Device not found (provide device_id or hostname).'], 404);
         }
-        Gate::authorize('view', $device);
+        if (! $isBearer) {
+            Gate::authorize('view', $device);
+        }
         $ctx = $service->forDevice($device, false);
 
         return response()->json(['ok' => true, 'result' => $projector($ctx)]);
     }
 
     /** @param array<string, mixed> $args */
-    private function handleCableTrace(array $args, NautobotDataService $service): JsonResponse
+    private function handleCableTrace(array $args, NautobotDataService $service, bool $isBearer): JsonResponse
     {
         $device = $this->resolveDevice($args);
         if ($device === null) {
             return response()->json(['ok' => false, 'error' => 'Device not found.'], 404);
         }
-        Gate::authorize('view', $device);
+        if (! $isBearer) {
+            Gate::authorize('view', $device);
+        }
         $ifId = trim((string) ($args['interface_id'] ?? ''));
         if ($ifId === '') {
             return response()->json(['ok' => false, 'error' => 'interface_id (Nautobot interface UUID) is required.'], 422);
@@ -154,9 +255,11 @@ final class NautobotMcpController
     }
 
     /** @param array<string, mixed> $args */
-    private function handleLocationInventory(Request $request, array $args, NautobotDataService $service): JsonResponse
+    private function handleLocationInventory(Request $request, array $args, NautobotDataService $service, bool $isBearer): JsonResponse
     {
-        abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        if (! $isBearer) {
+            abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        }
         $fleet = $service->fleetOverview(false);
         $loc = strtolower(trim((string) ($args['location'] ?? '')));
         $items = is_array($fleet['devices'] ?? null) ? $fleet['devices'] : [];
@@ -167,9 +270,11 @@ final class NautobotMcpController
         return response()->json(['ok' => true, 'count' => count($items), 'result' => array_slice($items, 0, 500)]);
     }
 
-    private function handleFleetSlice(Request $request, NautobotDataService $service, string $key): JsonResponse
+    private function handleFleetSlice(Request $request, NautobotDataService $service, string $key, bool $isBearer): JsonResponse
     {
-        abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        if (! $isBearer) {
+            abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        }
         $fleet = $service->fleetOverview(false);
         $items = is_array($fleet['audit'][$key] ?? null) ? $fleet['audit'][$key] : [];
 
@@ -177,24 +282,28 @@ final class NautobotMcpController
     }
 
     /** @param array<string, mixed> $args */
-    private function handleRedundancy(Request $request, array $args, NautobotDataService $service): JsonResponse
+    private function handleRedundancy(Request $request, array $args, NautobotDataService $service, bool $isBearer): JsonResponse
     {
         if (! empty($args['device_id']) || ! empty($args['hostname'])) {
-            return $this->handleDeviceTool($args, $service, static fn (array $ctx): array => [
+            return $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'resilience_findings' => $ctx['resilienceChecks'] ?? [],
             ]);
         }
-        abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        if (! $isBearer) {
+            abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        }
         $fleet = $service->fleetOverview(false);
 
         return response()->json(['ok' => true, 'result' => $fleet['resilienceAudit'] ?? []]);
     }
 
     /** @param array<string, mixed> $args */
-    private function handleSiteScore(Request $request, array $args, NautobotDataService $service): JsonResponse
+    private function handleSiteScore(Request $request, array $args, NautobotDataService $service, bool $isBearer): JsonResponse
     {
-        abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        if (! $isBearer) {
+            abort_unless(SettingsStore::canViewFleet($request->user()), 403);
+        }
         $fleet = $service->fleetOverview(false);
         $sites = is_array($fleet['audit']['siteScores'] ?? null) ? $fleet['audit']['siteScores'] : [];
         $loc = strtolower(trim((string) ($args['location'] ?? '')));

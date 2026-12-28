@@ -48,3 +48,100 @@ jobs:
 
       - name: Run PHPStan (catches missing methods & undefined symbols)
         run: phpstan analyse --configuration=phpstan.neon --no-progress
+
+  librenms-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, xml, curl, gd, pdo_sqlite, sqlite3, zip, bcmath
+          coverage: none
+
+      - name: Shallow clone LibreNMS
+        run: git clone --depth 1 https://github.com/librenms/librenms.git librenms
+
+      - name: Install LibreNMS composer dependencies
+        working-directory: librenms
+        run: |
+          cp .env.example .env
+          echo "APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')" >> .env
+          echo "DB_CONNECTION=sqlite" >> .env
+          echo "DB_DATABASE=/tmp/librenms_ci.sqlite" >> .env
+          touch /tmp/librenms_ci.sqlite
+          composer install --no-dev --no-interaction --prefer-dist --ignore-platform-reqs --no-scripts
+
+      - name: Verify Plugin ServiceProvider, Routes, Commands & Blade Compilation in Real LibreNMS
+        working-directory: librenms
+        run: |
+          ln -s "$GITHUB_WORKSPACE/plugin" "$GITHUB_WORKSPACE/librenms/plugins/Nautobot"
+          php -r '
+          require "vendor/autoload.php";
+          $pluginDir = __DIR__ . "/plugins/Nautobot";
+          spl_autoload_register(static function (string $class) use ($pluginDir): void {
+              $prefix = "LibreNMS\\Plugins\\Nautobot\\";
+              if (str_starts_with($class, $prefix)) {
+                  $rel = str_replace("\\", "/", substr($class, strlen($prefix))) . ".php";
+                  $file = $pluginDir . "/src/" . $rel;
+                  if (is_file($file)) require_once $file;
+              }
+          });
+          $app = require "bootstrap/app.php";
+          $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+          $kernel->bootstrap();
+          $compiler = $app->make("blade.compiler");
+          $rii = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($pluginDir . "/resources/views"));
+          $compiledCount = 0;
+          foreach ($rii as $f) {
+              if (!$f->isFile() || !str_ends_with($f->getFilename(), ".blade.php")) continue;
+              $php = $compiler->compileString((string) file_get_contents($f->getPathname()));
+              $tmp = tempnam(sys_get_temp_dir(), "lnms-blade-");
+              file_put_contents($tmp, $php);
+              $out = []; $rc = 0;
+              exec("php -l " . escapeshellarg($tmp) . " 2>&1", $out, $rc);
+              @unlink($tmp);
+              if ($rc !== 0) {
+                  fwrite(STDERR, "Blade compile error in {$f->getPathname()}:\n" . implode("\n", $out) . "\n");
+                  exit(1);
+              }
+              $compiledCount++;
+          }
+          echo "PASS Real LibreNMS Blade compiled {$compiledCount} templates cleanly.\n";
+          $migFile = $pluginDir . "/database/migrations/2026_12_28_000001_create_nautobot_state_tables.php";
+          $mig = require $migFile;
+          $mig->up();
+          foreach (["nautobot_api_metrics","nautobot_api_samples","nautobot_suppression_state","nautobot_topology_state","nautobot_topology_events"] as $tbl) {
+              if (!Illuminate\Support\Facades\Schema::hasTable($tbl)) {
+                  fwrite(STDERR, "Missing migrated table: {$tbl}\n");
+                  exit(1);
+              }
+          }
+          echo "PASS SQLite migration created all 5 Nautobot state tables.\n";
+          '
+          php -r '
+          require "vendor/autoload.php";
+          $pluginDir = __DIR__ . "/plugins/Nautobot";
+          spl_autoload_register(static function (string $class) use ($pluginDir): void {
+              $prefix = "LibreNMS\\Plugins\\Nautobot\\";
+              if (str_starts_with($class, $prefix)) {
+                  $rel = str_replace("\\", "/", substr($class, strlen($prefix))) . ".php";
+                  $file = $pluginDir . "/src/" . $rel;
+                  if (is_file($file)) require_once $file;
+              }
+          });
+          $app = require "bootstrap/app.php";
+          $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+          $kernel->bootstrap();
+          $app->register(LibreNMS\Plugins\Nautobot\NautobotServiceProvider::class);
+          $routes = collect($app->make("router")->getRoutes())->filter(fn ($r) => str_contains($r->uri(), "nautobot"))->count();
+          if ($routes < 30) {
+              fwrite(STDERR, "Expected >=30 nautobot routes registered, got {$routes}\n");
+              exit(1);
+          }
+          echo "PASS Real LibreNMS registered {$routes} Nautobot plugin routes.\n";
+          '

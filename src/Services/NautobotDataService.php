@@ -104,6 +104,118 @@ final class NautobotDataService
     }
 
     /**
+     * Lightweight summary payload for the async Device -> Overview widget.
+     * Reuses the warm device cache when available; otherwise fetches ONLY the core device match
+     * (skipping cables, LLDP, circuits, Golden Config, lifecycle, images, VPN, and topology history)
+     * so slow Nautobot instances never slow down LibreNMS page loads.
+     *
+     * @return array<string, mixed>
+     */
+    public function overviewWidgetData(object $lnmsDevice): array
+    {
+        if (! $this->client->isConfigured()) {
+            return ['found' => false, 'configured' => false];
+        }
+
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($deviceId > 0) {
+            try {
+                $cached = Cache::get('nautobot.device.'.$deviceId);
+                if (is_array($cached)) {
+                    return self::summarizeForOverviewWidget($cached);
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        $match = $this->matcher->match($lnmsDevice);
+        if (! empty($match['error']) || ! is_array($match['device'] ?? null)) {
+            return [
+                'found' => false,
+                'configured' => true,
+                'error' => $match['error'] ?? null,
+            ];
+        }
+
+        $nb = $match['device'];
+        $statusObj = $nb['status'] ?? null;
+        $statusLabel = is_array($statusObj) ? (string) ($statusObj['name'] ?? $statusObj['label'] ?? 'Unknown') : (string) ($statusObj ?: 'Unknown');
+        $statusColor = is_array($statusObj) ? (string) ($statusObj['color'] ?? '22c55e') : '22c55e';
+        $role = is_array($nb['role'] ?? null) ? (string) ($nb['role']['name'] ?? '') : '';
+        $location = is_array($nb['location'] ?? null) ? (string) ($nb['location']['name'] ?? '') : '';
+        $rack = is_array($nb['rack'] ?? null) ? (string) ($nb['rack']['name'] ?? '') : '';
+        $pos = $nb['position'] ?? null;
+        $position = $pos !== null && $pos !== '' ? 'U'.$pos : '';
+        $uuid = (string) ($nb['id'] ?? '');
+        $uiUrl = $uuid !== '' ? rtrim($this->client->baseUrl(), '/').'/dcim/devices/'.$uuid.'/' : '';
+
+        return [
+            'found' => true,
+            'configured' => true,
+            'lightweight' => true,
+            'status' => $statusLabel,
+            'status_color' => ltrim($statusColor ?: '22c55e', '#'),
+            'role' => $role,
+            'location' => $location,
+            'rack' => $rack,
+            'position' => $position,
+            'ui_url' => $uiUrl,
+            'software_version' => (string) ($nb['software_version']['version'] ?? ''),
+            'software_status' => 'unknown',
+            'software_preferred' => '',
+            'compliance_installed' => false,
+            'compliance_ok' => null,
+            'compliance_failed' => 0,
+            'primary_contact' => null,
+            'pending_approvals' => 0,
+        ];
+    }
+
+    /**
+     * Project a full device bundle down to the minimal overview widget payload.
+     *
+     * @param array<string, mixed> $info
+     * @return array<string, mixed>
+     */
+    public static function summarizeForOverviewWidget(array $info): array
+    {
+        if (empty($info['found'])) {
+            return ['found' => false, 'configured' => (bool) ($info['configured'] ?? true)];
+        }
+        $nb = is_array($info['device'] ?? null) ? $info['device'] : [];
+        $gc = is_array($info['goldenConfig'] ?? null) ? $info['goldenConfig'] : [];
+        $sw = is_array($info['software'] ?? null) ? $info['software'] : [];
+        $contacts = is_array($info['contacts'] ?? null) ? $info['contacts'] : [];
+        $c0 = is_array($contacts[0] ?? null) ? $contacts[0] : null;
+        $approvals = is_array($info['approvals'] ?? null) ? $info['approvals'] : [];
+
+        return [
+            'found' => true,
+            'configured' => true,
+            'lightweight' => false,
+            'status' => (string) ($nb['status'] ?? 'Unknown'),
+            'status_color' => ltrim((string) ($nb['status_color'] ?? '22c55e'), '#'),
+            'role' => (string) ($nb['role'] ?? ''),
+            'location' => (string) ($nb['location'] ?? ''),
+            'rack' => (string) ($nb['rack'] ?? ''),
+            'position' => (string) ($nb['position'] ?? ''),
+            'ui_url' => (string) ($nb['ui_url'] ?? ''),
+            'software_version' => (string) ($nb['software_version'] ?? ''),
+            'software_status' => (string) ($sw['status'] ?? 'unknown'),
+            'software_preferred' => (string) ($sw['preferred_version'] ?? ''),
+            'compliance_installed' => ! empty($gc['installed']),
+            'compliance_ok' => array_key_exists('compliant', $gc) ? $gc['compliant'] : null,
+            'compliance_failed' => (int) ($gc['summary']['non_compliant'] ?? 0),
+            'primary_contact' => $c0 !== null ? [
+                'name' => (string) ($c0['name'] ?? ''),
+                'phone' => (string) ($c0['phone'] ?? ''),
+                'email' => (string) ($c0['email'] ?? ''),
+            ] : null,
+            'pending_approvals' => count($approvals),
+        ];
+    }
+
+    /**
      * Backwards-compatible alias for `fleetOverview()`.
      *
      * @return array<string, mixed>
@@ -507,49 +619,7 @@ final class NautobotDataService
      */
     public static function computeFiberDiagnostics(?array $nearOpt, ?array $farOpt, array $nearStats = [], array $farStats = []): ?array
     {
-        if ($nearOpt === null && $farOpt === null) {
-            return null;
-        }
-        $nTx = $nearOpt['tx'] ?? null;
-        $nRx = $nearOpt['rx'] ?? null;
-        $fTx = $farOpt['tx'] ?? null;
-        $fRx = $farOpt['rx'] ?? null;
-
-        $lossAB = ($nTx !== null && $fRx !== null) ? round((float) $nTx - (float) $fRx, 1) : null;
-        $lossBA = ($fTx !== null && $nRx !== null) ? round((float) $fTx - (float) $nRx, 1) : null;
-
-        $status = 'operational';
-        if (($nearOpt['status'] ?? '') === 'crit' || ($farOpt['status'] ?? '') === 'crit'
-            || ($lossAB !== null && $lossAB >= 12.0) || ($lossBA !== null && $lossBA >= 12.0)) {
-            $status = 'critical';
-        } elseif (($nearOpt['status'] ?? '') === 'warn' || ($farOpt['status'] ?? '') === 'warn'
-            || ($lossAB !== null && $lossAB >= 6.0) || ($lossBA !== null && $lossBA >= 6.0)) {
-            $status = 'warning';
-        }
-
-        return [
-            'status' => $status,
-            'near' => [
-                'device' => (string) ($nearStats['device'] ?? ''),
-                'port' => (string) ($nearStats['port'] ?? ''),
-                'tx' => $nTx,
-                'rx' => $nRx,
-                'temp_c' => $nearStats['temp_c'] ?? null,
-                'crc_errors' => (int) ($nearStats['crc_errors'] ?? 0),
-                'oper_status' => (string) ($nearStats['oper_status'] ?? ''),
-            ],
-            'far' => [
-                'device' => (string) ($farStats['device'] ?? ''),
-                'port' => (string) ($farStats['port'] ?? ''),
-                'tx' => $fTx,
-                'rx' => $fRx,
-                'temp_c' => $farStats['temp_c'] ?? null,
-                'crc_errors' => (int) ($farStats['crc_errors'] ?? 0),
-                'oper_status' => (string) ($farStats['oper_status'] ?? ''),
-            ],
-            'loss_a_to_b_db' => $lossAB,
-            'loss_b_to_a_db' => $lossBA,
-        ];
+        return FiberDiagnosticsService::computeFiberDiagnostics($nearOpt, $farOpt, $nearStats, $farStats);
     }
 
     /**
@@ -559,6 +629,9 @@ final class NautobotDataService
      */
     private function fetchBreakoutBranches(string $cableId): ?array
     {
+        if (! $this->client->adapter()->supportsStructuredBreakout()) {
+            return null;
+        }
         $detail = $this->loadCableWithTerminations($cableId);
         if ($detail === null || ! $detail['is_breakout']) {
             return null;
@@ -3241,16 +3314,13 @@ GQL;
             : 'dcim.interface';
         $cleanId = trim((string) $termId);
 
-        // 1. Disconnect a breakout branch (set connector to null on Nautobot 3.2, or delete CableToCableTermination row).
+        $adapter = $this->client->adapter();
+        $patchPayload = $adapter->cableTerminationPatch($sideLower, $slot, $cleanType, $cleanId !== '' ? $cleanId : null);
+
+        // 1. Disconnect a breakout branch (adapter payload first, then through-model fallback).
         if ($cleanId === '') {
-            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
-                'terminations' => [
-                    $sideLower => [
-                        (string) $slot => null,
-                    ],
-                ],
-            ]);
-            if (! $res['ok'] && $linkId !== null && trim($linkId) !== '') {
+            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $patchPayload);
+            if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $linkId !== null && trim($linkId) !== '') {
                 $res = $this->client->delete('/api/dcim/cables-to-cable-terminations/'.rawurlencode(trim($linkId)).'/');
             }
             if (! $res['ok']) {
@@ -3261,26 +3331,17 @@ GQL;
             return ['ok' => true, 'message' => 'Disconnected '.$sideUpper.$slot.' in Nautobot.', 'before' => $before];
         }
 
-        // 2. Connect / reassign via Nautobot 3.2 structured `terminations` PATCH first.
-        $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
-            'terminations' => [
-                $sideLower => [
-                    (string) $slot => [
-                        'object_type' => $cleanType,
-                        'object_id' => $cleanId,
-                    ],
-                ],
-            ],
-        ]);
+        // 2. Connect / reassign using the active Nautobot v2/v3 adapter payload.
+        $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $patchPayload);
 
-        // 3. Fallback for Nautobot 2.x / 3.0-3.1 (connector 1 flat fields) or explicit CableToCableTermination row.
-        if (! $res['ok'] && $slot === 1) {
+        // 3. Fallback for Nautobot 3.0-3.1 flat fields (connector 1) or explicit CableToCableTermination row.
+        if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $slot === 1) {
             $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
                 'termination_'.$sideLower.'_type' => $cleanType,
                 'termination_'.$sideLower.'_id' => $cleanId,
             ]);
         }
-        if (! $res['ok']) {
+        if (! $res['ok'] && $adapter->supportsStructuredBreakout()) {
             if ($linkId !== null && trim($linkId) !== '') {
                 $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode(trim($linkId)).'/', [
                     'termination_type' => $cleanType,
@@ -3469,7 +3530,7 @@ GQL;
 
         $cmp = self::compareLldpToCables($lldpRows, $nbCables);
         $cmp['enabled'] = true;
-        $cmp['history'] = TopologyHistoryStore::recordAndRead($deviceId, $lldpRows);
+        $cmp['history'] = TopologyHistoryStore::readOnly($deviceId);
 
         return $cmp;
     }
@@ -5243,85 +5304,7 @@ GQL;
      */
     public static function matchOpticalSensorsToPort(string $ifName, array $sensors): ?array
     {
-        $canon = static function (string $s): string {
-            $s = strtolower(trim($s));
-            $map = [
-                'twentyfivegige' => 'twe',
-                'hundredgige' => 'hu',
-                'fortygige' => 'fo',
-                'tengigabitethernet' => 'te',
-                'gigabitethernet' => 'gi',
-                'fastethernet' => 'fa',
-                'ethernet' => 'et',
-            ];
-            foreach ($map as $long => $short) {
-                $s = str_replace($long, $short, $s);
-            }
-
-            return preg_replace('/\s+/', '', $s) ?? $s;
-        };
-
-        $needle = strtolower(trim($ifName));
-        if ($needle === '' || $sensors === []) {
-            return null;
-        }
-        $normNeedle = $canon($needle);
-        $tx = null;
-        $rx = null;
-        $status = 'ok';
-
-        foreach ($sensors as $s) {
-            $descr = strtolower(trim((string) ($s['descr'] ?? '')));
-            if ($descr === '') {
-                continue;
-            }
-            $firstTok = preg_split('/\s+/', $descr)[0] ?? '';
-            $matches = str_contains($descr, $needle)
-                || ($normNeedle !== '' && str_contains($canon($descr), $normNeedle))
-                || ($normNeedle !== '' && $firstTok !== '' && $canon($firstTok) === $normNeedle);
-            if (! $matches) {
-                continue;
-            }
-            $val = round((float) $s['current'], 1);
-            $isTx = (bool) preg_match('/\b(tx|transmit|output)\b/i', $descr);
-            $isRx = (bool) preg_match('/\b(rx|receive|input)\b/i', $descr);
-            if ($isTx && $tx === null) {
-                $tx = $val;
-            } elseif ($isRx && $rx === null) {
-                $rx = $val;
-            } elseif ($rx === null) {
-                $rx = $val;
-            }
-
-            if ($s['low_limit'] !== null && $val <= (float) $s['low_limit']) {
-                $status = 'crit';
-            } elseif ($s['low_warn'] !== null && $val <= (float) $s['low_warn'] && $status !== 'crit') {
-                $status = 'warn';
-            } elseif ($val <= -25.0) {
-                $status = 'crit';
-            } elseif ($val <= -18.0 && $status !== 'crit') {
-                $status = 'warn';
-            }
-        }
-
-        if ($tx === null && $rx === null) {
-            return null;
-        }
-
-        $parts = [];
-        if ($tx !== null) {
-            $parts[] = 'TX '.$tx;
-        }
-        if ($rx !== null) {
-            $parts[] = 'RX '.$rx;
-        }
-
-        return [
-            'tx' => $tx,
-            'rx' => $rx,
-            'status' => $status,
-            'label' => implode(' / ', $parts).' dBm',
-        ];
+        return FiberDiagnosticsService::matchOpticalSensorsToPort($ifName, $sensors);
     }
 
     /**
@@ -5334,36 +5317,7 @@ GQL;
      */
     public static function classifyCableConfidence(array $cableItem): array
     {
-        $label = trim((string) ($cableItem['cable_label'] ?? $cableItem['label'] ?? ''));
-        $labelA = trim((string) ($cableItem['cable_label_a'] ?? ''));
-        $status = strtolower(trim((string) ($cableItem['cable_status'] ?? $cableItem['status'] ?? '')));
-        $combined = strtolower($label.' '.$labelA);
-
-        $isLogical = (bool) preg_match('/\[(?:lldp|cdp)\b|\b(?:lldp|cdp)\s*(?:observed|fiber|:)|\bdiscovered\b/i', $combined);
-        if ($isLogical) {
-            return [
-                'level' => 'discovered_adjacency',
-                'label' => 'Logical Adjacency',
-                'badge' => 'label-warning',
-                'tooltip' => 'Discovered via LLDP/CDP — may traverse patch panels, media converters, passive optical infrastructure, unmanaged switches, or breakout cables. Verify physical path before marking Connected.',
-            ];
-        }
-
-        if (in_array($status, ['planned', 'proposed', 'staging', 'decommissioning'], true)) {
-            return [
-                'level' => 'planned_unverified',
-                'label' => 'Planned / Unverified',
-                'badge' => 'label-default',
-                'tooltip' => 'Cable status is '.ucfirst($status).' — not yet marked physically connected and verified.',
-            ];
-        }
-
-        return [
-            'level' => 'physically_verified',
-            'label' => 'Physically Verified',
-            'badge' => 'label-success',
-            'tooltip' => 'Physically verified cabling documented in Nautobot.',
-        ];
+        return FiberDiagnosticsService::classifyCableConfidence($cableItem);
     }
 
     /** @return array{device_url:string,port_url:string} */
@@ -6658,30 +6612,7 @@ GQL;
      */
     public static function evaluateCircuitUtilization(int $cirKbps, ?float $inBps, ?float $outBps, ?bool $operUp, float $errorRate = 0.0): array
     {
-        if ($operUp === false) {
-            return ['utilization_pct' => 0, 'live_label' => 'Down', 'health' => 'Down', 'sizing' => 'Link Down'];
-        }
-        if ($inBps === null && $outBps === null) {
-            return ['utilization_pct' => 0, 'live_label' => 'Unmonitored', 'health' => 'Unmonitored', 'sizing' => '—'];
-        }
-        $peakBps = max((float) ($inBps ?? 0.0), (float) ($outBps ?? 0.0));
-        $peakKbps = (int) round($peakBps / 1000.0);
-        $liveLabel = $peakKbps > 0 ? self::formatKbps($peakKbps) : '0 Kbps';
-        $pct = $cirKbps > 0 ? min(100, (int) round(($peakKbps / $cirKbps) * 100)) : 0;
-
-        if ($pct >= 85) {
-            return ['utilization_pct' => $pct, 'live_label' => $liveLabel, 'health' => 'Congested', 'sizing' => 'Undersized (≥85%)'];
-        }
-        if ($pct >= 70 || $errorRate >= 1.0) {
-            return ['utilization_pct' => $pct, 'live_label' => $liveLabel, 'health' => 'High', 'sizing' => $errorRate >= 1.0 ? 'Packet Errors' : 'Monitor Capacity'];
-        }
-
-        return [
-            'utilization_pct' => $pct,
-            'live_label' => $liveLabel,
-            'health' => 'Up',
-            'sizing' => ($cirKbps > 0 && $pct > 0 && $pct < 10) ? 'Potentially Oversized (<10%)' : 'Right-sized',
-        ];
+        return ResilienceService::evaluateCircuitUtilization($cirKbps, $inBps, $outBps, $operUp, $errorRate);
     }
 
     /**
@@ -6694,69 +6625,7 @@ GQL;
      */
     public static function buildFleetResilienceAudit(array $circuitHealth, array $lnmsDevices): array
     {
-        $findings = [];
-
-        // 1. Sites without redundant WAN circuits.
-        $seenSites = [];
-        foreach ($circuitHealth as $ch) {
-            $loc = trim((string) ($ch['location'] ?? ''));
-            if ($loc === '' || isset($seenSites[$loc])) {
-                continue;
-            }
-            $seenSites[$loc] = true;
-            if (empty($ch['redundant']) && (int) ($ch['site_circuit_count'] ?? 0) === 1) {
-                $findings[] = [
-                    'type' => 'Single WAN Circuit (SPOF)',
-                    'severity' => 'danger',
-                    'target' => $loc,
-                    'detail' => "Only 1 active WAN circuit ({$ch['cid']} via {$ch['provider']}). No circuit failover.",
-                    'url' => (string) ($ch['url'] ?? ''),
-                ];
-            }
-        }
-
-        // 2. Active LibreNMS switches/firewalls with only 1 unique LLDP/CDP uplink neighbor.
-        if (class_exists(\App\Models\Link::class) && count($lnmsDevices) > 0) {
-            try {
-                $devMap = [];
-                foreach ($lnmsDevices as $ld) {
-                    $devMap[(int) ($ld->device_id ?? 0)] = $ld;
-                }
-                $links = \App\Models\Link::query()
-                    ->where('active', 1)
-                    ->get(['local_device_id', 'remote_device_id', 'remote_hostname']);
-                $peersByDev = [];
-                foreach ($links as $lnk) {
-                    $lid = (int) ($lnk->local_device_id ?? 0);
-                    $peerKey = ((int) ($lnk->remote_device_id ?? 0)) > 0
-                        ? 'id:'.((int) $lnk->remote_device_id)
-                        : strtolower(trim((string) ($lnk->remote_hostname ?? '')));
-                    if ($lid > 0 && $peerKey !== '') {
-                        $peersByDev[$lid][$peerKey] = true;
-                    }
-                }
-                foreach ($peersByDev as $devId => $peers) {
-                    if (count($peers) !== 1 || ! isset($devMap[$devId])) {
-                        continue;
-                    }
-                    $ld = $devMap[$devId];
-                    $role = self::inferDeviceRole((string) ($ld->hostname ?? ''), (string) ($ld->os ?? ''), '');
-                    if (! in_array($role, ['Switch', 'Firewall', 'Router'], true)) {
-                        continue;
-                    }
-                    $findings[] = [
-                        'type' => 'Single Uplink '.$role.' (SPOF)',
-                        'severity' => 'warning',
-                        'target' => (string) ($ld->hostname ?? 'Device #'.$devId),
-                        'detail' => 'Only 1 distinct active LLDP/CDP neighbor detected — no redundant uplink.',
-                        'url' => '/device/device='.$devId.'/tab=nautobot/',
-                    ];
-                }
-            } catch (Throwable) {
-            }
-        }
-
-        return ['findings' => array_slice($findings, 0, 50)];
+        return ResilienceService::buildFleetResilienceAudit($circuitHealth, $lnmsDevices);
     }
 
     /**
@@ -6769,52 +6638,7 @@ GQL;
      */
     public static function evaluateDeviceResilience(array $cables, array $powerPorts, object $lnmsDevice): array
     {
-        $checks = [];
-
-        // 1. Power / PDU Redundancy check.
-        if (count($powerPorts) > 0) {
-            $pdus = [];
-            foreach ($powerPorts as $pp) {
-                $peer = trim((string) ($pp['peer'] ?? ''));
-                if ($peer !== '') {
-                    $pduName = str_contains($peer, ' : ') ? trim(explode(' : ', $peer, 2)[0]) : $peer;
-                    if ($pduName !== '') {
-                        $pdus[strtolower($pduName)] = $pduName;
-                    }
-                }
-            }
-            if (count($pdus) === 1) {
-                $onlyPdu = array_values($pdus)[0];
-                $checks[] = [
-                    'type' => 'Single-PDU Power SPOF',
-                    'severity' => 'warning',
-                    'detail' => "All documented power feeds connect to a single PDU ({$onlyPdu}).",
-                ];
-            }
-        }
-
-        // 2. Documented peer diversity (uplink redundancy) check.
-        $peerDevices = [];
-        foreach ($cables as $cb) {
-            $rem = trim((string) ($cb['remote'] ?? ''));
-            if ($rem === '') {
-                continue;
-            }
-            $dev = str_contains($rem, ' : ') ? trim(explode(' : ', $rem, 2)[0]) : $rem;
-            if ($dev !== '' && ! str_starts_with(strtoupper($dev), 'PP-')) {
-                $peerDevices[strtolower($dev)] = $dev;
-            }
-        }
-        if (count($peerDevices) === 1) {
-            $onlyPeer = array_values($peerDevices)[0];
-            $checks[] = [
-                'type' => 'Single Documented Peer (SPOF)',
-                'severity' => 'warning',
-                'detail' => "All documented cables connect to a single peer ({$onlyPeer}) — no redundant uplink documented.",
-            ];
-        }
-
-        return $checks;
+        return ResilienceService::evaluateDeviceResilience($cables, $powerPorts);
     }
 
     /**
@@ -6972,95 +6796,7 @@ GQL;
         array $locHierarchy,
         string $baseUrl
     ): array {
-        // Map platform/device_type -> preferred & valid versions.
-        $preferredByKey = [];
-        $validSetByKey = [];
-        foreach ($validatedSw as $vs) {
-            if (! is_array($vs)) {
-                continue;
-            }
-            $ver = trim((string) ($vs['software']['version'] ?? $vs['software_version']['version'] ?? $vs['software']['display'] ?? ''));
-            if ($ver === '') {
-                continue;
-            }
-            $keys = [];
-            foreach (is_array($vs['device_types'] ?? null) ? $vs['device_types'] : [] as $dt) {
-                if (is_array($dt) && ! empty($dt['id'])) {
-                    $keys[] = 'dt:'.$dt['id'];
-                }
-            }
-            $platName = strtolower(trim((string) ($vs['software']['platform']['name'] ?? $vs['platform']['name'] ?? '')));
-            if ($platName !== '') {
-                $keys[] = 'plat:'.$platName;
-            }
-            foreach ($keys as $k) {
-                $validSetByKey[$k][strtolower($ver)] = true;
-                if (! empty($vs['preferred'])) {
-                    $preferredByKey[$k] = $ver;
-                }
-            }
-        }
-
-        // Count CVEs by affected software version string.
-        $cveByVer = [];
-        foreach ($cves as $cve) {
-            foreach (is_array($cve['affected_softwares'] ?? null) ? $cve['affected_softwares'] : [] as $sw) {
-                $v = strtolower(trim((string) ($sw['version'] ?? $sw['display'] ?? '')));
-                if ($v !== '') {
-                    $cveByVer[$v] = ($cveByVer[$v] ?? 0) + 1;
-                }
-            }
-        }
-
-        // Detect sites currently having devices in Maintenance status.
-        $maintSites = [];
-        foreach ($nbDevices as $raw) {
-            $st = strtolower(trim((string) ($raw['status']['name'] ?? $raw['status']['label'] ?? '')));
-            $loc = trim((string) ($raw['location']['name'] ?? $raw['location']['display'] ?? ''));
-            if ($st === 'maintenance' && $loc !== '') {
-                $maintSites[$loc] = true;
-            }
-        }
-
-        $rows = [];
-        foreach ($nbDevices as $raw) {
-            $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
-            $dtKey = $norm['device_type_id'] !== '' ? 'dt:'.$norm['device_type_id'] : '';
-            $platKey = $norm['platform'] !== '' ? 'plat:'.strtolower($norm['platform']) : '';
-            $target = ($dtKey !== '' && isset($preferredByKey[$dtKey])) ? $preferredByKey[$dtKey] : ($preferredByKey[$platKey] ?? '');
-            $validSet = ($dtKey !== '' && isset($validSetByKey[$dtKey])) ? $validSetByKey[$dtKey] : ($validSetByKey[$platKey] ?? []);
-            if ($target === '' && $validSet === []) {
-                continue;
-            }
-
-            $curVer = trim((string) $norm['software_version']);
-            $isApproved = $curVer !== '' && (isset($validSet[strtolower($curVer)]) || ($target !== '' && DeviceMatcher::versionsMatch($target, $curVer)));
-            $locId = (string) ($norm['location_id'] ?? '');
-            $country = $locHierarchy[$locId]['country'] ?? '';
-            $inMaint = strcasecmp((string) $norm['status'], 'Maintenance') === 0 || isset($maintSites[$norm['location']]);
-
-            $rows[] = [
-                'name' => $norm['name'],
-                'url' => $norm['ui_url'],
-                'vendor' => $norm['manufacturer'],
-                'model' => $norm['model'],
-                'location' => $norm['location'],
-                'country' => $country,
-                'status' => $norm['status'],
-                'in_maintenance' => $inMaint,
-                'current_fw' => $curVer !== '' ? $curVer : 'Unknown',
-                'target_fw' => $target !== '' ? $target : '—',
-                'approved' => $isApproved,
-                'cve_count' => $curVer !== '' ? (int) ($cveByVer[strtolower($curVer)] ?? 0) : 0,
-            ];
-        }
-
-        // Unapproved first, then highest CVE count, then site name.
-        usort($rows, static fn (array $a, array $b): int => ((int) $a['approved'] <=> (int) $b['approved'])
-            ?: ($b['cve_count'] <=> $a['cve_count'])
-            ?: strcasecmp($a['location'], $b['location']));
-
-        return $rows;
+        return SecurityCampaignService::buildFirmwareCampaign($nbDevices, $validatedSw, $cves, $locHierarchy, $baseUrl);
     }
 
     /**
@@ -7080,98 +6816,14 @@ GQL;
         array $locHierarchy,
         string $baseUrl
     ): array {
-        if ($cves === []) {
-            return [];
-        }
-
-        // Index normalized devices by lowercase software version (and keep all for fallback).
-        $devsBySw = [];
-        foreach ($nbDevices as $raw) {
-            $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
-            $locId = (string) ($norm['location_id'] ?? '');
-            $meta = self::extractFleetDeviceMetadata($norm, $locHierarchy[$locId] ?? [], '');
-            $norm = array_merge($norm, $meta);
-            $sw = strtolower(trim((string) $norm['software_version']));
-            if ($sw !== '') {
-                $devsBySw[$sw][] = $norm;
-            }
-        }
-
-        $preferredPlatforms = [];
-        foreach ($validatedSw as $vs) {
-            if (! empty($vs['preferred'])) {
-                $p = strtolower(trim((string) ($vs['software']['platform']['name'] ?? $vs['platform']['name'] ?? '')));
-                $v = trim((string) ($vs['software']['version'] ?? $vs['software_version']['version'] ?? ''));
-                if ($p !== '' && $v !== '') {
-                    $preferredPlatforms[$p] = $v;
-                }
-            }
-        }
-
-        $findings = [];
-        foreach ($cves as $cve) {
-            $cveName = trim((string) ($cve['name'] ?? $cve['display'] ?? 'CVE'));
-            $cvss = is_numeric($cve['cvss'] ?? null) ? (float) $cve['cvss'] : 5.0;
-            $desc = strtolower(trim((string) ($cve['description'] ?? '').' '.(string) ($cve['comments'] ?? '')));
-            $knownExploited = str_contains($desc, 'kev') || str_contains($desc, 'exploited') || ! empty($cve['known_exploited']);
-            $fixAvailable = ! empty($cve['fix']) || ! empty($cve['fixed_software']);
-
-            $affectedDevs = [];
-            foreach (is_array($cve['affected_softwares'] ?? null) ? $cve['affected_softwares'] : [] as $sw) {
-                $v = strtolower(trim((string) ($sw['version'] ?? $sw['display'] ?? '')));
-                if ($v !== '' && isset($devsBySw[$v])) {
-                    foreach ($devsBySw[$v] as $d) {
-                        $affectedDevs[$d['id'] ?: $d['name']] = $d;
-                    }
-                }
-            }
-
-            if ($affectedDevs === []) {
-                // Still prioritize the CVE at fleet level even if software links aren't expanded.
-                $scored = self::scoreCveRisk($cvss, $knownExploited, '', '', '', $fixAvailable);
-                $findings[] = [
-                    'cve' => $cveName,
-                    'cvss' => $cvss,
-                    'device' => 'Fleet advisory',
-                    'device_url' => '',
-                    'role' => '—',
-                    'environment' => '—',
-                    'score' => $scored['score'],
-                    'priority' => $scored['priority'],
-                    'factors' => $scored['factors'],
-                    'fix_available' => $fixAvailable,
-                ];
-                continue;
-            }
-
-            foreach ($affectedDevs as $dev) {
-                $hasPrefFix = $fixAvailable || isset($preferredPlatforms[strtolower((string) $dev['platform'])]);
-                $scored = self::scoreCveRisk(
-                    $cvss,
-                    $knownExploited,
-                    (string) $dev['role'],
-                    (string) $dev['domain'],
-                    (string) $dev['environment'],
-                    $hasPrefFix
-                );
-                $findings[] = [
-                    'cve' => $cveName,
-                    'cvss' => $cvss,
-                    'device' => $dev['name'],
-                    'device_url' => $dev['ui_url'],
-                    'role' => $dev['role'] ?: '—',
-                    'environment' => trim(($dev['domain'] ?: '').' '.($dev['environment'] ?: '')) ?: '—',
-                    'score' => $scored['score'],
-                    'priority' => $scored['priority'],
-                    'factors' => $scored['factors'],
-                    'fix_available' => $hasPrefFix,
-                ];
-            }
-        }
-
-        usort($findings, static fn (array $a, array $b): int => ($b['score'] <=> $a['score']) ?: ($b['cvss'] <=> $a['cvss']));
-
-        return array_slice($findings, 0, 50);
+        return SecurityCampaignService::prioritizeCveExposure(
+            $cves,
+            $nbDevices,
+            $validatedSw,
+            $locHierarchy,
+            $baseUrl,
+            static fn (array $norm, array $locMeta, string $siteResp): array => self::extractFleetDeviceMetadata($norm, $locMeta, $siteResp)
+        );
     }
 
     /**
@@ -7187,67 +6839,17 @@ GQL;
         string $environment,
         bool $fixAvailable
     ): array {
-        $score = (int) round(min(10.0, max(0.0, $cvss)) * 6.0); // 0..60
-        $factors = ['CVSS '.number_format($cvss, 1)];
-
-        if ($knownExploited) {
-            $score += 15;
-            $factors[] = 'Known Exploited';
-        }
-        $r = strtolower(trim($role));
-        if (str_contains($r, 'firewall') || str_contains($r, 'edge') || str_contains($r, 'wan') || str_contains($r, 'border')) {
-            $score += 15;
-            $factors[] = 'Internet/Edge Exposure';
-        } elseif (str_contains($r, 'router') || str_contains($r, 'core')) {
-            $score += 8;
-            $factors[] = 'Core/Router Role';
-        }
-        if (strcasecmp($domain, 'OT') === 0) {
-            $score += 8;
-            $factors[] = 'OT Criticality';
-        }
-        $env = strtolower(trim($environment));
-        if ($env === 'production') {
-            $score += 5;
-            $factors[] = 'Production';
-        } elseif ($env === 'laboratory' || $env === 'lab' || $env === 'staging') {
-            $score -= 15;
-            $factors[] = 'Isolated Lab (-15)';
-        }
-        if ($fixAvailable) {
-            $score += 5;
-            $factors[] = 'Fix Available';
-        }
-
-        $score = max(0, min(100, $score));
-        $priority = $score >= 80 ? 'P0 Critical' : ($score >= 60 ? 'P1 High' : ($score >= 40 ? 'P2 Medium' : 'P3 Low'));
-
-        return ['score' => $score, 'priority' => $priority, 'factors' => $factors];
+        return SecurityCampaignService::scoreCveRisk($cvss, $knownExploited, $role, $domain, $environment, $fixAvailable);
     }
 
     public static function formatKbps(int $kbps): string
     {
-        if ($kbps <= 0) {
-            return '';
-        }
-        if ($kbps >= 1_000_000) {
-            return round($kbps / 1_000_000, 2).' Gbps';
-        }
-        if ($kbps >= 1_000) {
-            return round($kbps / 1_000, 1).' Mbps';
-        }
-
-        return $kbps.' Kbps';
+        return ResilienceService::formatKbps($kbps);
     }
 
     public static function isDatePast(string $isoDate): bool
     {
-        if (trim($isoDate) === '') {
-            return false;
-        }
-        $ts = strtotime($isoDate);
-
-        return $ts !== false && $ts < time();
+        return SecurityCampaignService::isDatePast($isoDate);
     }
 
     private static function formatTraceEndpoint(mixed $ep): string

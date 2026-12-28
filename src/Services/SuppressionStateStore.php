@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Services;
 
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * Tracks plugin-owned alert suppression reasons per LibreNMS device (`storage/app/nautobot-suppression/owned.json`,
- * zero DB migrations required) and provides non-blocking file locks for sync commands.
+ * Tracks plugin-owned alert suppression reasons per LibreNMS device and provides
+ * non-blocking file locks for sync commands.
+ *
+ * Uses atomic row-level SQL storage (`nautobot_suppression_state`) when migrations have run,
+ * falling back cleanly to locked JSON (`storage/app/nautobot-suppression/owned.json`).
  *
  * Guarantees:
  * - A device manually muted by an engineer is NEVER unintentionally unmuted.
@@ -20,11 +24,10 @@ final class SuppressionStateStore
 {
     public const REASON_STATUS = 'nautobot_status';
     public const REASON_MAINTENANCE = 'nautobot_maintenance';
+    private const TABLE = 'nautobot_suppression_state';
 
     /**
      * Record that a plugin sync command wants a device suppressed for `$reason`.
-     * If `$wasAlreadyMuted` is true and the plugin did not previously own the mute,
-     * `manual_preexisting` is flagged so the plugin will never unmute it automatically.
      *
      * @param array<string, mixed> $meta
      * @return array{took_ownership:bool,manual_preexisting:bool,reasons:list<string>}
@@ -36,6 +39,34 @@ final class SuppressionStateStore
         array $meta = [],
         ?string $pathOverride = null
     ): array {
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
+            try {
+                $existing = self::dbLoadDevice($deviceId);
+                $manualPreexisting = $existing !== null
+                    ? ! empty($existing['manual_preexisting'])
+                    : $wasAlreadyMuted;
+                $reasons = is_array($existing['reasons'] ?? null) ? $existing['reasons'] : [];
+                $reasons[$reason] = array_merge(['since' => gmdate('Y-m-d\TH:i:s\Z')], $meta);
+
+                DB::table(self::TABLE)->updateOrInsert(
+                    ['device_id' => $deviceId],
+                    [
+                        'manual_preexisting' => $manualPreexisting ? 1 : 0,
+                        'reasons_json' => (string) json_encode($reasons, JSON_UNESCAPED_SLASHES),
+                        'updated_at' => gmdate('Y-m-d H:i:s'),
+                    ]
+                );
+
+                return [
+                    'took_ownership' => ! $manualPreexisting,
+                    'manual_preexisting' => $manualPreexisting,
+                    'reasons' => array_values(array_keys($reasons)),
+                ];
+            } catch (Throwable) {
+                // Fall through to JSON fallback on unexpected DB error.
+            }
+        }
+
         $state = self::load($pathOverride);
         $key = (string) $deviceId;
         $existing = is_array($state['devices'][$key] ?? null) ? $state['devices'][$key] : null;
@@ -63,15 +94,48 @@ final class SuppressionStateStore
 
     /**
      * Clear a specific suppression reason for `$deviceId` and determine whether it is safe to unmute.
-     * Returns `should_unmute = true` ONLY when:
-     *   1. The plugin tracked this device (`was_owned = true`),
-     *   2. It was NOT manually muted prior to plugin suppression (`manual_preexisting = false`), AND
-     *   3. No other suppression reasons remain active.
      *
      * @return array{was_owned:bool,manual_preexisting:bool,remaining_reasons:list<string>,should_unmute:bool}
      */
     public static function clearReason(int $deviceId, string $reason, ?string $pathOverride = null): array
     {
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
+            try {
+                $existing = self::dbLoadDevice($deviceId);
+                if ($existing === null) {
+                    return [
+                        'was_owned' => false,
+                        'manual_preexisting' => false,
+                        'remaining_reasons' => [],
+                        'should_unmute' => false,
+                    ];
+                }
+                $manualPreexisting = ! empty($existing['manual_preexisting']);
+                $reasons = is_array($existing['reasons'] ?? null) ? $existing['reasons'] : [];
+                unset($reasons[$reason]);
+
+                if ($reasons === []) {
+                    DB::table(self::TABLE)->where('device_id', $deviceId)->delete();
+                } else {
+                    DB::table(self::TABLE)->where('device_id', $deviceId)->update([
+                        'manual_preexisting' => $manualPreexisting ? 1 : 0,
+                        'reasons_json' => (string) json_encode($reasons, JSON_UNESCAPED_SLASHES),
+                        'updated_at' => gmdate('Y-m-d H:i:s'),
+                    ]);
+                }
+
+                $remaining = array_values(array_keys($reasons));
+
+                return [
+                    'was_owned' => true,
+                    'manual_preexisting' => $manualPreexisting,
+                    'remaining_reasons' => $remaining,
+                    'should_unmute' => ! $manualPreexisting && $remaining === [],
+                ];
+            } catch (Throwable) {
+            }
+        }
+
         $state = self::load($pathOverride);
         $key = (string) $deviceId;
         $existing = is_array($state['devices'][$key] ?? null) ? $state['devices'][$key] : null;
@@ -111,15 +175,20 @@ final class SuppressionStateStore
     }
 
     /**
-     * Peek whether clearing `$reason` would allow unmuting (without mutating state — for dry-run / planning).
+     * Peek whether clearing `$reason` would allow unmuting (without mutating state).
      *
      * @return array{was_owned:bool,manual_preexisting:bool,remaining_reasons:list<string>,should_unmute:bool}
      */
     public static function evaluateClear(int $deviceId, string $reason, ?string $pathOverride = null): array
     {
-        $state = self::load($pathOverride);
-        $key = (string) $deviceId;
-        $existing = is_array($state['devices'][$key] ?? null) ? $state['devices'][$key] : null;
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
+            $existing = self::dbLoadDevice($deviceId);
+        } else {
+            $state = self::load($pathOverride);
+            $raw = $state['devices'][(string) $deviceId] ?? null;
+            $existing = is_array($raw) ? $raw : null;
+        }
+
         if ($existing === null) {
             return [
                 'was_owned' => false,
@@ -145,9 +214,15 @@ final class SuppressionStateStore
     /** @return list<string> */
     public static function reasonsFor(int $deviceId, ?string $pathOverride = null): array
     {
-        $state = self::load($pathOverride);
-        $entry = $state['devices'][(string) $deviceId] ?? null;
-        if (! is_array($entry) || ! is_array($entry['reasons'] ?? null)) {
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
+            $entry = self::dbLoadDevice($deviceId);
+        } else {
+            $state = self::load($pathOverride);
+            $raw = $state['devices'][(string) $deviceId] ?? null;
+            $entry = is_array($raw) ? $raw : null;
+        }
+
+        if ($entry === null || ! is_array($entry['reasons'] ?? null)) {
             return [];
         }
 
@@ -157,6 +232,21 @@ final class SuppressionStateStore
     /** Return all device IDs currently tracked with `$reason`. @return list<int> */
     public static function deviceIdsWithReason(string $reason, ?string $pathOverride = null): array
     {
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
+            try {
+                $out = [];
+                foreach (DB::table(self::TABLE)->get(['device_id', 'reasons_json']) as $row) {
+                    $reasons = json_decode((string) ($row->reasons_json ?? ''), true);
+                    if (is_array($reasons) && isset($reasons[$reason])) {
+                        $out[] = (int) $row->device_id;
+                    }
+                }
+
+                return $out;
+            } catch (Throwable) {
+            }
+        }
+
         $state = self::load($pathOverride);
         $out = [];
         foreach (($state['devices'] ?? []) as $id => $entry) {
@@ -170,7 +260,6 @@ final class SuppressionStateStore
 
     /**
      * Acquire a non-blocking exclusive concurrency lock for a sync command.
-     * Returns an open file handle on success, or null if another instance holds the lock.
      *
      * @return resource|null
      */
@@ -211,6 +300,25 @@ final class SuppressionStateStore
         if (is_resource($handle)) {
             @flock($handle, LOCK_UN);
             @fclose($handle);
+        }
+    }
+
+    /** @return array{manual_preexisting:bool,reasons:array<string,mixed>}|null */
+    private static function dbLoadDevice(int $deviceId): ?array
+    {
+        try {
+            $row = DB::table(self::TABLE)->where('device_id', $deviceId)->first();
+            if ($row === null) {
+                return null;
+            }
+            $reasons = json_decode((string) ($row->reasons_json ?? ''), true);
+
+            return [
+                'manual_preexisting' => ! empty($row->manual_preexisting),
+                'reasons' => is_array($reasons) ? $reasons : [],
+            ];
+        } catch (Throwable) {
+            return null;
         }
     }
 

@@ -203,46 +203,61 @@ final class DeviceMatcher
             }
         }
 
-        // 5. Fallback: primary IP search (validates primary IPv4/IPv6, ignores secondary/VRRP IPs, detects overlapping namespaces).
+        // 5. Fallback: primary IP search via the active Nautobot v2/v3 adapter (validates primary IPv4/IPv6, ignores secondary/VRRP IPs, detects overlapping namespaces).
         if ($ip !== null && $ip !== '') {
             $canonIp = self::canonicalizeIp($ip);
-            $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
-                'address' => $ip,
-                'depth' => 1,
-                'limit' => 20,
-            ]);
-            if ($ipRes['error'] !== null) {
-                return self::errorResult($ipRes['error'], $ipRes['error_type']);
-            }
+            $adapter = $this->client->adapter();
+            $spec = $adapter->ipLookupSpec($ip);
             $ipCandidates = [];
             $seenIds = [];
             $namespaces = [];
             $sharedVipRole = false;
-            foreach ($ipRes['items'] as $ipObj) {
-                $ipId = (string) ($ipObj['id'] ?? '');
-                if ($ipId === '') {
-                    continue;
+            if ($adapter->majorVersion() === 2) {
+                $devRes = $this->client->listEndpoint($spec['endpoint'], $spec['query']);
+                if ($devRes['error'] !== null) {
+                    return self::errorResult($devRes['error'], $devRes['error_type']);
                 }
-                $nsName = trim((string) ($ipObj['namespace']['name'] ?? $ipObj['parent']['namespace']['name'] ?? ''));
-                if ($nsName !== '') {
-                    $namespaces[$nsName] = true;
-                }
-                $ipRole = strtolower(trim((string) ($ipObj['role']['name'] ?? $ipObj['role']['slug'] ?? '')));
-                if (in_array($ipRole, ['vrrp', 'hsrp', 'glbp', 'carp', 'vip', 'anycast', 'secondary'], true)) {
-                    $sharedVipRole = true;
-                }
-                $hitIp = $this->findCandidates(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
-                if ($hitIp['error'] !== null) {
-                    return self::errorResult($hitIp['error'], $hitIp['error_type']);
-                }
-                foreach ($hitIp['items'] as $cand) {
+                foreach ($devRes['items'] as $cand) {
                     $cid = (string) ($cand['id'] ?? '');
                     if ($cid !== '' && ! isset($seenIds[$cid]) && self::hasMatchingPrimaryIp($cand, $canonIp)) {
                         $seenIds[$cid] = true;
-                        if ($nsName !== '' && empty($cand['_matched_namespace'])) {
-                            $cand['_matched_namespace'] = $nsName;
-                        }
                         $ipCandidates[] = $cand;
+                    }
+                }
+            } else {
+                $ipRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], [
+                    'depth' => 1,
+                    'limit' => 20,
+                ]));
+                if ($ipRes['error'] !== null) {
+                    return self::errorResult($ipRes['error'], $ipRes['error_type']);
+                }
+                foreach ($ipRes['items'] as $ipObj) {
+                    $ipId = (string) ($ipObj['id'] ?? '');
+                    if ($ipId === '') {
+                        continue;
+                    }
+                    $nsName = trim((string) ($ipObj['namespace']['name'] ?? $ipObj['parent']['namespace']['name'] ?? ''));
+                    if ($nsName !== '') {
+                        $namespaces[$nsName] = true;
+                    }
+                    $ipRole = strtolower(trim((string) ($ipObj['role']['name'] ?? $ipObj['role']['slug'] ?? '')));
+                    if (in_array($ipRole, ['vrrp', 'hsrp', 'glbp', 'carp', 'vip', 'anycast', 'secondary'], true)) {
+                        $sharedVipRole = true;
+                    }
+                    $hitIp = $this->findCandidates(['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                    if ($hitIp['error'] !== null) {
+                        return self::errorResult($hitIp['error'], $hitIp['error_type']);
+                    }
+                    foreach ($hitIp['items'] as $cand) {
+                        $cid = (string) ($cand['id'] ?? '');
+                        if ($cid !== '' && ! isset($seenIds[$cid]) && self::hasMatchingPrimaryIp($cand, $canonIp)) {
+                            $seenIds[$cid] = true;
+                            if ($nsName !== '' && empty($cand['_matched_namespace'])) {
+                                $cand['_matched_namespace'] = $nsName;
+                            }
+                            $ipCandidates[] = $cand;
+                        }
                     }
                 }
             }

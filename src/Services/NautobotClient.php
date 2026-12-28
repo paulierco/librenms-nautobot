@@ -7,6 +7,8 @@ namespace LibreNMS\Plugins\Nautobot\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use LibreNMS\Plugins\Nautobot\Adapters\NautobotAdapterInterface;
+use LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter;
 use Throwable;
 
 /**
@@ -28,6 +30,8 @@ class NautobotClient
     private string $caBundle;
     private int $timeout;
     private int $connectTimeout;
+    private ?NautobotAdapterInterface $adapterOverride = null;
+    private ?string $detectedVersion = null;
 
     public function __construct(
         ?string $baseUrl = null,
@@ -80,6 +84,55 @@ class NautobotClient
     public function baseUrl(): string
     {
         return $this->baseUrl;
+    }
+
+    /** Inject a specific Nautobot API version adapter (primarily for tests or explicit pinning). */
+    public function setAdapter(NautobotAdapterInterface $adapter): void
+    {
+        $this->adapterOverride = $adapter;
+        $this->detectedVersion = $adapter->majorVersion().'.x';
+    }
+
+    /** Detect and cache the remote Nautobot server version from `/api/status/`. */
+    public function detectVersion(): string
+    {
+        if ($this->detectedVersion !== null) {
+            return $this->detectedVersion;
+        }
+        if (! $this->isConfigured()) {
+            return $this->detectedVersion = '3.x';
+        }
+        $cacheKey = 'nautobot.version.'.sha1($this->baseUrl);
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_string($cached) && $cached !== '') {
+                return $this->detectedVersion = $cached;
+            }
+        } catch (Throwable) {
+        }
+
+        $res = $this->get('/api/status/');
+        if ($res['ok'] && is_array($res['data']) && ! empty($res['data']['nautobot-version'])) {
+            $ver = trim((string) $res['data']['nautobot-version']);
+            try {
+                Cache::put($cacheKey, $ver, 600);
+            } catch (Throwable) {
+            }
+
+            return $this->detectedVersion = $ver;
+        }
+
+        return $this->detectedVersion = '3.x';
+    }
+
+    /** Return the major-version REST API adapter (Nautobot 2.x vs 3.x). */
+    public function adapter(): NautobotAdapterInterface
+    {
+        if ($this->adapterOverride !== null) {
+            return $this->adapterOverride;
+        }
+
+        return $this->adapterOverride = NautobotV3Adapter::forVersion($this->detectVersion());
     }
 
     /**

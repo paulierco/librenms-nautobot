@@ -28,18 +28,31 @@ final class NautobotDeviceController
     }
 
     /** Compact JSON Nautobot alert-enrichment payload for Alert Templates, Teams, ServiceNow, and AI workflows. */
-    public function alertContext(Device $device, NautobotDataService $service): JsonResponse
+    public function alertContext(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        Gate::authorize('view', $device);
+        if (! $request->attributes->get(\LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::ATTR_BEARER, false)) {
+            Gate::authorize('view', $device);
+        }
         abort_unless(NautobotServiceProvider::isEnabled(), 403);
 
         return response()->json($service->buildAlertContext($device));
     }
 
+    /** Lightweight async payload for the LibreNMS Device -> Overview widget (zero slow module calls). */
+    public function overviewWidget(Device $device, NautobotDataService $service): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(NautobotServiceProvider::isEnabled() && (bool) SettingsStore::get('enable_overview_widget', true), 403);
+
+        return response()->json($service->overviewWidgetData($device));
+    }
+
     /** Read-only Integration REST API endpoint returning normalized Nautobot device context JSON. */
     public function apiShow(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        Gate::authorize('view', $device);
+        if (! $request->attributes->get(\LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::ATTR_BEARER, false)) {
+            Gate::authorize('view', $device);
+        }
         abort_unless(NautobotServiceProvider::isEnabled(), 403);
 
         $ctx = $service->buildDeviceContext($device, $request->boolean('refresh'));

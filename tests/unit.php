@@ -2,6 +2,14 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../src/Adapters/NautobotAdapterInterface.php';
+require_once __DIR__.'/../src/Adapters/NautobotV2Adapter.php';
+require_once __DIR__.'/../src/Adapters/NautobotV3Adapter.php';
+require_once __DIR__.'/../src/Services/StateTableHelper.php';
+require_once __DIR__.'/../src/Services/FiberDiagnosticsService.php';
+require_once __DIR__.'/../src/Services/ResilienceService.php';
+require_once __DIR__.'/../src/Services/SecurityCampaignService.php';
+require_once __DIR__.'/../src/Http/Middleware/NautobotApiAuth.php';
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/DocumentationScoreStore.php';
 require_once __DIR__.'/../src/Services/NautobotClient.php';
@@ -1098,7 +1106,8 @@ ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade
     && str_contains($settingsBlade, 'data-nautobot-settings') && str_contains($settingsBlade, 'Test Connection'),
     'Device tab, Port Cable tab, Fleet Overview, and Settings Blade templates contain all v0.4.0 sections');
 
-ok(str_contains($devBlade, 'data.optical_diagnostics') && ! str_contains($devBlade, 'json.optical_diagnostics'),
+$devScripts = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/partials/_scripts.blade.php');
+ok(str_contains($devScripts, 'data.optical_diagnostics') && ! str_contains($devScripts, 'json.optical_diagnostics'),
     'Device tab trace handler references data.optical_diagnostics (not undefined json)');
 
 // 12a: Regression test — Deleted pinned Nautobot object must NEVER fall back to another device with the same hostname.
@@ -1427,5 +1436,89 @@ ok($missingAudits === []
     && ! str_contains($settingsTpl, "value=\"{{ \$settings['webhook_secret']")
     && ! str_contains($portTpl, "innerHTML = '<span class=\"text-danger\">' + String(e.message"),
     'All 9 write actions audited, webhook_secret never echoed in HTML, and port-cable XSS removed');
+
+// 17. v1.27.0 architectural follow-ups regression tests.
+$migPath = __DIR__.'/../database/migrations/2026_12_28_000001_create_nautobot_state_tables.php';
+$migSrc = (string) file_get_contents($migPath);
+ok(is_file($migPath)
+    && str_contains($migSrc, 'nautobot_api_metrics')
+    && str_contains($migSrc, 'nautobot_api_samples')
+    && str_contains($migSrc, 'nautobot_suppression_state')
+    && str_contains($migSrc, 'nautobot_topology_state')
+    && str_contains($migSrc, 'nautobot_topology_events'),
+    'Database migration defines all 5 Nautobot state tables');
+
+ok(\LibreNMS\Plugins\Nautobot\Services\StateTableHelper::hasTable('nautobot_api_metrics') === false,
+    'StateTableHelper safely falls back when Laravel Schema is unavailable');
+
+// Adapter runtime wiring on NautobotClient.
+$v2Client = new NautobotClient('https://nb2.local', 'tok');
+$v2Client->setAdapter(new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV2Adapter());
+$v3Client = new NautobotClient('https://nb3.local', 'tok');
+$v3Client->setAdapter(new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
+ok($v2Client->adapter()->majorVersion() === 2
+    && ! $v2Client->adapter()->supportsStructuredBreakout()
+    && $v2Client->adapter()->ipLookupSpec('10.0.0.1')['endpoint'] === '/api/dcim/devices/'
+    && $v3Client->adapter()->majorVersion() === 3
+    && $v3Client->adapter()->supportsStructuredBreakout()
+    && $v3Client->adapter()->ipLookupSpec('10.0.0.1')['endpoint'] === '/api/ipam/ip-addresses/',
+    'NautobotClient runtime adapter() switches v2 vs v3 lookup and breakout behavior');
+
+// Bearer token validation (constant-time, fails closed).
+ok(\LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::validateBearer('secret-tok-123', 'secret-tok-123') === true
+    && \LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::validateBearer('wrong', 'secret-tok-123') === false
+    && \LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::validateBearer('', 'secret-tok-123') === false
+    && \LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::validateBearer('abc', '') === false,
+    'NautobotApiAuth::validateBearer enforces constant-time Bearer validation and fails closed');
+
+// Stateless MCP JSON-RPC 2.0 & API routes wired.
+$routesSrc = (string) file_get_contents(__DIR__.'/../routes/web.php');
+$mcpCtrlSrc = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/NautobotMcpController.php');
+ok(str_contains($routesSrc, "prefix('/api/nautobot/v1')")
+    && str_contains($routesSrc, "Route::post('/mcp'")
+    && str_contains($routesSrc, "NautobotApiAuth::class")
+    && str_contains($mcpCtrlSrc, 'public function jsonRpc(')
+    && str_contains($mcpCtrlSrc, "'protocolVersion' => '2024-11-05'"),
+    'Stateless Bearer-token /api/nautobot/v1/* and JSON-RPC 2.0 MCP endpoint wired');
+
+// Async overview widget summary & read-only topology history.
+$ovSummary = NautobotDataService::summarizeForOverviewWidget([
+    'found' => true,
+    'device' => ['status' => 'Active', 'status_color' => '#16a34a', 'role' => 'Switch', 'location' => 'HQ', 'rack' => 'R1', 'position' => 'U12', 'ui_url' => 'https://nb/dev/1'],
+    'goldenConfig' => ['installed' => true, 'compliant' => false, 'summary' => ['non_compliant' => 2]],
+    'software' => ['status' => 'upgrade_available', 'preferred_version' => '8.10.1'],
+    'contacts' => [['name' => 'NetOps', 'phone' => '+40', 'email' => 'ops@example.com']],
+    'approvals' => [['name' => 'CR-1']],
+]);
+ok($ovSummary['found'] === true && $ovSummary['status_color'] === '16a34a' && $ovSummary['compliance_failed'] === 2
+    && $ovSummary['pending_approvals'] === 1 && $ovSummary['primary_contact']['name'] === 'NetOps',
+    'NautobotDataService::summarizeForOverviewWidget returns compact non-blocking payload');
+
+$dsSrc = (string) file_get_contents(__DIR__.'/../src/Services/NautobotDataService.php');
+ok(str_contains($dsSrc, 'TopologyHistoryStore::readOnly($deviceId)')
+    && ! str_contains($dsSrc, 'TopologyHistoryStore::recordAndRead(')
+    && is_file(__DIR__.'/../src/Console/RecordTopologyHistoryCommand.php'),
+    'Topology history recording moved from web page loads to scheduled RecordTopologyHistoryCommand');
+
+// Extracted domain services work standalone and match delegated helpers.
+ok(\LibreNMS\Plugins\Nautobot\Services\ResilienceService::formatKbps(1_500_000) === '1.5 Gbps'
+    && \LibreNMS\Plugins\Nautobot\Services\FiberDiagnosticsService::classifyCableConfidence(['label' => 'LLDP fiber sw1-sw2'])['level'] === 'discovered_adjacency'
+    && \LibreNMS\Plugins\Nautobot\Services\SecurityCampaignService::scoreCveRisk(9.8, true, 'Firewall', 'OT', 'Production', true)['priority'] === 'P0 Critical',
+    'Extracted domain services (ResilienceService, FiberDiagnosticsService, SecurityCampaignService) work standalone');
+
+// Device tab partials, dedicated fleet pages, and readability cleanup checks.
+$tabTpl = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
+$ovTpl = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+ok(is_file(__DIR__.'/../resources/views/device/tabs/partials/_styles.blade.php')
+    && is_file(__DIR__.'/../resources/views/device/tabs/partials/_scripts.blade.php')
+    && is_file(__DIR__.'/../resources/views/overview/_subnav.blade.php')
+    && is_file(__DIR__.'/../resources/views/overview/firmware.blade.php')
+    && is_file(__DIR__.'/../resources/views/overview/security.blade.php')
+    && is_file(__DIR__.'/../resources/views/overview/spares.blade.php')
+    && substr_count($tabTpl, '@include(') === 2
+    && ! preg_match('/font-size:\s*(8|9|10)px/', $tabTpl)
+    && ! preg_match('/font-size:\s*(8|9|10)px/', $ovTpl)
+    && ! str_contains($settingsTpl, "value=\"{{ \$settings['api_token']"),
+    'Blade partials, dedicated Firmware/CVE/Spares pages, readability bump, and api_token non-echo verified');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

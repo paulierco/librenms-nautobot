@@ -32,6 +32,39 @@ final class NautobotOverviewController
         ]);
     }
 
+    /** Dedicated Firmware Upgrade Campaign Planner page. */
+    public function firmware(Request $request, NautobotDataService $service): mixed
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
+
+        return view('nautobot::overview.firmware', [
+            'fleet' => $service->fleetOverview($request->query('refresh') === '1'),
+            'isAdmin' => SettingsStore::isAdmin($request->user()),
+        ]);
+    }
+
+    /** Dedicated Prioritized CVE Exposure page. */
+    public function security(Request $request, NautobotDataService $service): mixed
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
+
+        return view('nautobot::overview.security', [
+            'fleet' => $service->fleetOverview($request->query('refresh') === '1'),
+            'isAdmin' => SettingsStore::isAdmin($request->user()),
+        ]);
+    }
+
+    /** Dedicated Spare Equipment Planning page. */
+    public function spares(Request $request, NautobotDataService $service): mixed
+    {
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
+
+        return view('nautobot::overview.spares', [
+            'fleet' => $service->fleetOverview($request->query('refresh') === '1'),
+            'isAdmin' => SettingsStore::isAdmin($request->user()),
+        ]);
+    }
+
     /** Proxy a Nautobot ImageAttachment (Device / Rack / Location photo) without exposing the API token. */
     public function image(string $attachmentId, Request $request, NautobotDataService $service): mixed
     {

@@ -6,13 +6,17 @@ namespace LibreNMS\Plugins\Nautobot\Hooks;
 
 use App\Models\Device;
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
+use Throwable;
 
 /**
- * Compact Nautobot Source-of-Truth summary widget on the main LibreNMS Device -> Overview page.
- * Can be enabled/disabled in Settings UI or via NAUTOBOT_ENABLE_OVERVIEW_WIDGET.
+ * Non-blocking Nautobot Source-of-Truth summary widget on LibreNMS Device -> Overview.
+ * Returns cached data immediately when warm; otherwise renders a lightweight placeholder
+ * that loads `/device/{id}/nautobot/overview-widget` asynchronously via AJAX so a slow
+ * Nautobot server never delays LibreNMS page rendering.
  */
 final class NautobotDeviceOverview extends \App\Plugins\Hooks\DeviceOverviewHook
 {
@@ -26,12 +30,24 @@ final class NautobotDeviceOverview extends \App\Plugins\Hooks\DeviceOverviewHook
 
     public function data(Device $device): array
     {
-        $info = app(NautobotDataService::class)->forDevice($device, false);
+        $summary = null;
+        $deviceId = (int) ($device->device_id ?? 0);
+        if ($deviceId > 0) {
+            try {
+                $cached = Cache::get('nautobot.device.'.$deviceId);
+                if (is_array($cached)) {
+                    $summary = NautobotDataService::summarizeForOverviewWidget($cached);
+                }
+            } catch (Throwable) {
+            }
+        }
 
         return [
             'title' => 'Nautobot Source of Truth',
             'device' => $device,
-            'info' => $info,
+            'widgetUrl' => url('/device/'.$deviceId.'/nautobot/overview-widget'),
+            'tabUrl' => url('/device/device='.$deviceId.'/tab=nautobot/'),
+            'summary' => $summary,
         ];
     }
 }

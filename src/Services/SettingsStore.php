@@ -38,6 +38,7 @@ final class SettingsStore
             'verify_ssl' => (bool) config('nautobot.verify_ssl', true),
             'ca_bundle' => trim((string) config('nautobot.ca_bundle', '')),
             'webhook_secret' => trim((string) config('nautobot.webhook_secret', '')),
+            'api_token' => trim((string) config('nautobot.api_token', '')),
             'ownership_matrix' => (string) config('nautobot.ownership_matrix', ''),
             'doc_weights' => (string) config('nautobot.doc_weights', ''),
             'timeout' => (int) config('nautobot.timeout', 8),
@@ -73,6 +74,7 @@ final class SettingsStore
             'has_db_token' => false,
             'has_db_write_token' => false,
             'has_db_webhook_secret' => false,
+            'has_db_api_token' => false,
         ];
 
         $stored = self::readRawDbSettings();
@@ -102,6 +104,13 @@ final class SettingsStore
             if ($decryptedHook !== '') {
                 $defaults['webhook_secret'] = $decryptedHook;
                 $defaults['has_db_webhook_secret'] = true;
+            }
+        }
+        if (! empty($stored['api_token_encrypted']) && is_string($stored['api_token_encrypted'])) {
+            $decryptedApi = self::decryptToken($stored['api_token_encrypted']);
+            if ($decryptedApi !== '') {
+                $defaults['api_token'] = $decryptedApi;
+                $defaults['has_db_api_token'] = true;
             }
         }
 
@@ -236,6 +245,13 @@ final class SettingsStore
             } elseif (isset($input['webhook_secret']) && trim((string) $input['webhook_secret']) !== '') {
                 $next['webhook_secret_encrypted'] = self::encryptToken(trim((string) $input['webhook_secret']));
                 unset($next['webhook_secret']);
+            }
+
+            if (! empty($input['clear_api_token'])) {
+                unset($next['api_token_encrypted'], $next['api_token']);
+            } elseif (isset($input['api_token']) && trim((string) $input['api_token']) !== '') {
+                $next['api_token_encrypted'] = self::encryptToken(trim((string) $input['api_token']));
+                unset($next['api_token']);
             }
 
             if (! empty($input['clear_token'])) {

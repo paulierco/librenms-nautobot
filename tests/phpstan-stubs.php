@@ -20,12 +20,14 @@ namespace Illuminate\Support {
         protected function mergeConfigFrom(string $path, string $key): void {}
         protected function loadViewsFrom(string $path, string $namespace): void {}
         protected function loadRoutesFrom(string $path): void {}
+        protected function loadMigrationsFrom(string $path): void {}
         /** @param list<class-string> $commands */
         protected function commands(array $commands): void {}
     }
 }
 namespace Illuminate\Http {
     class Request {
+        public object $attributes;
         public function user(): mixed { return null; }
         public function input(string $key, mixed $default = null): mixed { return $default; }
         public function query(?string $key = null, mixed $default = null): mixed { return $default; }
@@ -40,7 +42,23 @@ namespace Illuminate\Http {
     class JsonResponse {}
     class RedirectResponse {}
 }
+namespace Illuminate\Database\Migrations {
+    abstract class Migration {
+        public function up(): void {}
+        public function down(): void {}
+    }
+}
+namespace Illuminate\Database\Schema {
+    class Blueprint {
+        public function __call(string $name, array $args): mixed { return $this; }
+    }
+}
 namespace Illuminate\Support\Facades {
+    class Schema {
+        public static function hasTable(string $table): bool { return false; }
+        public static function create(string $table, callable $callback): void {}
+        public static function dropIfExists(string $table): void {}
+    }
     class Cache {
         public static function get(string $key, mixed $default = null): mixed { return $default; }
         public static function put(string $key, mixed $value, mixed $ttl = null): bool { return true; }

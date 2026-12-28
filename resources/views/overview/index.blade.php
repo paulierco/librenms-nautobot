@@ -76,7 +76,7 @@
         .nb-q-bar-wrap { height:8px; border-radius:999px; background:rgba(148,163,184,.22); overflow:hidden; margin-top:4px; }
         .nb-q-bar { height:100%; border-radius:999px; transition:width .25s ease; }
         .nb-filter-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(165px, 1fr)); gap:8px; margin-bottom:14px; padding:10px 12px; border:1px solid var(--nb-border); border-radius:8px; background:var(--nb-card); }
-        .nb-filter-grid label { font-size:10px; font-weight:700; color:var(--nb-muted); text-transform:uppercase; margin-bottom:2px; display:block; }
+        .nb-filter-grid label { font-size:11.5px; font-weight:700; color:var(--nb-muted); text-transform:uppercase; margin-bottom:2px; display:block; }
     </style>
 
     <div class="panel panel-default nb-ov">
@@ -97,6 +97,7 @@
             </div>
         </div>
         <div class="panel-body">
+            @include('nautobot::overview._subnav', ['active' => 'overview'])
             @if(!$configured)
                 <div class="alert alert-info" style="margin:0">
                     <strong>Nautobot is not configured yet.</strong> Add <code>NAUTOBOT_URL</code> and <code>NAUTOBOT_TOKEN</code> to <code>/opt/librenms/.env</code> and run <code>php artisan config:clear</code>.
@@ -120,6 +121,36 @@
                         {{ implode(', ', $fleet['truncatedDatasets']) }}. Fleet audit counts may be partial.
                     </div>
                 @endif
+                {{-- Needs Action executive summary --}}
+                @php
+                    $naShadow = (int) ($counts['shadow_devices'] ?? count($audit['shadowDevices'] ?? []));
+                    $naGaps = (int) ($counts['monitoring_gaps'] ?? count($audit['monitoringGaps'] ?? []));
+                    $naDrift = (int) ($counts['drift_devices'] ?? count($audit['driftDevices'] ?? []));
+                    $naFw = count(array_filter($firmwareCampaign, static fn (array $r): bool => empty($r['approved'])));
+                    $naP0Cve = count(array_filter($cveExposure, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
+                @endphp
+                <div class="nb-action-strip" id="nb-needs-action">
+                    <a href="#nb-rec-queue" class="nb-action-card {{ ($naShadow + $naGaps + $naDrift) > 0 ? 'is-warn' : 'is-ok' }}">
+                        <span class="nb-action-title">Reconciliation Queue</span>
+                        <span class="nb-action-val">{{ $naShadow + $naGaps + $naDrift }}</span>
+                        <span class="nb-action-sub">{{ $naShadow }} undocumented · {{ $naGaps }} gaps · {{ $naDrift }} drift</span>
+                    </a>
+                    <a href="{{ route('nautobot.firmware') }}" class="nb-action-card {{ $naFw > 0 ? 'is-warn' : 'is-ok' }}">
+                        <span class="nb-action-title">Firmware Campaigns</span>
+                        <span class="nb-action-val">{{ $naFw }}</span>
+                        <span class="nb-action-sub">Devices on unapproved firmware →</span>
+                    </a>
+                    <a href="{{ route('nautobot.security') }}" class="nb-action-card {{ $naP0Cve > 0 ? 'is-danger' : 'is-ok' }}">
+                        <span class="nb-action-title">P0 CVE Exposure</span>
+                        <span class="nb-action-val">{{ $naP0Cve }}</span>
+                        <span class="nb-action-sub">{{ count($cveExposure) }} total risk-ranked findings →</span>
+                    </a>
+                    <a href="{{ route('nautobot.spares') }}" class="nb-action-card">
+                        <span class="nb-action-title">Spare Planning</span>
+                        <span class="nb-action-val">{{ count($fleet['sparePlan']['models'] ?? $fleet['spares']['models'] ?? []) }}</span>
+                        <span class="nb-action-sub">Hardware models &amp; EoL exposure →</span>
+                    </a>
+                </div>
                 {{-- Infrastructure Reconciliation & Documentation Quality Dashboard --}}
                 <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
                     <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-check-circle"></i> Infrastructure Reconciliation &amp; Documentation Quality</h4>
@@ -345,7 +376,7 @@
                                         </td>
                                         <td class="text-nowrap">
                                             @if($srItem !== null)
-                                                <span class="label {{ $srCls }}" style="font-size:10px">{{ $srSt }} ({{ $srItem['passed'] }}/{{ $srItem['total'] }})</span>
+                                                <span class="label {{ $srCls }}" style="font-size:11px">{{ $srSt }} ({{ $srItem['passed'] }}/{{ $srItem['total'] }})</span>
                                             @else
                                                 —
                                             @endif
@@ -524,7 +555,7 @@
                                         <tr data-nb-q-batch="{{ $qb['key'] }}" data-nb-q-regions="{{ json_encode($qb['regions'] ?? []) }}">
                                             <td><strong>{{ $qb['issue'] }}</strong></td>
                                             <td class="text-right"><strong data-nb-q-count>{{ (int) $qb['count'] }}</strong></td>
-                                            <td><span class="label {{ $qCls }}" style="font-size:10px">{{ $qConf }}</span></td>
+                                            <td><span class="label {{ $qCls }}" style="font-size:11px">{{ $qConf }}</span></td>
                                             <td style="font-size:11px;color:var(--nb-muted)">{{ implode(' · ', array_slice($regParts, 0, 4)) ?: '—' }}</td>
                                             <td class="text-right text-nowrap">
                                                 <button type="button" class="btn btn-primary btn-xs" data-nb-q-preview="{{ $qb['key'] }}">{{ $qb['action_label'] }}</button>
@@ -621,7 +652,7 @@
                                             <td class="text-right">{{ (int) $sp['deployed'] }}</td>
                                             <td class="text-right">{{ (int) $sp['spares'] }}</td>
                                             <td class="text-right">{{ (int) $sp['recommended_spares'] }}@if($sp['deficit'] > 0) <span class="text-danger">(-{{ (int) $sp['deficit'] }})</span>@endif</td>
-                                            <td><span class="label {{ $spCls }}" style="font-size:10px">{{ $sp['status'] }}</span></td>
+                                            <td><span class="label {{ $spCls }}" style="font-size:11px">{{ $sp['status'] }}</span></td>
                                         </tr>
                                     @endforeach
                                 </tbody>
@@ -784,12 +815,12 @@
                                     <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:5px;flex-wrap:wrap;gap:6px">
                                         <span><strong>{{ $cPct }}%</strong> utilization ({{ $ch['live_label'] }})</span>
                                         <span style="display:flex;gap:4px;flex-wrap:wrap">
-                                            <span class="label {{ $ch['redundant'] ? 'label-success' : 'label-warning' }}" style="font-size:10px">{{ $ch['redundant'] ? 'Redundant ('.$ch['site_circuit_count'].')' : 'Single WAN' }}</span>
+                                            <span class="label {{ $ch['redundant'] ? 'label-success' : 'label-warning' }}" style="font-size:11px">{{ $ch['redundant'] ? 'Redundant ('.$ch['site_circuit_count'].')' : 'Single WAN' }}</span>
                                             @if($ch['sizing'] !== '—' && $ch['sizing'] !== 'Right-sized')
-                                                <span class="label label-default" style="font-size:10px">{{ $ch['sizing'] }}</span>
+                                                <span class="label label-default" style="font-size:11px">{{ $ch['sizing'] }}</span>
                                             @endif
                                             @if(!empty($ch['maintenance']))
-                                                <span class="label label-warning" style="font-size:10px" title="{{ $ch['maintenance'] }}"><i class="fa fa-wrench"></i> Maint</span>
+                                                <span class="label label-warning" style="font-size:11px" title="{{ $ch['maintenance'] }}"><i class="fa fa-wrench"></i> Maint</span>
                                             @endif
                                         </span>
                                     </div>

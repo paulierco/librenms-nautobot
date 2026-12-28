@@ -77,6 +77,18 @@
                     </div>
                 </div>
                 <div class="row">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label for="nb-api-token">Plugin Read-Only Bearer API Token <small class="text-muted">(encrypted at rest, for MCP &amp; alerts)</small></label>
+                            <input type="password" class="form-control" id="nb-api-token" name="api_token" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_api_token']) ? '•••••••• (saved in DB — leave blank to keep)' : (!empty($settings['api_token']) ? 'Using NAUTOBOT_PLUGIN_API_TOKEN from .env' : 'Optional — enables Bearer auth on /api/nautobot/v1/*') }}">
+                            @if(!empty($settings['has_db_api_token']))
+                                <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_api_token" value="1"> Clear saved API token</label>
+                            @endif
+                            <p class="help-block" style="font-size:11px;margin-bottom:0">Grants read-only access to <code>/api/nautobot/v1/mcp</code> (JSON-RPC 2.0), <code>/api/nautobot/v1/devices/{id}/alert-context</code>, and <code>/api/nautobot/v1/health</code> via <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="row">
                     <div class="col-md-12">
                         <div class="form-group" style="margin-top:0">
                             <label style="margin-right:16px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS Certificate</label>

@@ -5,7 +5,7 @@
 | Version | Supported |
 |---------|-----------|
 | `1.26.x` | Yes |
-| `< 1.26` | Upgrade to `1.26.0` (fixes job safety bypass, cross-device object IDOR, fleet permission checks, audit gaps, webhook secret encryption, and XSS) |
+| `< 1.27` | Upgrade to `1.27.0` (adds DB state migrations, stateless Bearer-token API/JSON-RPC 2.0 MCP, async overview widget, scheduled topology snapshots, and runtime v2/v3 adapter wiring) |
 
 ## Security Model & Hardening Controls
 

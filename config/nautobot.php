@@ -45,6 +45,10 @@ return [
     // Optional HMAC-SHA512 shared secret for Nautobot Webhook cache invalidation (POST /plugin/nautobot/webhook).
     'webhook_secret' => (string) env('NAUTOBOT_WEBHOOK_SECRET', ''),
 
+    // Optional read-only Bearer API token for stateless MCP JSON-RPC (/api/nautobot/v1/mcp)
+    // and alert/device JSON API endpoints (/api/nautobot/v1/*). Leave empty to require session auth.
+    'api_token' => (string) env('NAUTOBOT_PLUGIN_API_TOKEN', ''),
+
     // Use Nautobot GraphQL (/api/graphql/) for single-request device loading (falls back to REST on error).
     'use_graphql' => filter_var(env('NAUTOBOT_USE_GRAPHQL', false), FILTER_VALIDATE_BOOL),
 

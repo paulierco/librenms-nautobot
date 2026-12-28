@@ -94,7 +94,9 @@ final class NautobotSettingsController
     /** JSON API Health metrics endpoint for external monitoring & automation. */
     public function healthJson(Request $request, NautobotClient $client): JsonResponse
     {
-        $this->authorizeAdmin($request);
+        if (! $request->attributes->get(\LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::ATTR_BEARER, false)) {
+            $this->authorizeAdmin($request);
+        }
 
         return response()->json($this->buildHealthPayload($client));
     }
@@ -128,11 +130,14 @@ final class NautobotSettingsController
             'auth_ok' => (bool) ($probe['ok'] ?? false),
             'error' => $probe['error'] ?? null,
             'nautobot_version' => (string) ($probe['version'] ?? ''),
+            'adapter_major' => $client->isConfigured() ? $client->adapter()->majorVersion() : 3,
             'probe_latency_ms' => (int) ($probe['latency_ms'] ?? 0),
             'graphql_ok' => (bool) ($probe['graphql_ok'] ?? false),
             'installed_apps' => is_array($probe['apps'] ?? null) ? $probe['apps'] : [],
             'dedicated_write_token' => $client->hasDedicatedWriteToken(),
             'webhook_enabled' => trim((string) SettingsStore::get('webhook_secret', '')) !== '',
+            'api_token_enabled' => trim((string) SettingsStore::get('api_token', '')) !== '',
+            'storage_backend' => (string) ($metrics['storage_backend'] ?? 'json'),
             'cache_driver' => (string) config('cache.default', 'file'),
             'cache_ttl' => (int) SettingsStore::get('cache_ttl', 60),
             'circuit' => $circuit,

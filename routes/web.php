@@ -8,10 +8,27 @@ use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotSettingsController;
 use LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotWebhookController;
+use LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth;
 
 // Nautobot Webhook receiver (HMAC-SHA512 verified via X-Hook-Signature; no session/CSRF middleware).
 Route::post('/plugin/nautobot/webhook', [NautobotWebhookController::class, 'receive'])
     ->name('nautobot.webhook');
+
+// Stateless read-only API & standard JSON-RPC 2.0 MCP endpoints (Bearer token OR session auth; no CSRF required for Bearer).
+Route::middleware([NautobotApiAuth::class])->prefix('/api/nautobot/v1')->group(function (): void {
+    Route::post('/mcp', [NautobotMcpController::class, 'jsonRpc'])
+        ->name('nautobot.v1.mcp');
+    Route::get('/mcp/tools', [NautobotMcpController::class, 'tools'])
+        ->name('nautobot.v1.mcp.tools');
+    Route::get('/devices/{device}/alert-context', [NautobotDeviceController::class, 'alertContext'])
+        ->whereNumber('device')
+        ->name('nautobot.v1.alert_context');
+    Route::get('/devices/{device}', [NautobotDeviceController::class, 'apiShow'])
+        ->whereNumber('device')
+        ->name('nautobot.v1.device');
+    Route::get('/health', [NautobotSettingsController::class, 'healthJson'])
+        ->name('nautobot.v1.health');
+});
 
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/device/{device}/nautobot', [NautobotDeviceController::class, 'show'])
@@ -21,6 +38,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/device/{device}/nautobot/alert-context', [NautobotDeviceController::class, 'alertContext'])
         ->whereNumber('device')
         ->name('device.nautobot.alert_context');
+
+    Route::get('/device/{device}/nautobot/overview-widget', [NautobotDeviceController::class, 'overviewWidget'])
+        ->whereNumber('device')
+        ->name('device.nautobot.overview_widget');
 
     Route::get('/device/{device}/nautobot/api', [NautobotDeviceController::class, 'apiShow'])
         ->whereNumber('device')
@@ -158,6 +179,15 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::get('/plugin/nautobot', [NautobotOverviewController::class, 'index'])
         ->name('nautobot.overview');
+
+    Route::get('/plugin/nautobot/firmware', [NautobotOverviewController::class, 'firmware'])
+        ->name('nautobot.firmware');
+
+    Route::get('/plugin/nautobot/security', [NautobotOverviewController::class, 'security'])
+        ->name('nautobot.security');
+
+    Route::get('/plugin/nautobot/spares', [NautobotOverviewController::class, 'spares'])
+        ->name('nautobot.spares');
 
     Route::post('/plugin/nautobot/add-device', [NautobotOverviewController::class, 'addDevice'])
         ->name('nautobot.add.device');

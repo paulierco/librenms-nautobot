@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.27.0 (2026-12-28)
+
+### Added (Architectural Follow-ups)
+- **Async Overview Widget:** Device → Overview widget now returns immediately from warm cache or renders a lightweight placeholder that lazy-loads `/device/{device}/nautobot/overview-widget` via AJAX with safe DOM rendering, preventing slow Nautobot responses from blocking LibreNMS page loads.
+- **Scheduled Topology History Job:** Added `php artisan nautobot:record-topology` (`RecordTopologyHistoryCommand`) with concurrency locking, `--device=`, `--limit=`, and `--dry-run`. Web page views now call `TopologyHistoryStore::readOnly()` so refreshing during an outage never fabricates "Neighbor disappeared" events.
+- **Stateless Bearer-Token API & JSON-RPC 2.0 MCP:** Added encrypted read-only `api_token` (`NAUTOBOT_PLUGIN_API_TOKEN` / Settings UI), `NautobotApiAuth` middleware (constant-time `hash_equals()` Bearer verification or session fallback), and stateless `/api/nautobot/v1/*` routes including a standard JSON-RPC 2.0 MCP endpoint (`POST /api/nautobot/v1/mcp` supporting `initialize`, `tools/list`, `tools/call`), `/api/nautobot/v1/devices/{device}/alert-context`, `/api/nautobot/v1/devices/{device}`, and `/api/nautobot/v1/health`.
+- **Database State Migrations:** Added `database/migrations/2026_12_28_000001_create_nautobot_state_tables.php` (`nautobot_api_metrics`, `nautobot_api_samples`, `nautobot_suppression_state`, `nautobot_topology_state`, `nautobot_topology_events`) with `StateTableHelper`. `ApiMetricsStore`, `SuppressionStateStore`, and `TopologyHistoryStore` automatically use atomic SQL storage when migrated and fall back transparently to locked JSON files otherwise.
+- **Dedicated Fleet Pages & UI Density Cleanup:** Split **Firmware Campaigns** (`/plugin/nautobot/firmware`), **CVE Exposure** (`/plugin/nautobot/security`), and **Spare Planning** (`/plugin/nautobot/spares`) into dedicated views with a shared `_subnav.blade.php` navigation bar, added a **Needs Action** executive summary at the top of Fleet Overview, and lifted `8–10px` micro-text across device and overview views to `≥ 11px`.
+- **Real LibreNMS CI Job:** Added a `librenms-integration` GitHub Actions job that boots a real shallow-cloned LibreNMS instance, runs the SQLite migration, compiles all plugin Blade templates via Laravel's real Blade compiler, and verifies plugin routes register cleanly.
+
+### Changed (Refactoring)
+- **Domain Service Extraction:** Extracted `FiberDiagnosticsService`, `ResilienceService`, and `SecurityCampaignService` from `NautobotDataService` (delegating cleanly for full backwards compatibility).
+- **Blade Partial Extraction:** Extracted device tab styles (`_styles.blade.php`) and scripts (`_scripts.blade.php`) from `resources/views/device/tabs/nautobot.blade.php` (3,191 → 1,792 lines).
+- **Runtime v2/v3 Adapter Wiring:** Added `NautobotClient::detectVersion()` and `NautobotClient::adapter()` and wired `NautobotV2Adapter` / `NautobotV3Adapter` into `DeviceMatcher` (management IP fallback lookup) and `NautobotDataService` (cable termination patching and structured breakout checks). Exposed `adapter_major`, `api_token_enabled`, and `storage_backend` on the API Health payload.
+
+### Tests
+- Added Section 17 regression tests in `tests/unit.php` covering all architectural follow-ups and updated `tests/phpstan-stubs.php`.
+
 ## v1.26.0 (2026-12-28)
 
 ### Fixed (Critical Runtime Bugs)
