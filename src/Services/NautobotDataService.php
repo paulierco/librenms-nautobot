@@ -3056,6 +3056,27 @@ GQL;
     }
 
     /**
+     * Resolve the explicit Golden Config remediation job (must be configured AND allowlisted).
+     * Never guesses a job by matching its name against a regex.
+     *
+     * @param list<string> $allowedJobs
+     */
+    public static function resolveGoldenConfigRemediationJob(string $configured, array $allowedJobs): ?string
+    {
+        $job = trim($configured);
+        if ($job === '') {
+            return null;
+        }
+        foreach ($allowedJobs as $aj) {
+            if (strcasecmp($job, trim((string) $aj)) === 0) {
+                return trim((string) $aj);
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Trigger an allowlisted Nautobot Job for a given LibreNMS device.
      * Enforces master write toggle and device match safety checks as defense in depth.
      *
@@ -3298,16 +3319,47 @@ GQL;
         ?object $lnmsDevice = null
     ): array {
         $before = [];
-        if ($lnmsDevice !== null) {
-            $own = $this->assertObjectOwnedByDevice('cable', $cableId, $lnmsDevice);
-            if (! $own['ok']) {
-                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
-            }
-            $before = $own['before'];
+        $detail = $this->loadCableWithTerminations($cableId);
+        if ($detail === null) {
+            return ['ok' => false, 'forbidden' => true, 'message' => 'Cable not found or inaccessible.'];
         }
+        if ($lnmsDevice !== null) {
+            $dev = $this->resolveSafeDeviceUuid($lnmsDevice);
+            if (! $dev['ok']) {
+                return ['ok' => false, 'forbidden' => true, 'message' => $dev['message']];
+            }
+            if (! self::cableDetailBelongsToDevice($detail, $dev['uuid'])) {
+                return ['ok' => false, 'forbidden' => true, 'message' => 'Cable does not terminate on this device.'];
+            }
+        }
+        $before = [
+            'label' => (string) ($detail['label'] ?? ''),
+            'status' => (string) ($detail['status'] ?? ''),
+            'type' => (string) ($detail['type'] ?? ''),
+            'color' => (string) ($detail['color'] ?? ''),
+        ];
+
         $sideLower = strtolower(trim($side)) === 'a' ? 'a' : 'b';
         $sideUpper = strtoupper($sideLower);
-        $slot = max(1, $connector);
+
+        // Validate $linkId ownership BEFORE any write request to Nautobot.
+        $cleanLinkId = $linkId !== null ? trim($linkId) : '';
+        if ($cleanLinkId !== '') {
+            $linkCheck = $this->assertLinkBelongsToCable($cleanLinkId, $cableId);
+            if (! $linkCheck['ok']) {
+                return ['ok' => false, 'forbidden' => true, 'message' => $linkCheck['message']];
+            }
+        }
+
+        // Validate connector slot against slots that exist on this cable (zero writes on invalid slot).
+        $validSlots = $sideLower === 'a'
+            ? [(int) ($detail['side_a']['connector'] ?? 1)]
+            : array_map(static fn (array $s): int => (int) ($s['connector'] ?? 1), is_array($detail['side_b'] ?? null) ? $detail['side_b'] : [['connector' => 1]]);
+        if ($connector < 1 || ! in_array($connector, $validSlots, true)) {
+            return ['ok' => false, 'forbidden' => false, 'message' => 'Invalid connector slot '.$sideUpper.$connector.' for this cable.'];
+        }
+        $slot = $connector;
+
         $allowedTypes = ['dcim.interface', 'dcim.frontport', 'dcim.rearport', 'circuits.circuittermination'];
         $cleanType = in_array(strtolower(trim((string) $termType)), $allowedTypes, true)
             ? strtolower(trim((string) $termType))
@@ -3317,11 +3369,11 @@ GQL;
         $adapter = $this->client->adapter();
         $patchPayload = $adapter->cableTerminationPatch($sideLower, $slot, $cleanType, $cleanId !== '' ? $cleanId : null);
 
-        // 1. Disconnect a breakout branch (adapter payload first, then through-model fallback).
+        // 1. Disconnect a breakout branch (adapter payload first, then verified through-model fallback).
         if ($cleanId === '') {
             $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $patchPayload);
-            if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $linkId !== null && trim($linkId) !== '') {
-                $res = $this->client->delete('/api/dcim/cables-to-cable-terminations/'.rawurlencode(trim($linkId)).'/');
+            if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $cleanLinkId !== '') {
+                $res = $this->client->delete('/api/dcim/cables-to-cable-terminations/'.rawurlencode($cleanLinkId).'/');
             }
             if (! $res['ok']) {
                 return ['ok' => false, 'message' => $res['error'] ?? 'Failed to disconnect cable termination'];
@@ -3342,8 +3394,8 @@ GQL;
             ]);
         }
         if (! $res['ok'] && $adapter->supportsStructuredBreakout()) {
-            if ($linkId !== null && trim($linkId) !== '') {
-                $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode(trim($linkId)).'/', [
+            if ($cleanLinkId !== '') {
+                $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode($cleanLinkId).'/', [
                     'termination_type' => $cleanType,
                     'termination_id' => $cleanId,
                 ]);
@@ -3364,6 +3416,29 @@ GQL;
         $this->forgetDeviceCache($lnmsDeviceId);
 
         return ['ok' => true, 'message' => 'Updated '.$sideUpper.$slot.' termination in Nautobot.', 'before' => $before];
+    }
+
+    /**
+     * Verify a CableToCableTermination link ID belongs strictly to `$cableId` before any PATCH/DELETE.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    private function assertLinkBelongsToCable(string $linkId, string $cableId): array
+    {
+        if (! DeviceMatcher::isUuid($linkId)) {
+            return ['ok' => false, 'message' => 'Invalid cable termination link ID.'];
+        }
+        $res = $this->client->get('/api/dcim/cables-to-cable-terminations/'.rawurlencode($linkId).'/', ['depth' => 0]);
+        if (! $res['ok'] || ! is_array($res['data'])) {
+            return ['ok' => false, 'message' => 'Cable termination link not found or inaccessible.'];
+        }
+        $rowCable = $res['data']['cable'] ?? null;
+        $rowCableId = is_array($rowCable) ? (string) ($rowCable['id'] ?? '') : (string) $rowCable;
+        if ($rowCableId === '' || strcasecmp($rowCableId, $cableId) !== 0) {
+            return ['ok' => false, 'message' => 'Cable termination link does not belong to this cable.'];
+        }
+
+        return ['ok' => true, 'message' => ''];
     }
 
     /**
@@ -3437,16 +3512,33 @@ GQL;
     }
 
     /**
-     * Create a new Cable in Nautobot connecting Side A (local interface) to Side B (peer port).
+     * Create a new Cable in Nautobot connecting Side A (must belong to `$lnmsDevice`) to Side B (peer port).
      *
      * @param array<string, mixed> $input
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,forbidden?:bool}
      */
-    public function createCable(array $input, int $lnmsDeviceId = 0): array
+    public function createCable(array $input, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $rawAType = strtolower(trim((string) ($input['termination_a_type'] ?? 'dcim.interface')));
+        $sideAMap = [
+            'dcim.interface' => 'interface',
+            'dcim.frontport' => 'frontport',
+            'dcim.rearport' => 'rearport',
+        ];
+        if (! isset($sideAMap[$rawAType])) {
+            return ['ok' => false, 'forbidden' => true, 'message' => 'Side A termination type must be interface, front port, or rear port.'];
+        }
+
         $payload = self::buildCableCreatePayload($input);
         if (empty($payload['termination_a_id']) || empty($payload['termination_b_id'])) {
             return ['ok' => false, 'message' => 'Select both a Side A interface and a Side B peer port.'];
+        }
+
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice($sideAMap[$rawAType], (string) $payload['termination_a_id'], $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => true, 'message' => $own['message']];
+            }
         }
 
         $a = trim((string) ($input['label_a'] ?? ''));
@@ -4676,6 +4768,20 @@ GQL;
 
                 return ['ok' => true, 'forbidden' => false, 'before' => ['name' => (string) ($res['data']['name'] ?? ''), 'description' => (string) ($res['data']['description'] ?? '')], 'message' => ''];
 
+            case 'frontport':
+            case 'rearport':
+                $ep = $type === 'frontport' ? 'front-ports' : 'rear-ports';
+                $label = $type === 'frontport' ? 'Front port' : 'Rear port';
+                $res = $this->client->get('/api/dcim/'.$ep.'/'.rawurlencode($objectId).'/', ['depth' => 1]);
+                if (! $res['ok'] || ! is_array($res['data'])) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => $label.' not found or inaccessible.'];
+                }
+                if ((string) ($res['data']['device']['id'] ?? '') !== $deviceUuid) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => $label.' does not belong to this device.'];
+                }
+
+                return ['ok' => true, 'forbidden' => false, 'before' => ['name' => (string) ($res['data']['name'] ?? '')], 'message' => ''];
+
             case 'cable':
                 $detail = $this->loadCableWithTerminations($objectId);
                 if ($detail === null) {
@@ -4812,11 +4918,20 @@ GQL;
 
     /**
      * Proxy an ImageAttachment from Nautobot by attachment UUID so API credentials stay server-side.
+     * When `$lnmsDevice` is provided (restricted users), verifies the attachment belongs to that
+     * device, its rack, or its location before fetching image bytes.
      *
      * @return array{ok:bool,status:int,body:string,content_type:string,error:string|null}
      */
-    public function proxyImage(string $attachmentId): array
+    public function proxyImage(string $attachmentId, ?object $lnmsDevice = null): array
     {
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('attachment', $attachmentId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'status' => 403, 'body' => '', 'content_type' => '', 'nautobot_url' => '', 'error' => $own['message']];
+            }
+        }
+
         $meta = $this->client->get('/api/extras/image-attachments/'.rawurlencode($attachmentId).'/');
         if (! $meta['ok'] || ! is_array($meta['data']) || empty($meta['data']['image'])) {
             return ['ok' => false, 'status' => 404, 'body' => '', 'content_type' => '', 'nautobot_url' => '', 'error' => 'Image attachment not found'];

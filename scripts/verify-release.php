@@ -107,6 +107,19 @@ if ($providerVersion !== null) {
     $checks[] = "{$providerVersionFile}::VERSION = {$providerVersion}";
 }
 
+// 2b. Verify NautobotMcpController reads serverInfo.version from NautobotServiceProvider::VERSION (never hardcoded).
+$mcpCtrlPath = $root.'/src/Http/Controllers/NautobotMcpController.php';
+if (is_file($mcpCtrlPath)) {
+    $mcpSrc = (string) file_get_contents($mcpCtrlPath);
+    if (preg_match("/'serverInfo'\s*=>\s*\[[^\]]*'version'\s*=>\s*['\"]\d+\.\d+\.\d+['\"]/", $mcpSrc) === 1) {
+        $errors[] = 'NautobotMcpController.php hardcodes serverInfo.version instead of referencing NautobotServiceProvider::VERSION.';
+    } elseif (! str_contains($mcpSrc, 'NautobotServiceProvider::VERSION')) {
+        $errors[] = 'NautobotMcpController.php must read serverInfo.version from NautobotServiceProvider::VERSION.';
+    } else {
+        $checks[] = 'NautobotMcpController::serverInfo.version uses NautobotServiceProvider::VERSION';
+    }
+}
+
 // 3. Detect latest git semver tag
 $latestGitTag = null;
 $gitTagsRaw = @shell_exec('git -C '.escapeshellarg($root).' tag --sort=-v:refname 2>/dev/null');

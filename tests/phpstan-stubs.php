@@ -59,6 +59,10 @@ namespace Illuminate\Support\Facades {
         public static function create(string $table, callable $callback): void {}
         public static function dropIfExists(string $table): void {}
     }
+    class Log {
+        public static function error(string $message, array $context = []): void {}
+        public static function __callStatic(string $n, array $a): void {}
+    }
     class Cache {
         public static function get(string $key, mixed $default = null): mixed { return $default; }
         public static function put(string $key, mixed $value, mixed $ttl = null): bool { return true; }
@@ -83,7 +87,6 @@ namespace Illuminate\Support\Facades {
         public static function connectTimeout(int|float $seconds): mixed { return null; }
         public static function __callStatic(string $n, array $a): mixed { return null; }
     }
-    class Log { public static function __callStatic(string $n, array $a): void {} }
     class Route {
         public static function middleware(mixed $middleware): mixed { return null; }
         public static function get(string $uri, mixed $action = null): mixed { return null; }
@@ -95,6 +98,9 @@ namespace Illuminate\Support\Facades {
         public static function call(string $command, array $parameters = []): int { return 0; }
         public static function output(): string { return ''; }
     }
+}
+namespace Illuminate\Routing\Middleware {
+    class SubstituteBindings {}
 }
 namespace Illuminate\Container {
     class Container { public static function getInstance(): self { return new self(); } public function bound(string $k): bool { return false; } public function make(string $k): mixed { return null; } }

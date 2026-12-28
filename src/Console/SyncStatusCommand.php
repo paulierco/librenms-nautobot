@@ -79,6 +79,7 @@ final class SyncStatusCommand extends Command
         $plan = [];
         $skippedAmbiguous = 0;
         $preservedManual = 0;
+        $skippedErrors = 0;
 
         foreach ($devRes['items'] as $nbDev) {
             $devName = trim((string) ($nbDev['name'] ?? ''));
@@ -106,6 +107,11 @@ final class SyncStatusCommand extends Command
                 $plan[] = ['action' => 'mute', 'device' => $device, 'status' => $status, 'was_muted' => $currentlyMuted];
             } elseif ($action === 'unmute') {
                 $eval = SuppressionStateStore::evaluateClear($deviceId, SuppressionStateStore::REASON_STATUS);
+                if (! empty($eval['error'])) {
+                    $this->error("Skipping {$device->hostname}: suppression store DB error ({$eval['error_message']}). Leaving disable_notify unchanged.");
+                    $skippedErrors++;
+                    continue;
+                }
                 if (! $eval['should_unmute']) {
                     $preservedManual++;
                     continue;
@@ -114,7 +120,11 @@ final class SyncStatusCommand extends Command
             } elseif (in_array(strtolower($status), $muteStatuses, true) && $currentlyMuted) {
                 // Already muted: record status reason (preserving manual_preexisting if not owned).
                 if (! $dryRun) {
-                    SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, true, ['status' => $status]);
+                    $rec = SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, true, ['status' => $status]);
+                    if (! empty($rec['error'])) {
+                        $this->error("Skipping {$device->hostname}: suppression store DB error ({$rec['error_message']}). Leaving disable_notify unchanged.");
+                        $skippedErrors++;
+                    }
                 }
             }
         }
@@ -136,31 +146,43 @@ final class SyncStatusCommand extends Command
             if ($item['action'] === 'mute') {
                 if ($dryRun) {
                     $this->line("DRY-RUN: would mute alerts on {$device->hostname} (Nautobot status: {$status})");
+                    $muted++;
                 } else {
-                    SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, (bool) $item['was_muted'], ['status' => $status]);
+                    $rec = SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, (bool) $item['was_muted'], ['status' => $status]);
+                    if (! empty($rec['error'])) {
+                        $this->error("Failed to record mute ownership for {$device->hostname}: {$rec['error_message']}. Leaving disable_notify unchanged.");
+                        $skippedErrors++;
+                        continue;
+                    }
                     $device->disable_notify = 1;
                     $device->save();
                     $this->info("Muted alerts on {$device->hostname} (Nautobot status: {$status})");
+                    $muted++;
                 }
-                $muted++;
             } elseif ($item['action'] === 'unmute') {
                 if ($dryRun) {
                     $this->line("DRY-RUN: would unmute alerts on {$device->hostname} (Nautobot status: {$status})");
+                    $unmuted++;
                 } else {
                     $cleared = SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_STATUS);
+                    if (! empty($cleared['error'])) {
+                        $this->error("Failed to clear mute ownership for {$device->hostname}: {$cleared['error_message']}. Leaving disable_notify unchanged.");
+                        $skippedErrors++;
+                        continue;
+                    }
                     if ($cleared['should_unmute']) {
                         $device->disable_notify = 0;
                         $device->save();
                         $this->info("Unmuted alerts on {$device->hostname} (Nautobot status: {$status})");
                     }
+                    $unmuted++;
                 }
-                $unmuted++;
             }
         }
 
-        $this->info("Done. Muted: {$muted}, Unmuted: {$unmuted}, Preserved (manual/other reason): {$preservedManual}, Skipped ambiguous: {$skippedAmbiguous}.");
+        $this->info("Done. Muted: {$muted}, Unmuted: {$unmuted}, Preserved (manual/other reason): {$preservedManual}, Skipped ambiguous: {$skippedAmbiguous}, Errors: {$skippedErrors}.");
 
-        return self::SUCCESS;
+        return $skippedErrors > 0 ? self::FAILURE : self::SUCCESS;
     }
 
     /**

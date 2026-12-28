@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 use App\Models\Device;
 use App\Models\Link;
 use App\Models\Port;
+use DateTimeInterface;
 use Illuminate\Console\Command;
 use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
@@ -14,18 +15,18 @@ use LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore;
 use Throwable;
 
 /**
- * Scheduled job that snapshots LibreNMS LLDP/CDP neighbor topology per poll interval
- * instead of recording on web page views. Prevents false "Neighbor disappeared" events
- * when engineers refresh a device tab twice during a single outage.
+ * Scheduled job that snapshots LibreNMS LLDP/CDP neighbor topology whenever a device's
+ * `last_discovered` timestamp advances. Repeated runs between discovery cycles are safely
+ * skipped so one missed discovery can never count as multiple misses.
  *
- * Example cron:
- *   * /15 * * * * php /opt/librenms/artisan nautobot:record-topology
+ * Example cron (safe to run hourly; LibreNMS discovers every 6h by default):
+ *   0 * * * * php /opt/librenms/artisan nautobot:record-topology
  */
 final class RecordTopologyHistoryCommand extends Command
 {
     protected $signature = 'nautobot:record-topology
         {--device= : Snapshot a single LibreNMS device_id}
-        {--limit=1000 : Maximum number of devices to process per run}
+        {--limit=0 : Maximum number of devices to process per run (0 = all devices in chunks)}
         {--dry-run : Report link counts without persisting topology snapshots}';
 
     protected $description = 'Record LLDP/CDP neighbor topology snapshots for Nautobot drift history (scheduled job).';
@@ -45,41 +46,71 @@ final class RecordTopologyHistoryCommand extends Command
 
         try {
             $singleId = (int) ($this->option('device') ?? 0);
-            $limit = max(1, min(10000, (int) ($this->option('limit') ?? 1000)));
+            $limit = max(0, (int) ($this->option('limit') ?? 0));
 
             $query = Device::query()->where('disabled', 0)->orderBy('device_id');
             if ($singleId > 0) {
                 $query->where('device_id', $singleId);
-            } else {
-                $query->limit($limit);
             }
 
-            $devices = $query->get(['device_id', 'hostname']);
             $processed = 0;
+            $skippedUnchanged = 0;
+            $failed = 0;
             $eventsTotal = 0;
+            $stop = false;
 
-            foreach ($devices as $dev) {
-                $deviceId = (int) ($dev->device_id ?? 0);
-                if ($deviceId <= 0) {
-                    continue;
+            $query->select(['device_id', 'hostname', 'last_discovered'])->chunkById(200, function ($devices) use (
+                &$processed, &$skippedUnchanged, &$failed, &$eventsTotal, &$stop, $dryRun, $limit
+            ): bool {
+                foreach ($devices as $dev) {
+                    if ($limit > 0 && $processed >= $limit) {
+                        $stop = true;
+
+                        return false;
+                    }
+                    $deviceId = (int) ($dev->device_id ?? 0);
+                    if ($deviceId <= 0) {
+                        continue;
+                    }
+                    $lastDisc = self::formatLastDiscovered($dev->last_discovered ?? null);
+
+                    try {
+                        $links = self::collectLinksForDevice($deviceId);
+                    } catch (Throwable $e) {
+                        $failed++;
+                        $this->error(sprintf('Failed reading links for device #%d (%s): %s — skipping snapshot.', $deviceId, (string) ($dev->hostname ?? ''), $e->getMessage()));
+                        continue;
+                    }
+
+                    if ($dryRun) {
+                        $this->line(sprintf('[dry-run] device #%d (%s, last_discovered=%s): %d active link(s)', $deviceId, (string) ($dev->hostname ?? ''), $lastDisc ?: 'never', count($links)));
+                    } else {
+                        $res = TopologyHistoryStore::recordIfDiscovered($deviceId, $links, $lastDisc);
+                        if (! empty($res['skipped'])) {
+                            $skippedUnchanged++;
+                        } else {
+                            $eventsTotal += count($res['events']);
+                        }
+                    }
+                    $processed++;
                 }
-                $links = self::collectLinksForDevice($deviceId);
-                if ($dryRun) {
-                    $this->line(sprintf('[dry-run] device #%d (%s): %d active link(s)', $deviceId, (string) ($dev->hostname ?? ''), count($links)));
-                } else {
-                    $events = TopologyHistoryStore::recordAndRead($deviceId, $links);
-                    $eventsTotal += count($events);
-                }
-                $processed++;
-            }
+
+                return ! $stop;
+            }, 'device_id');
 
             if (! $dryRun) {
-                ApiMetricsStore::recordSync('topology_history', $processed, true);
+                ApiMetricsStore::recordSync('topology_history', $processed, $failed === 0);
             }
 
-            $this->info(sprintf('Processed %d device(s)%s.', $processed, $dryRun ? ' (dry-run)' : ' (stored '.$eventsTotal.' total event entries)'));
+            $this->info(sprintf(
+                'Processed %d device(s), skipped %d unchanged, failed %d%s.',
+                $processed,
+                $skippedUnchanged,
+                $failed,
+                $dryRun ? ' (dry-run)' : ' (stored '.$eventsTotal.' total event entries)'
+            ));
 
-            return self::SUCCESS;
+            return $failed > 0 ? self::FAILURE : self::SUCCESS;
         } catch (Throwable $e) {
             if (! $dryRun) {
                 ApiMetricsStore::recordSync('topology_history', 0, false);
@@ -92,36 +123,52 @@ final class RecordTopologyHistoryCommand extends Command
         }
     }
 
-    /** @return list<array{local_port:string,remote_device:string,remote_port:string}> */
+    public static function formatLastDiscovered(mixed $raw): string
+    {
+        if ($raw instanceof DateTimeInterface) {
+            return gmdate('Y-m-d H:i:s', $raw->getTimestamp());
+        }
+        $s = trim((string) $raw);
+        if ($s === '' || $s === '0000-00-00 00:00:00') {
+            return '';
+        }
+
+        return $s;
+    }
+
+    /**
+     * Load active LLDP/CDP links for `$deviceId`.
+     * Intentionally lets DB exceptions propagate so callers never mistake a DB outage for
+     * "every neighbor disappeared".
+     *
+     * @return list<array{local_port:string,remote_device:string,remote_port:string}>
+     */
     public static function collectLinksForDevice(int $deviceId): array
     {
         if ($deviceId <= 0 || ! class_exists(Link::class) || ! class_exists(Port::class)) {
             return [];
         }
-        try {
-            $portMap = Port::query()
-                ->where('device_id', $deviceId)
-                ->pluck('ifName', 'port_id')
-                ->all();
 
-            $rows = Link::query()
-                ->where('local_device_id', $deviceId)
-                ->get(['local_port_id', 'remote_hostname', 'remote_port']);
+        $portMap = Port::query()
+            ->where('device_id', $deviceId)
+            ->pluck('ifName', 'port_id')
+            ->all();
 
-            $out = [];
-            foreach ($rows as $row) {
-                $lp = trim((string) ($portMap[(int) ($row->local_port_id ?? 0)] ?? ''));
-                $rd = trim((string) ($row->remote_hostname ?? ''));
-                $rp = trim((string) ($row->remote_port ?? ''));
-                if ($lp === '' || $rd === '') {
-                    continue;
-                }
-                $out[] = ['local_port' => $lp, 'remote_device' => $rd, 'remote_port' => $rp];
+        $rows = Link::query()
+            ->where('local_device_id', $deviceId)
+            ->get(['local_port_id', 'remote_hostname', 'remote_port']);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $lp = trim((string) ($portMap[(int) ($row->local_port_id ?? 0)] ?? ''));
+            $rd = trim((string) ($row->remote_hostname ?? ''));
+            $rp = trim((string) ($row->remote_port ?? ''));
+            if ($lp === '' || $rd === '') {
+                continue;
             }
-
-            return $out;
-        } catch (Throwable) {
-            return [];
+            $out[] = ['local_port' => $lp, 'remote_device' => $rd, 'remote_port' => $rp];
         }
+
+        return $out;
     }
 }

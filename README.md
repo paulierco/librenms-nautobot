@@ -27,7 +27,7 @@
 
 ---
 
-## Feature List (`v1.27.1`)
+## Feature List (`v1.27.2`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -82,14 +82,17 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.27.1
+./lnms plugin:add community/librenms-nautobot 1.27.2
 ```
 
-Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
+Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, run plugin database migrations (because `./lnms plugin:add` does not run migrations automatically), then clear Laravel caches:
 
 ```bash
+./lnms migrate
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
+
+> **Note on `./lnms validate`:** After running `./lnms migrate`, LibreNMS's `./lnms validate` reports `"extra migrations"` for this plugin's state tables (`nautobot_api_metrics`, `nautobot_api_samples`, `nautobot_suppression_state`, `nautobot_topology_state`, `nautobot_topology_events`, `nautobot_topology_meta`). This is expected, and as a result LibreNMS skips its schema structure check. If you previously ran `1.26.x` or `1.27.0`/`1.27.1`, the second migration (`2026_12_28_000002_import_legacy_json_state`) automatically imports and repairs legacy `owned.json` and `device-*.json` files and renames them to `.migrated`.
 
 ## Nautobot 2.x & 3.x Compatibility
 
@@ -113,6 +116,7 @@ NAUTOBOT_TOKEN=<your-read-only-nautobot-api-token>
 # NAUTOBOT_CONNECT_TIMEOUT=4             # TCP/TLS connect timeout in seconds (1-15)
 # NAUTOBOT_CACHE_TTL=60                  # Cache TTL in seconds (0 to disable)
 # NAUTOBOT_WEBHOOK_SECRET=               # Optional HMAC-SHA512 secret for POST /plugin/nautobot/webhook
+# NAUTOBOT_PLUGIN_API_TOKEN=             # Optional Bearer-only read-only API token for /api/nautobot/v1/* (bypasses per-device permissions!)
 # NAUTOBOT_USE_GRAPHQL=false             # Single-request GraphQL mode (auto-fallback to REST)
 # NAUTOBOT_DEVICE_MAP='{"42":"core-sw01"}'
 
@@ -142,6 +146,7 @@ NAUTOBOT_TOKEN=<your-read-only-nautobot-api-token>
 # NAUTOBOT_WRITE_NOTES_FIELDS=true
 # NAUTOBOT_WRITE_CONTRACTS_VPN=true
 # NAUTOBOT_ALLOWED_JOBS=                 # Comma-separated Nautobot Job UUIDs/names
+# NAUTOBOT_GOLDEN_CONFIG_REMEDIATION_JOB= # Explicit job name/UUID for non-compliant Golden Config (must also be in NAUTOBOT_ALLOWED_JOBS)
 ```
 
 ## Device Matching Order
@@ -165,8 +170,9 @@ Enrich any LibreNMS Alert Template with live (cache-backed) Nautobot Location, R
 @endif
 ```
 
-For webhooks, ServiceNow, Microsoft Teams, or AI troubleshooting workflows, fetch the same structured JSON payload (including pre-formatted `markdown` and `text`) from:
-`GET /device/{device_id}/nautobot/alert-context`
+For webhooks, ServiceNow, Microsoft Teams, or AI troubleshooting workflows:
+- **Browser / session clients:** `GET /device/{device_id}/nautobot/alert-context` (LibreNMS session auth + `Gate::authorize('view', $device)`)
+- **External headless clients (Bearer-only):** `GET /api/nautobot/v1/devices/{device_id}/alert-context` with `Authorization: Bearer <NAUTOBOT_PLUGIN_API_TOKEN>` (no session/CSRF; see API section below).
 
 ## Optional Artisan Automation Commands
 
@@ -184,22 +190,73 @@ php artisan nautobot:sync-locations --dry-run
 # Sync Nautobot Device operational statuses (Planned / Staged / Maintenance / Decommissioning / Offline)
 # into LibreNMS alert muting (disable_notify) — never unmutes manually muted devices:
 php artisan nautobot:sync-status --unmute-active --max-changes=50 --dry-run
+
+# Record LLDP/CDP neighbor topology snapshots for drift history.
+# LibreNMS discovers links every 6 hours by default; running hourly (0 * * * *) is safe
+# because devices whose `last_discovered` timestamp has not changed are skipped automatically:
+php artisan nautobot:record-topology --dry-run
+# Example cron: 0 * * * * php /opt/librenms/artisan nautobot:record-topology
 ```
 
 ## Compatibility Matrix
 
 | Component | Supported Versions | Notes |
 |-----------|--------------------|-------|
-| **LibreNMS** | `24.x` – `26.x` | Native Plugin v2 hooks (`PageTabs`, `PortTabHook`, `DeviceOverviewHook`, `MenuEntryHook`), Spatie RBAC |
-| **PHP** | `8.2`, `8.3`, `8.4` | Tested in CI |
+| **LibreNMS** | `24.x` – `26.x` | CI integration tests run against **LibreNMS `26.9.0` (PHP `8.3`)** and **LibreNMS `master` (PHP `8.4`)** |
+| **PHP** | `8.2`, `8.3`, `8.4` | Unit tests, lint & Blade checks run across all three in CI |
 | **Nautobot** | `2.x` & `3.x` (live-tested on `3.2.x`) | Auto-adapts IPAM lookup, choice formats, GraphQL, and 3.2 breakout cable terminations |
 | **Optional Nautobot Apps** | `nautobot-golden-config`, `nautobot-device-lifecycle-mgmt`, `nautobot-circuit-maintenance` | Auto-detected; zero errors if absent |
 
-## AI & Tool Integration API (Read-Only, Session-Auth)
+## Stateless Read-Only API & MCP Server (`/api/nautobot/v1/*`)
 
-Expose 12 read-only operational & reconciliation tools (currently behind LibreNMS session auth + CSRF; for external headless agents, front with a reverse proxy/service token):
-- `GET /plugin/nautobot/mcp/tools` — lists tool schemas (`get_device_context`, `get_device_documentation_drift`, `get_cable_trace`, `get_interface_intent`, `get_location_inventory`, `get_monitoring_gaps`, `get_undocumented_devices`, `get_circuit_context`, `get_device_lifecycle`, `get_compliance_status`, `get_redundancy_issues`, `get_site_documentation_score`).
-- `POST /plugin/nautobot/mcp/call` — executes any read-only tool with `{"tool": "...", "arguments": {...}}` (fleet-wide tools require admin or `global-read`).
+> **Security Warning:** `NAUTOBOT_PLUGIN_API_TOKEN` is **Bearer-only** (sessions are rejected with `401`). It **bypasses per-device LibreNMS permissions and grants read-only access to the entire fleet**. Treat it like a global-read credential and rotate it if exposed.
+
+Browser session users continue to use `/device/{device}/nautobot/*` and `/plugin/nautobot/*` (enforcing `Gate::authorize('view', $device)` and `global-read`). Headless integrations use `/api/nautobot/v1/*` with `Authorization: Bearer <token>`:
+
+- `POST /api/nautobot/v1/mcp` — standard **MCP JSON-RPC 2.0** (`initialize`, `ping`, notifications returning `202` empty body, `tools/list`, `tools/call`)
+- `GET /api/nautobot/v1/mcp/tools` — lists all 12 read-only tool definitions
+- `GET /api/nautobot/v1/devices/{device}` — normalized Nautobot device context (`404` for unknown device ID)
+- `GET /api/nautobot/v1/devices/{device}/alert-context` — compact alert enrichment payload (`markdown`, `text`, structured fields)
+- `GET /api/nautobot/v1/health` — API health metrics, circuit breaker state, adapter major version, and storage backend
+
+### `curl` examples
+
+```bash
+export LNMS="https://librenms.example.com"
+export NB_API_TOKEN="<your-NAUTOBOT_PLUGIN_API_TOKEN>"
+
+# Alert enrichment payload for ServiceNow / Teams / webhooks
+curl -fsS -H "Authorization: Bearer ${NB_API_TOKEN}" \
+  "${LNMS}/api/nautobot/v1/devices/42/alert-context"
+
+# MCP initialize & tools/list
+curl -fsS -X POST "${LNMS}/api/nautobot/v1/mcp" \
+  -H "Authorization: Bearer ${NB_API_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+
+curl -fsS -X POST "${LNMS}/api/nautobot/v1/mcp" \
+  -H "Authorization: Bearer ${NB_API_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_device_context","arguments":{"device_id":42}}}'
+```
+
+### MCP client configuration (HTTP / streamable JSON-RPC)
+
+```json
+{
+  "mcpServers": {
+    "librenms-nautobot": {
+      "url": "https://librenms.example.com/api/nautobot/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-NAUTOBOT_PLUGIN_API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+(The legacy session-authenticated helper endpoints `GET /plugin/nautobot/mcp/tools` and `POST /plugin/nautobot/mcp/call` remain available for logged-in browser clients with CSRF protection.)
 
 ## Running Tests
 

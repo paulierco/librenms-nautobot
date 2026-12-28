@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Services;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -12,7 +14,9 @@ use Throwable;
  * non-blocking file locks for sync commands.
  *
  * Uses atomic row-level SQL storage (`nautobot_suppression_state`) when migrations have run,
- * falling back cleanly to locked JSON (`storage/app/nautobot-suppression/owned.json`).
+ * falling back to locked JSON (`storage/app/nautobot-suppression/owned.json`) ONLY when
+ * the SQL table does not exist. On a DB error when the table exists, never falls back to JSON:
+ * logs the error and fails safe so `disable_notify` is not modified.
  *
  * Guarantees:
  * - A device manually muted by an engineer is NEVER unintentionally unmuted.
@@ -30,7 +34,7 @@ final class SuppressionStateStore
      * Record that a plugin sync command wants a device suppressed for `$reason`.
      *
      * @param array<string, mixed> $meta
-     * @return array{took_ownership:bool,manual_preexisting:bool,reasons:list<string>}
+     * @return array{took_ownership:bool,manual_preexisting:bool,reasons:list<string>,error?:bool,error_message?:string}
      */
     public static function recordMute(
         int $deviceId,
@@ -41,7 +45,7 @@ final class SuppressionStateStore
     ): array {
         if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
             try {
-                $existing = self::dbLoadDevice($deviceId);
+                $existing = self::dbLoadDeviceStrict($deviceId);
                 $manualPreexisting = $existing !== null
                     ? ! empty($existing['manual_preexisting'])
                     : $wasAlreadyMuted;
@@ -61,9 +65,18 @@ final class SuppressionStateStore
                     'took_ownership' => ! $manualPreexisting,
                     'manual_preexisting' => $manualPreexisting,
                     'reasons' => array_values(array_keys($reasons)),
+                    'error' => false,
                 ];
-            } catch (Throwable) {
-                // Fall through to JSON fallback on unexpected DB error.
+            } catch (Throwable $e) {
+                self::logDbError('recordMute', $deviceId, $e);
+
+                return [
+                    'took_ownership' => false,
+                    'manual_preexisting' => $wasAlreadyMuted,
+                    'reasons' => [],
+                    'error' => true,
+                    'error_message' => $e->getMessage(),
+                ];
             }
         }
 
@@ -89,25 +102,27 @@ final class SuppressionStateStore
             'took_ownership' => ! $manualPreexisting,
             'manual_preexisting' => $manualPreexisting,
             'reasons' => array_values(array_keys($reasons)),
+            'error' => false,
         ];
     }
 
     /**
      * Clear a specific suppression reason for `$deviceId` and determine whether it is safe to unmute.
      *
-     * @return array{was_owned:bool,manual_preexisting:bool,remaining_reasons:list<string>,should_unmute:bool}
+     * @return array{was_owned:bool,manual_preexisting:bool,remaining_reasons:list<string>,should_unmute:bool,error?:bool,error_message?:string}
      */
     public static function clearReason(int $deviceId, string $reason, ?string $pathOverride = null): array
     {
         if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
             try {
-                $existing = self::dbLoadDevice($deviceId);
+                $existing = self::dbLoadDeviceStrict($deviceId);
                 if ($existing === null) {
                     return [
                         'was_owned' => false,
                         'manual_preexisting' => false,
                         'remaining_reasons' => [],
                         'should_unmute' => false,
+                        'error' => false,
                     ];
                 }
                 $manualPreexisting = ! empty($existing['manual_preexisting']);
@@ -131,8 +146,19 @@ final class SuppressionStateStore
                     'manual_preexisting' => $manualPreexisting,
                     'remaining_reasons' => $remaining,
                     'should_unmute' => ! $manualPreexisting && $remaining === [],
+                    'error' => false,
                 ];
-            } catch (Throwable) {
+            } catch (Throwable $e) {
+                self::logDbError('clearReason', $deviceId, $e);
+
+                return [
+                    'was_owned' => false,
+                    'manual_preexisting' => false,
+                    'remaining_reasons' => [],
+                    'should_unmute' => false,
+                    'error' => true,
+                    'error_message' => $e->getMessage(),
+                ];
             }
         }
 
@@ -146,6 +172,7 @@ final class SuppressionStateStore
                 'manual_preexisting' => false,
                 'remaining_reasons' => [],
                 'should_unmute' => false,
+                'error' => false,
             ];
         }
 
@@ -171,18 +198,32 @@ final class SuppressionStateStore
             'manual_preexisting' => $manualPreexisting,
             'remaining_reasons' => $remaining,
             'should_unmute' => ! $manualPreexisting && $remaining === [],
+            'error' => false,
         ];
     }
 
     /**
      * Peek whether clearing `$reason` would allow unmuting (without mutating state).
      *
-     * @return array{was_owned:bool,manual_preexisting:bool,remaining_reasons:list<string>,should_unmute:bool}
+     * @return array{was_owned:bool,manual_preexisting:bool,remaining_reasons:list<string>,should_unmute:bool,error?:bool,error_message?:string}
      */
     public static function evaluateClear(int $deviceId, string $reason, ?string $pathOverride = null): array
     {
         if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
-            $existing = self::dbLoadDevice($deviceId);
+            try {
+                $existing = self::dbLoadDeviceStrict($deviceId);
+            } catch (Throwable $e) {
+                self::logDbError('evaluateClear', $deviceId, $e);
+
+                return [
+                    'was_owned' => false,
+                    'manual_preexisting' => false,
+                    'remaining_reasons' => [],
+                    'should_unmute' => false,
+                    'error' => true,
+                    'error_message' => $e->getMessage(),
+                ];
+            }
         } else {
             $state = self::load($pathOverride);
             $raw = $state['devices'][(string) $deviceId] ?? null;
@@ -195,6 +236,7 @@ final class SuppressionStateStore
                 'manual_preexisting' => false,
                 'remaining_reasons' => [],
                 'should_unmute' => false,
+                'error' => false,
             ];
         }
 
@@ -208,14 +250,90 @@ final class SuppressionStateStore
             'manual_preexisting' => $manualPreexisting,
             'remaining_reasons' => $remaining,
             'should_unmute' => ! $manualPreexisting && $remaining === [],
+            'error' => false,
         ];
+    }
+
+    /**
+     * Idempotently import legacy `owned.json` into `nautobot_suppression_state`.
+     * When a row already exists, reasons are merged and JSON's `manual_preexisting` wins
+     * (repairing upgrades already running 1.27.0/1.27.1 that lost mute ownership).
+     * Renames the source file to `<path>.migrated` only after a successful import.
+     *
+     * @return array{imported:int,merged:int,renamed:bool}
+     */
+    public static function importLegacyJson(?string $jsonPath = null): array
+    {
+        $path = $jsonPath ?? self::defaultPath();
+        if ($path === '' || ! is_file($path)) {
+            return ['imported' => 0, 'merged' => 0, 'renamed' => false];
+        }
+        if (! StateTableHelper::hasTable(self::TABLE)) {
+            return ['imported' => 0, 'merged' => 0, 'renamed' => false];
+        }
+
+        $raw = @file_get_contents($path);
+        if (! is_string($raw)) {
+            throw new RuntimeException('Unable to read legacy suppression file: '.$path);
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded) || ! is_array($decoded['devices'] ?? null)) {
+            throw new RuntimeException('Invalid legacy suppression JSON format in '.$path);
+        }
+
+        $imported = 0;
+        $merged = 0;
+        $nowSql = gmdate('Y-m-d H:i:s');
+
+        foreach ($decoded['devices'] as $idKey => $entry) {
+            $deviceId = (int) $idKey;
+            if ($deviceId <= 0 || ! is_array($entry)) {
+                continue;
+            }
+            $jsonManual = ! empty($entry['manual_preexisting']);
+            $jsonReasons = is_array($entry['reasons'] ?? null) ? $entry['reasons'] : [];
+
+            $existing = self::dbLoadDeviceStrict($deviceId);
+            if ($existing !== null) {
+                $dbReasons = is_array($existing['reasons'] ?? null) ? $existing['reasons'] : [];
+                $combinedReasons = array_merge($dbReasons, $jsonReasons);
+                DB::table(self::TABLE)->where('device_id', $deviceId)->update([
+                    // JSON value of manual_preexisting wins to repair 1.27.x upgrades.
+                    'manual_preexisting' => $jsonManual ? 1 : 0,
+                    'reasons_json' => (string) json_encode($combinedReasons, JSON_UNESCAPED_SLASHES),
+                    'updated_at' => $nowSql,
+                ]);
+                $merged++;
+            } else {
+                DB::table(self::TABLE)->insert([
+                    'device_id' => $deviceId,
+                    'manual_preexisting' => $jsonManual ? 1 : 0,
+                    'reasons_json' => (string) json_encode($jsonReasons, JSON_UNESCAPED_SLASHES),
+                    'updated_at' => $nowSql,
+                ]);
+                $imported++;
+            }
+        }
+
+        $renamed = @rename($path, $path.'.migrated');
+        if (! $renamed) {
+            throw new RuntimeException('Imported legacy suppression state, but failed to rename '.$path.' to .migrated');
+        }
+
+        return ['imported' => $imported, 'merged' => $merged, 'renamed' => true];
     }
 
     /** @return list<string> */
     public static function reasonsFor(int $deviceId, ?string $pathOverride = null): array
     {
         if ($pathOverride === null && StateTableHelper::hasTable(self::TABLE)) {
-            $entry = self::dbLoadDevice($deviceId);
+            try {
+                $entry = self::dbLoadDeviceStrict($deviceId);
+            } catch (Throwable $e) {
+                self::logDbError('reasonsFor', $deviceId, $e);
+
+                return [];
+            }
         } else {
             $state = self::load($pathOverride);
             $raw = $state['devices'][(string) $deviceId] ?? null;
@@ -243,7 +361,10 @@ final class SuppressionStateStore
                 }
 
                 return $out;
-            } catch (Throwable) {
+            } catch (Throwable $e) {
+                self::logDbError('deviceIdsWithReason', 0, $e);
+
+                return [];
             }
         }
 
@@ -304,21 +425,31 @@ final class SuppressionStateStore
     }
 
     /** @return array{manual_preexisting:bool,reasons:array<string,mixed>}|null */
-    private static function dbLoadDevice(int $deviceId): ?array
+    private static function dbLoadDeviceStrict(int $deviceId): ?array
     {
-        try {
-            $row = DB::table(self::TABLE)->where('device_id', $deviceId)->first();
-            if ($row === null) {
-                return null;
-            }
-            $reasons = json_decode((string) ($row->reasons_json ?? ''), true);
-
-            return [
-                'manual_preexisting' => ! empty($row->manual_preexisting),
-                'reasons' => is_array($reasons) ? $reasons : [],
-            ];
-        } catch (Throwable) {
+        $row = DB::table(self::TABLE)->where('device_id', $deviceId)->first();
+        if ($row === null) {
             return null;
+        }
+        $reasons = json_decode((string) ($row->reasons_json ?? ''), true);
+
+        return [
+            'manual_preexisting' => ! empty($row->manual_preexisting),
+            'reasons' => is_array($reasons) ? $reasons : [],
+        ];
+    }
+
+    private static function logDbError(string $op, int $deviceId, Throwable $e): void
+    {
+        if (class_exists(Log::class)) {
+            try {
+                Log::error('Nautobot suppression state DB error', [
+                    'operation' => $op,
+                    'device_id' => $deviceId,
+                    'error' => $e->getMessage(),
+                ]);
+            } catch (Throwable) {
+            }
         }
     }
 

@@ -68,6 +68,7 @@ final class SettingsStore
             'write_notes_fields' => (bool) config('nautobot.write_notes_fields', true),
             'write_contracts_vpn' => (bool) config('nautobot.write_contracts_vpn', true),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
+            'golden_config_remediation_job' => (string) config('nautobot.golden_config_remediation_job', ''),
             'servicenow_url' => (string) config('nautobot.servicenow_url', ''),
             'ai_url' => (string) config('nautobot.ai_url', ''),
             'custom_links' => (string) config('nautobot.custom_links', '[]'),
@@ -156,7 +157,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights', 'golden_config_remediation_job'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -221,6 +222,9 @@ final class SettingsStore
             $next['write_contracts_vpn'] = ! empty($input['write_contracts_vpn']);
             $next['device_map'] = trim((string) ($input['device_map'] ?? '{}')) ?: '{}';
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
+            if (array_key_exists('golden_config_remediation_job', $input)) {
+                $next['golden_config_remediation_job'] = trim((string) $input['golden_config_remediation_job']);
+            }
             if (array_key_exists('servicenow_url', $input)) {
                 $next['servicenow_url'] = trim((string) $input['servicenow_url']);
             }

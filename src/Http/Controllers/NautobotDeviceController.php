@@ -183,16 +183,16 @@ final class NautobotDeviceController
         return response()->json($service->fetchPeerPorts($peerId, $termType));
     }
 
-    /** Connect a new Cable in Nautobot (Side A local interface <-> Side B remote port). */
+    /** Connect a new Cable in Nautobot (Side A local interface/front/rear port <-> Side B remote port). */
     public function createCable(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
         $this->authorizeWrite($device, $request, 'cables', $service);
 
         $payload = $request->only(['termination_a_type', 'termination_a_id', 'termination_b_type', 'termination_b_id', 'label', 'label_a', 'label_b', 'type', 'color', 'length', 'length_unit', 'status']);
-        $res = $service->createCable($payload, (int) $device->device_id);
+        $res = $service->createCable($payload, (int) $device->device_id, $device);
         $this->audit($request, $device, 'create_cable', '', [], $payload, $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** 1-click document an undocumented LLDP/CDP neighbor as a Nautobot Cable (default Planned/observed). */

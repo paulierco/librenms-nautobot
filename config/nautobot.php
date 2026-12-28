@@ -88,4 +88,8 @@ return [
     // Optional comma-separated allowlist of Nautobot Job UUIDs or names that users can trigger from the device tab.
     // Leave empty to disable job triggers (read-only mode).
     'allowed_jobs' => (string) env('NAUTOBOT_ALLOWED_JOBS', ''),
+
+    // Explicit Nautobot Job UUID or name shown on non-compliant Golden Config banners.
+    // Must also appear in `allowed_jobs`. Leave empty to hide the Golden Config remediation button.
+    'golden_config_remediation_job' => (string) env('NAUTOBOT_GOLDEN_CONFIG_REMEDIATION_JOB', ''),
 ];

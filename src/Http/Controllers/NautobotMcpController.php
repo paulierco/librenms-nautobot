@@ -12,6 +12,7 @@ use LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
+use stdClass;
 
 /**
  * Strictly read-only AI & MCP (Model Context Protocol) tool registry and dispatcher
@@ -47,24 +48,55 @@ final class NautobotMcpController
 
     /**
      * Standard MCP JSON-RPC 2.0 endpoint (`POST /api/nautobot/v1/mcp`).
-     * Supports `initialize`, `notifications/initialized`, `tools/list`, and `tools/call`.
-     * Protected by `NautobotApiAuth` (Bearer API token or authenticated LibreNMS session).
+     * Supports `initialize`, `ping`, notifications (HTTP 202 empty body), `tools/list`, and `tools/call`.
+     * All JSON-RPC protocol errors return HTTP 200 with standard codes (-32700, -32600, -32601, -32602).
+     * Tool execution failures return HTTP 200 with `result.isError=true`. Auth failures remain HTTP 401.
      */
-    public function jsonRpc(Request $request, NautobotDataService $service): JsonResponse
+    public function jsonRpc(Request $request, NautobotDataService $service): mixed
     {
         abort_unless(NautobotServiceProvider::isEnabled(), 403);
 
-        $payload = json_decode((string) $request->getContent(), true);
-        if (! is_array($payload)) {
-            $payload = $request->all();
+        $raw = (string) $request->getContent();
+        if (trim($raw) === '') {
+            return $this->rpcError(null, -32700, 'Parse error: empty JSON body');
         }
-        $id = $payload['id'] ?? null;
-        $method = trim((string) ($payload['method'] ?? ''));
-        $params = is_array($payload['params'] ?? null) ? $payload['params'] : [];
+
+        $payload = json_decode($raw, false);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            return $this->rpcError(null, -32700, 'Parse error: invalid JSON');
+        }
+        if (! $payload instanceof stdClass) {
+            return $this->rpcError(null, -32600, 'Invalid Request: payload must be a JSON object');
+        }
+
+        $hasId = property_exists($payload, 'id');
+        $id = $hasId ? $payload->id : null;
+        if (($payload->jsonrpc ?? null) !== '2.0' || ! isset($payload->method) || ! is_string($payload->method) || trim($payload->method) === '') {
+            return $this->rpcError($id, -32600, 'Invalid Request: requires jsonrpc="2.0" and string method');
+        }
+
+        $method = trim($payload->method);
+        $params = [];
+        if (property_exists($payload, 'params')) {
+            if (! $payload->params instanceof stdClass && ! is_array($payload->params)) {
+                return $this->rpcError($id, -32602, 'Invalid params: expected object');
+            }
+            $params = (array) $payload->params;
+        }
+
+        // JSON-RPC notifications (no `id` key) must return HTTP 202 with an empty body.
+        if (! $hasId) {
+            return response('', 202);
+        }
+
         $isBearer = (bool) $request->attributes->get(NautobotApiAuth::ATTR_BEARER, false);
 
-        if ($method === 'notifications/initialized') {
-            return response()->json(['jsonrpc' => '2.0', 'id' => $id, 'result' => new \stdClass()], 200);
+        if ($method === 'ping') {
+            return response()->json([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => new stdClass(),
+            ], 200);
         }
 
         if ($method === 'initialize') {
@@ -74,64 +106,69 @@ final class NautobotMcpController
                 'result' => [
                     'protocolVersion' => '2024-11-05',
                     'capabilities' => ['tools' => ['listChanged' => false]],
-                    'serverInfo' => ['name' => 'librenms-nautobot', 'version' => '1.27.0'],
+                    'serverInfo' => ['name' => 'librenms-nautobot', 'version' => NautobotServiceProvider::VERSION],
                 ],
-            ]);
+            ], 200);
         }
 
         if ($method === 'tools/list') {
-            $tools = array_map(static function (array $t): array {
-                $props = [];
-                foreach ($t['parameters'] as $k => $desc) {
-                    $props[$k] = ['type' => str_contains($desc, 'int') ? 'integer' : 'string', 'description' => $desc];
-                }
-
-                return [
-                    'name' => $t['name'],
-                    'description' => $t['description'],
-                    'inputSchema' => ['type' => 'object', 'properties' => $props],
-                ];
-            }, self::toolManifest());
-
             return response()->json([
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => ['tools' => $tools],
-            ]);
+                'result' => ['tools' => self::jsonRpcTools()],
+            ], 200);
         }
 
         if ($method === 'tools/call') {
-            $tool = trim((string) ($params['name'] ?? ''));
-            $args = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+            $tool = isset($params['name']) && is_string($params['name']) ? trim($params['name']) : '';
+            if ($tool === '') {
+                return $this->rpcError($id, -32602, 'Invalid params: tool name is required');
+            }
+            $schemas = self::toolSchemasByName();
+            if (! isset($schemas[$tool])) {
+                return $this->rpcError($id, -32602, 'Unknown tool: '.$tool);
+            }
+
+            $rawArgs = $params['arguments'] ?? new stdClass();
+            if (is_array($rawArgs)) {
+                $rawArgs = (object) $rawArgs;
+            }
+            if (! $rawArgs instanceof stdClass) {
+                return $this->rpcError($id, -32602, 'Invalid params: arguments must be an object');
+            }
+            $args = get_object_vars($rawArgs);
+            $validationErr = self::validateArguments($args, $schemas[$tool]);
+            if ($validationErr !== null) {
+                return $this->rpcError($id, -32602, 'Invalid params: '.$validationErr);
+            }
+
             $resp = $this->dispatchTool($request, $tool, $args, $service, $isBearer);
             $status = method_exists($resp, 'getStatusCode') ? (int) $resp->getStatusCode() : 200;
             $data = method_exists($resp, 'getData') ? $resp->getData(true) : [];
-            if ($status >= 400) {
-                return response()->json([
-                    'jsonrpc' => '2.0',
-                    'id' => $id,
-                    'result' => [
-                        'isError' => true,
-                        'content' => [['type' => 'text', 'text' => (string) json_encode($data, JSON_UNESCAPED_SLASHES)]],
-                    ],
-                ], $status);
-            }
 
             return response()->json([
                 'jsonrpc' => '2.0',
                 'id' => $id,
                 'result' => [
-                    'isError' => false,
-                    'content' => [['type' => 'text', 'text' => (string) json_encode($data['result'] ?? $data, JSON_UNESCAPED_SLASHES)]],
+                    'isError' => $status >= 400 || empty($data['ok']),
+                    'content' => [[
+                        'type' => 'text',
+                        'text' => (string) json_encode($status >= 400 ? $data : ($data['result'] ?? $data), JSON_UNESCAPED_SLASHES),
+                    ]],
                 ],
-            ]);
+            ], 200);
         }
 
+        return $this->rpcError($id, -32601, 'Method not found: '.$method);
+    }
+
+    private function rpcError(mixed $id, int $code, string $message): JsonResponse
+    {
         return response()->json([
             'jsonrpc' => '2.0',
             'id' => $id,
-            'error' => ['code' => -32601, 'message' => 'Method not found: '.$method],
-        ], 404);
+            'error' => ['code' => $code, 'message' => $message],
+        ], 200);
     }
 
     /** @param array<string, mixed> $args */
@@ -180,30 +217,115 @@ final class NautobotMcpController
         };
     }
 
-    /** @return list<array{name:string,description:string,read_only:bool,parameters:array<string,string>}> */
+    /**
+     * Explicit JSON Schemas for all 12 MCP tools (ensuring `interface_id` is string,
+     * `device_id` is integer, empty `properties` encodes as `{}`, and `required` is set).
+     *
+     * @return list<array{name:string,description:string,inputSchema:array<string,mixed>}>
+     */
+    public static function jsonRpcTools(): array
+    {
+        $out = [];
+        foreach (self::toolManifest() as $t) {
+            $out[] = [
+                'name' => $t['name'],
+                'description' => $t['description'],
+                'inputSchema' => $t['inputSchema'],
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    public static function toolSchemasByName(): array
+    {
+        $map = [];
+        foreach (self::toolManifest() as $t) {
+            $map[$t['name']] = $t['inputSchema'];
+        }
+
+        return $map;
+    }
+
+    /**
+     * Validate MCP tool call arguments against an explicit JSON Schema.
+     *
+     * @param array<string, mixed> $args
+     * @param array<string, mixed> $schema
+     */
+    public static function validateArguments(array $args, array $schema): ?string
+    {
+        $required = is_array($schema['required'] ?? null) ? $schema['required'] : [];
+        foreach ($required as $key) {
+            if (! array_key_exists($key, $args) || $args[$key] === null || $args[$key] === '') {
+                return "missing required argument '{$key}'";
+            }
+        }
+        $props = $schema['properties'] ?? [];
+        $propMap = $props instanceof stdClass ? [] : (is_array($props) ? $props : []);
+        foreach ($args as $k => $val) {
+            if (! isset($propMap[$k]) || ! is_array($propMap[$k])) {
+                continue;
+            }
+            $type = $propMap[$k]['type'] ?? '';
+            if ($type === 'integer' && ! is_int($val)) {
+                return "argument '{$k}' must be an integer";
+            }
+            if ($type === 'string' && ! is_string($val)) {
+                return "argument '{$k}' must be a string";
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<array{name:string,description:string,read_only:bool,parameters:array<string,string>,inputSchema:array<string,mixed>}> */
     public static function toolManifest(): array
     {
+        $deviceProps = [
+            'device_id' => ['type' => 'integer', 'description' => 'LibreNMS numeric device_id'],
+            'hostname' => ['type' => 'string', 'description' => 'LibreNMS hostname or sysName'],
+        ];
+        $deviceSchema = ['type' => 'object', 'properties' => $deviceProps];
+        $emptySchema = ['type' => 'object', 'properties' => new stdClass()];
+        $locationSchema = [
+            'type' => 'object',
+            'properties' => [
+                'location' => ['type' => 'string', 'description' => 'Optional site/location name filter'],
+            ],
+        ];
+        $traceSchema = [
+            'type' => 'object',
+            'properties' => [
+                'device_id' => ['type' => 'integer', 'description' => 'LibreNMS numeric device_id'],
+                'hostname' => ['type' => 'string', 'description' => 'LibreNMS hostname or sysName'],
+                'interface_id' => ['type' => 'string', 'description' => 'Nautobot interface UUID'],
+            ],
+            'required' => ['interface_id'],
+        ];
+
         return [
-            ['name' => 'get_device_context', 'description' => 'Return full Nautobot Source-of-Truth device context (location, rack, role, status, contacts).', 'read_only' => true, 'parameters' => ['device_id' => 'int (LibreNMS device_id) or hostname: string']],
-            ['name' => 'get_device_documentation_drift', 'description' => 'Return live LibreNMS vs. Nautobot documentation drift, RMA hardware changes, and LLDP cable discrepancies.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string']],
-            ['name' => 'get_cable_trace', 'description' => 'Run end-to-end physical cable & patch-panel trace with live optical Tx/Rx dBm diagnostics and attenuation.', 'read_only' => true, 'parameters' => ['device_id' => 'int', 'interface_id' => 'string (Nautobot interface UUID)']],
-            ['name' => 'get_interface_intent', 'description' => 'Return Nautobot cabled interface intent and LLDP/CDP neighbor audit for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string']],
-            ['name' => 'get_location_inventory', 'description' => 'List Nautobot devices filtered by site/location name.', 'read_only' => true, 'parameters' => ['location' => 'string (optional site/location filter)']],
-            ['name' => 'get_monitoring_gaps', 'description' => 'List Active Nautobot devices missing from LibreNMS monitoring.', 'read_only' => true, 'parameters' => []],
-            ['name' => 'get_undocumented_devices', 'description' => 'List LibreNMS monitored devices missing from Nautobot (shadow devices).', 'read_only' => true, 'parameters' => []],
-            ['name' => 'get_circuit_context', 'description' => 'Return WAN/ISP circuits, CIR utilization, and active provider maintenances for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string']],
-            ['name' => 'get_device_lifecycle', 'description' => 'Return hardware EoL/EoS notices, support contracts, prioritized CVEs, and preferred firmware status.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string']],
-            ['name' => 'get_compliance_status', 'description' => 'Return Golden Config compliance status, category breakdown, and diffs for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string']],
-            ['name' => 'get_redundancy_issues', 'description' => 'Return single-point-of-failure (SPOF) findings for a device or across the fleet.', 'read_only' => true, 'parameters' => ['device_id' => 'int (optional — omit for fleet SPOF audit)']],
-            ['name' => 'get_site_documentation_score', 'description' => 'Return weighted documentation quality scores (0-100%) per site/location.', 'read_only' => true, 'parameters' => ['location' => 'string (optional site filter)']],
+            ['name' => 'get_device_context', 'description' => 'Return full Nautobot Source-of-Truth device context (location, rack, role, status, contacts).', 'read_only' => true, 'parameters' => ['device_id' => 'int (LibreNMS device_id) or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_device_documentation_drift', 'description' => 'Return live LibreNMS vs. Nautobot documentation drift, RMA hardware changes, and LLDP cable discrepancies.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_cable_trace', 'description' => 'Run end-to-end physical cable & patch-panel trace with live optical Tx/Rx dBm diagnostics and attenuation.', 'read_only' => true, 'parameters' => ['device_id' => 'int', 'interface_id' => 'string (Nautobot interface UUID)'], 'inputSchema' => $traceSchema],
+            ['name' => 'get_interface_intent', 'description' => 'Return Nautobot cabled interface intent and LLDP/CDP neighbor audit for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_location_inventory', 'description' => 'List Nautobot devices filtered by site/location name.', 'read_only' => true, 'parameters' => ['location' => 'string (optional site/location filter)'], 'inputSchema' => $locationSchema],
+            ['name' => 'get_monitoring_gaps', 'description' => 'List Active Nautobot devices missing from LibreNMS monitoring.', 'read_only' => true, 'parameters' => [], 'inputSchema' => $emptySchema],
+            ['name' => 'get_undocumented_devices', 'description' => 'List LibreNMS monitored devices missing from Nautobot (shadow devices).', 'read_only' => true, 'parameters' => [], 'inputSchema' => $emptySchema],
+            ['name' => 'get_circuit_context', 'description' => 'Return WAN/ISP circuits, CIR utilization, and active provider maintenances for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_device_lifecycle', 'description' => 'Return hardware EoL/EoS notices, support contracts, prioritized CVEs, and preferred firmware status.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_compliance_status', 'description' => 'Return Golden Config compliance status, category breakdown, and diffs for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_redundancy_issues', 'description' => 'Return single-point-of-failure (SPOF) findings for a device or across the fleet.', 'read_only' => true, 'parameters' => ['device_id' => 'int (optional — omit for fleet SPOF audit)'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_site_documentation_score', 'description' => 'Return weighted documentation quality scores (0-100%) per site/location.', 'read_only' => true, 'parameters' => ['location' => 'string (optional site filter)'], 'inputSchema' => $locationSchema],
         ];
     }
 
     /** @param array<string, mixed> $args */
     private function resolveDevice(array $args): ?Device
     {
-        if (! empty($args['device_id']) && is_numeric($args['device_id'])) {
-            return Device::query()->find((int) $args['device_id']);
+        if (! empty($args['device_id']) && is_int($args['device_id'])) {
+            return Device::query()->find($args['device_id']);
         }
         $host = trim((string) ($args['hostname'] ?? ''));
         if ($host !== '') {

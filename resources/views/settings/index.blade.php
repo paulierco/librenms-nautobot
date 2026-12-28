@@ -84,7 +84,7 @@
                             @if(!empty($settings['has_db_api_token']))
                                 <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_api_token" value="1"> Clear saved API token</label>
                             @endif
-                            <p class="help-block" style="font-size:11px;margin-bottom:0">Grants read-only access to <code>/api/nautobot/v1/mcp</code> (JSON-RPC 2.0), <code>/api/nautobot/v1/devices/{id}/alert-context</code>, and <code>/api/nautobot/v1/health</code> via <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+                            <p class="help-block" style="font-size:11px;margin-bottom:0">Bearer-only token granting read-only access to the entire fleet via <code>/api/nautobot/v1/mcp</code> (JSON-RPC 2.0), <code>/api/nautobot/v1/devices/{id}</code>, <code>/api/nautobot/v1/devices/{id}/alert-context</code>, and <code>/api/nautobot/v1/health</code> (bypasses per-device permissions).</p>
                         </div>
                     </div>
                 </div>
@@ -150,6 +150,10 @@
                             <textarea class="form-control" id="nb-allowed-jobs" name="allowed_jobs" rows="3" placeholder="golden-config-backup, compliance-check">{{ $settings['allowed_jobs'] ?? '' }}</textarea>
                             <div id="nb-jobs-picker" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px" hidden></div>
                             <small class="text-muted">Leave blank to keep LibreNMS read-only (no Job trigger buttons).</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="nb-gc-remediation-job">Golden Config Remediation Job <small class="text-muted">(explicit name or UUID, must also be in Allowed Jobs)</small></label>
+                            <input type="text" class="form-control input-sm" id="nb-gc-remediation-job" name="golden_config_remediation_job" value="{{ $settings['golden_config_remediation_job'] ?? '' }}" placeholder="Optional — leave blank to hide the Golden Config remediation button">
                         </div>
                     </div>
                 </div>

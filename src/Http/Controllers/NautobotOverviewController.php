@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Http\Controllers;
 
+use App\Models\Device;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
@@ -68,9 +70,19 @@ final class NautobotOverviewController
     /** Proxy a Nautobot ImageAttachment (Device / Rack / Location photo) without exposing the API token. */
     public function image(string $attachmentId, Request $request, NautobotDataService $service): mixed
     {
-        abort_unless(NautobotServiceProvider::isEnabled() && $request->user() !== null, 403);
+        $user = $request->user();
+        abort_unless(NautobotServiceProvider::isEnabled() && $user !== null, 403);
 
-        $res = $service->proxyImage($attachmentId);
+        $device = null;
+        if (! SettingsStore::canViewFleet($user)) {
+            $deviceId = (int) $request->query('device', 0);
+            abort_unless($deviceId > 0, 403, 'A device parameter is required for restricted users.');
+            $device = Device::query()->find($deviceId);
+            abort_unless($device !== null, 403, 'Device not found or inaccessible.');
+            Gate::authorize('view', $device);
+        }
+
+        $res = $service->proxyImage($attachmentId, $device);
         if (! $res['ok']) {
             if ($res['status'] === 401 && ! empty($res['nautobot_url']) && str_contains((string) $request->header('Accept', ''), 'text/html')) {
                 return redirect()->away((string) $res['nautobot_url']);

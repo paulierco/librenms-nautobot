@@ -1476,10 +1476,10 @@ $routesSrc = (string) file_get_contents(__DIR__.'/../routes/web.php');
 $mcpCtrlSrc = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/NautobotMcpController.php');
 ok(str_contains($routesSrc, "prefix('/api/nautobot/v1')")
     && str_contains($routesSrc, "Route::post('/mcp'")
-    && str_contains($routesSrc, "NautobotApiAuth::class")
+    && str_contains($routesSrc, 'SubstituteBindings::class')
     && str_contains($mcpCtrlSrc, 'public function jsonRpc(')
-    && str_contains($mcpCtrlSrc, "'protocolVersion' => '2024-11-05'"),
-    'Stateless Bearer-token /api/nautobot/v1/* and JSON-RPC 2.0 MCP endpoint wired');
+    && str_contains($mcpCtrlSrc, 'NautobotServiceProvider::VERSION'),
+    'Stateless Bearer-only /api/nautobot/v1/* with SubstituteBindings and JSON-RPC 2.0 MCP endpoint wired');
 
 // Async overview widget summary & read-only topology history.
 $ovSummary = NautobotDataService::summarizeForOverviewWidget([
@@ -1520,5 +1520,92 @@ ok(is_file(__DIR__.'/../resources/views/device/tabs/partials/_styles.blade.php')
     && ! preg_match('/font-size:\s*(8|9|10)px/', $ovTpl)
     && ! str_contains($settingsTpl, "value=\"{{ \$settings['api_token']"),
     'Blade partials, dedicated Firmware/CVE/Spares pages, readability bump, and api_token non-echo verified');
+
+// 18. v1.27.2 pure behavioral regression tests.
+// Item 6: TopologyHistoryStore::recordIfDiscovered skips unchanged last_discovered and counts only discovery cycles.
+$tmpTopo = tempnam(sys_get_temp_dir(), 'nb-topo-1272-');
+@unlink($tmpTopo);
+$r1 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered(
+    999,
+    [['local_port' => '1/1/1', 'remote_device' => 'peer1', 'remote_port' => '1/1/2']],
+    '2026-12-28 06:00:00',
+    $tmpTopo
+);
+$r2 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered(999, [], '2026-12-28 06:00:00', $tmpTopo);
+$r3 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered(999, [], '2026-12-28 06:00:00', $tmpTopo);
+$r4 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered(999, [], '2026-12-28 12:00:00', $tmpTopo);
+$r5 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered(999, [], '2026-12-28 18:00:00', $tmpTopo);
+@unlink($tmpTopo);
+$cntDis = static fn (array $evs): int => count(array_filter($evs, static fn (array $e): bool => ($e['event'] ?? '') === 'Neighbor disappeared'));
+ok($r1['skipped'] === false
+    && $r2['skipped'] === true && $cntDis($r2['events']) === 0
+    && $r3['skipped'] === true && $cntDis($r3['events']) === 0
+    && $r4['skipped'] === false && $cntDis($r4['events']) === 0
+    && $r5['skipped'] === false && $cntDis($r5['events']) === 1,
+    'TopologyHistoryStore::recordIfDiscovered gates snapshots on last_discovered (zero false disappearances)');
+
+// Item 7: Explicit JSON Schemas and argument validation on NautobotMcpController.
+$mcpSchemas = \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController::toolSchemasByName();
+$traceJson = json_encode($mcpSchemas['get_cable_trace']);
+$gapsJson = json_encode($mcpSchemas['get_monitoring_gaps']);
+ok(count($mcpSchemas) === 12
+    && ($mcpSchemas['get_cable_trace']['properties']['interface_id']['type'] ?? '') === 'string'
+    && ($mcpSchemas['get_cable_trace']['properties']['device_id']['type'] ?? '') === 'integer'
+    && str_contains((string) $gapsJson, '"properties":{}')
+    && str_contains((string) $traceJson, '"required":["interface_id"]')
+    && \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController::validateArguments(['device_id' => 'bad'], $mcpSchemas['get_device_context']) !== null
+    && \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController::validateArguments(['device_id' => 42], $mcpSchemas['get_device_context']) === null
+    && \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotMcpController::validateArguments([], $mcpSchemas['get_cable_trace']) !== null,
+    'NautobotMcpController enforces explicit JSON Schemas ({} for empty properties) and validates argument types');
+
+// Item 8: Explicit Golden Config remediation job (must be configured AND allowlisted; no regex guessing).
+ok(NautobotDataService::resolveGoldenConfigRemediationJob('', ['golden-config-backup', 'remediate-uuid']) === null
+    && NautobotDataService::resolveGoldenConfigRemediationJob('unlisted-job', ['golden-config-backup']) === null
+    && NautobotDataService::resolveGoldenConfigRemediationJob('remediate-uuid', ['backup-job', 'remediate-uuid']) === 'remediate-uuid',
+    'NautobotDataService::resolveGoldenConfigRemediationJob requires explicit allowlisted job (no name guessing)');
+
+// Item 3 & 4: Unit-level behavioral verification of foreign link_id and Side A device checks (zero write requests).
+$writtenCalls = [];
+$mockCabClient = new class($writtenCalls) extends NautobotClient {
+    /** @var list<array{method:string,path:string}> */
+    public array $writes = [];
+    public function __construct(&$ref) { parent::__construct('https://nb.test', 'tok'); }
+    public function detectVersion(): string { return '3.2.11'; }
+    public function get(string $path, array $query = []): array {
+        if ($path === '/api/dcim/devices/dev-a/') return ['ok' => true, 'status' => 200, 'data' => ['id' => 'dev-a', 'name' => 'sw-a', 'serial' => 'SN-A'], 'error' => null];
+        if ($path === '/api/dcim/devices/') return ['ok' => true, 'status' => 200, 'data' => ['count' => 1, 'results' => [['id' => 'dev-a', 'name' => 'sw-a', 'serial' => 'SN-A']]], 'error' => null];
+        if ($path === '/api/dcim/cables/cab-1/') return ['ok' => true, 'status' => 200, 'data' => [
+            'id' => 'cab-1', 'label' => 'C1', 'status' => ['name' => 'Connected'],
+            'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'if-a',
+            'termination_a' => ['id' => 'if-a', 'name' => '1/1/1', 'device' => ['id' => 'dev-a', 'name' => 'sw-a']],
+            'termination_b_type' => 'dcim.interface', 'termination_b_id' => 'if-b',
+            'termination_b' => ['id' => 'if-b', 'name' => '1/1/1', 'device' => ['id' => 'dev-b', 'name' => 'sw-b']],
+        ], 'error' => null];
+        if ($path === '/api/dcim/cables-to-cable-terminations/22222222-2222-4222-8222-222222222222/') {
+            return ['ok' => true, 'status' => 200, 'data' => ['id' => '22222222-2222-4222-8222-222222222222', 'cable' => ['id' => 'cab-other']], 'error' => null];
+        }
+        if ($path === '/api/dcim/interfaces/if-b/') return ['ok' => true, 'status' => 200, 'data' => ['id' => 'if-b', 'name' => '1/1/1', 'device' => ['id' => 'dev-b', 'name' => 'sw-b']], 'error' => null];
+        if ($path === '/api/dcim/interfaces/if-a/') return ['ok' => true, 'status' => 200, 'data' => ['id' => 'if-a', 'name' => '1/1/1', 'device' => ['id' => 'dev-a', 'name' => 'sw-a']], 'error' => null];
+        return ['ok' => false, 'status' => 404, 'data' => null, 'error' => 'Not found'];
+    }
+    public function patch(string $path, array $payload = []): array { $this->writes[] = ['method' => 'PATCH', 'path' => $path]; return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'fail']; }
+    public function delete(string $path): array { $this->writes[] = ['method' => 'DELETE', 'path' => $path]; return ['ok' => true, 'status' => 204, 'data' => null, 'error' => null]; }
+    public function post(string $path, array $payload = [], bool $useWriteToken = true): array { $this->writes[] = ['method' => 'POST', 'path' => $path]; return ['ok' => true, 'status' => 201, 'data' => ['id' => 'new-cab'], 'error' => null]; }
+};
+$cabSvc = new NautobotDataService($mockCabClient, new DeviceMatcher($mockCabClient));
+$devA = (object) ['device_id' => 1, 'hostname' => 'sw-a', 'sysName' => 'sw-a', 'serial' => 'SN-A', 'ip' => null];
+$badLinkRes = $cabSvc->updateCableTermination('cab-1', 'b', 1, 'dcim.interface', '', '22222222-2222-4222-8222-222222222222', 1, $devA);
+$badSlotRes = $cabSvc->updateCableTermination('cab-1', 'b', 5, 'dcim.interface', 'if-b', null, 1, $devA);
+$badSideARes = $cabSvc->createCable(['termination_a_type' => 'dcim.interface', 'termination_a_id' => 'if-b', 'termination_b_type' => 'dcim.interface', 'termination_b_id' => 'if-a'], 1, $devA);
+$badSideAType = $cabSvc->createCable(['termination_a_type' => 'circuits.circuittermination', 'termination_a_id' => 'if-a', 'termination_b_type' => 'dcim.interface', 'termination_b_id' => 'if-b'], 1, $devA);
+$zeroWritesOnErrors = $mockCabClient->writes === [];
+$goodCableRes = $cabSvc->createCable(['termination_a_type' => 'dcim.interface', 'termination_a_id' => 'if-a', 'termination_b_type' => 'dcim.interface', 'termination_b_id' => 'if-b'], 1, $devA);
+ok($badLinkRes['ok'] === false && ! empty($badLinkRes['forbidden'])
+    && $badSlotRes['ok'] === false && empty($badSlotRes['forbidden'])
+    && $badSideARes['ok'] === false && ! empty($badSideARes['forbidden'])
+    && $badSideAType['ok'] === false && ! empty($badSideAType['forbidden'])
+    && $zeroWritesOnErrors
+    && $goodCableRes['ok'] === true && count($mockCabClient->writes) === 1,
+    'updateCableTermination (foreign link_id / invalid slot) and createCable (Side A ownership/type) block writes cleanly');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

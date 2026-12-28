@@ -1173,6 +1173,12 @@
         const jobBtn = e.target.closest ? e.target.closest('[data-nb-run-job]') : null;
         if (jobBtn && jobBox) {
             const jobId = jobBtn.dataset.nbRunJob;
+            if (jobBtn.dataset.nbConfirmJob === '1') {
+                const devName = jobBtn.dataset.nbDeviceName || 'this device';
+                if (!window.confirm('Run Nautobot job "' + jobId + '" on device "' + devName + '"?')) {
+                    return;
+                }
+            }
             jobBox.hidden = false;
             jobBox.innerHTML = '<strong>Starting Nautobot Job <code>' + esc(jobId) + '</code>…</strong>';
             try {

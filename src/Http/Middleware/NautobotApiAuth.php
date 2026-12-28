@@ -10,14 +10,16 @@ use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 
 /**
- * Dual-mode authentication middleware for stateless read-only plugin API & MCP endpoints:
+ * Bearer-only authentication middleware for stateless read-only plugin API & MCP routes
+ * (`/api/nautobot/v1/*`).
  *
- * 1. If an `Authorization: Bearer <token>` header is present, validates it in constant time
- *    against the encrypted plugin API token (`NAUTOBOT_PLUGIN_API_TOKEN` / Settings UI).
- *    Valid tokens bypass browser session & CSRF checks and set `nautobot_bearer_auth=true`.
- *    Invalid tokens always fail closed with HTTP 401 JSON.
- * 2. If no Authorization header is sent, allows an authenticated LibreNMS web session user
- *    (subject to normal device/fleet authorization checks in controllers).
+ * Validates `Authorization: Bearer <token>` in constant time against the encrypted
+ * plugin API token (`NAUTOBOT_PLUGIN_API_TOKEN` / Settings UI). Fails closed with HTTP 401
+ * when the token is unconfigured, missing, malformed, or invalid.
+ *
+ * Security note: this token bypasses per-device LibreNMS permissions and grants read-only
+ * access to the entire fleet. Browser session users should use the session-authenticated
+ * `/device/{device}/nautobot/*` and `/plugin/nautobot/*` routes instead.
  */
 final class NautobotApiAuth
 {
@@ -31,38 +33,19 @@ final class NautobotApiAuth
         }
 
         $header = trim((string) $request->header('Authorization', ''));
-        if ($header !== '') {
-            $token = '';
-            if (stripos($header, 'Bearer ') === 0) {
-                $token = trim(substr($header, 7));
-            }
-            $expected = trim((string) SettingsStore::get('api_token', ''));
-            if ($expected === '' || $token === '' || ! hash_equals($expected, $token)) {
-                return response()->json(['ok' => false, 'error' => 'Invalid or unconfigured Bearer API token.'], 401);
-            }
-            $request->attributes->set(self::ATTR_BEARER, true);
-
-            return $next($request);
+        $token = '';
+        if (stripos($header, 'Bearer ') === 0) {
+            $token = trim(substr($header, 7));
         }
 
-        $user = $request->user();
-        if ($user === null && function_exists('auth')) {
-            try {
-                $guard = auth();
-                if (is_object($guard) && method_exists($guard, 'user')) {
-                    $user = $guard->user();
-                }
-            } catch (\Throwable) {
-            }
+        $expected = trim((string) SettingsStore::get('api_token', ''));
+        if (! self::validateBearer($token, $expected)) {
+            return response()->json(['ok' => false, 'error' => 'Invalid or missing Bearer API token.'], 401);
         }
 
-        if ($user !== null) {
-            $request->attributes->set(self::ATTR_BEARER, false);
+        $request->attributes->set(self::ATTR_BEARER, true);
 
-            return $next($request);
-        }
-
-        return response()->json(['ok' => false, 'error' => 'Authentication required (Bearer token or active LibreNMS session).'], 401);
+        return $next($request);
     }
 
     /** Check whether a raw bearer token matches the configured plugin API token in constant time. */

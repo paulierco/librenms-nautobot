@@ -14,8 +14,10 @@ use LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth;
 Route::post('/plugin/nautobot/webhook', [NautobotWebhookController::class, 'receive'])
     ->name('nautobot.webhook');
 
-// Stateless read-only API & standard JSON-RPC 2.0 MCP endpoints (Bearer token OR session auth; no CSRF required for Bearer).
-Route::middleware([NautobotApiAuth::class])->prefix('/api/nautobot/v1')->group(function (): void {
+// Stateless Bearer-only read-only API & standard JSON-RPC 2.0 MCP endpoints.
+// SubstituteBindings MUST run AFTER NautobotApiAuth so unauthenticated callers get 401 and cannot probe device IDs.
+// Note: the Bearer token bypasses per-device permissions and grants read-only access to the entire fleet.
+Route::middleware([NautobotApiAuth::class, \Illuminate\Routing\Middleware\SubstituteBindings::class])->prefix('/api/nautobot/v1')->group(function (): void {
     Route::post('/mcp', [NautobotMcpController::class, 'jsonRpc'])
         ->name('nautobot.v1.mcp');
     Route::get('/mcp/tools', [NautobotMcpController::class, 'tools'])
