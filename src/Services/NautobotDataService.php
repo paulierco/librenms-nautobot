@@ -6350,7 +6350,7 @@ GQL;
 
         $statusData = is_array($statusRes['data']) ? $statusRes['data'] : [];
         $nbVersion = (string) ($statusData['nautobot-version'] ?? '2.x');
-        $apps = is_array($statusData['installed_apps'] ?? null) ? $statusData['installed_apps'] : [];
+        $apps = NautobotClient::appsFromStatus($statusData);
 
         $devicesRes = $this->client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 40, 10000);
         if (! $devicesRes['available']) {

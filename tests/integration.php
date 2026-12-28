@@ -337,7 +337,7 @@ Http::fake(function (ClientRequest $req) use (
     }
 
     if ($path === '/api/status/') {
-        return Http::response(['nautobot-version' => '3.2.11', 'installed_apps' => ['nautobot_golden_config' => '2.0.0']], 200);
+        return Http::response(['nautobot-version' => '3.2.11', 'nautobot-apps' => ['nautobot_golden_config' => '2.0.0']], 200);
     }
     if ($path === '/api/dcim/locations/') {
         return Http::response(['count' => count($nbLocationsList), 'next' => null, 'results' => $nbLocationsList], 200);
