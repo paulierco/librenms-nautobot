@@ -10,11 +10,12 @@
     $totalDeficit = array_sum(array_column($models, 'deficit'));
 @endphp
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
-    <div class="panel panel-default nb-ov">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-cubes"></i> Nautobot — Spare Equipment Planning</strong>
+    @include('nautobot::partials._styles')
+    <div class="panel panel-default nb-ui nb-ov">
+        <div class="panel-heading nb-head">
+            <h3 class="nb-title"><i class="fa fa-cubes"></i>Spare planning</h3>
             <div style="display:flex;gap:6px">
-                <a href="{{ route('nautobot.export.eol') }}" class="btn btn-success btn-xs"><i class="fa fa-download"></i> Export EoL CSV</a>
+                <a href="{{ route('nautobot.export.eol') }}" class="btn btn-default btn-xs"><i class="fa fa-download"></i> Export EoL CSV</a>
                 <a href="{{ route('nautobot.spares', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
             </div>
         </div>
@@ -22,9 +23,7 @@
             @include('nautobot::overview._subnav', ['active' => 'spares'])
 
             @if(!$connected)
-                <div class="alert alert-warning" style="margin:0">
-                    <strong>Nautobot unavailable:</strong> {{ $fleet['error'] ?? 'Check API settings and connectivity.' }}
-                </div>
+                @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => 'Nautobot is unavailable', 'body' => $fleet['error'] ?? 'Check API settings and connectivity.', 'tone' => 'is-err', 'settings' => true])
             @else
                 <div class="nb-action-strip">
                     <div class="nb-action-card">
@@ -32,7 +31,7 @@
                         <span class="nb-action-val">{{ $modelCount }}</span>
                         <span class="nb-action-sub">Deployed across fleet</span>
                     </div>
-                    <div class="nb-action-card is-ok">
+                    <div class="nb-action-card {{ $totalSpares > 0 ? 'is-ok' : '' }}">
                         <span class="nb-action-title">Available Spares</span>
                         <span class="nb-action-val">{{ $totalSpares }}</span>
                         <span class="nb-action-sub">Inventory / Staged spare units</span>
@@ -50,7 +49,7 @@
                 </div>
 
                 @if(empty($models))
-                    <div class="alert alert-info" style="margin:0">No spare planning model data available yet. Ensure devices have Device Types assigned in Nautobot.</div>
+                    @include('nautobot::partials._empty', ['icon' => 'fa-cubes', 'title' => 'No hardware models yet', 'body' => 'Assign Device Types to your devices in Nautobot to see spare planning here.'])
                 @else
                     <div class="table-responsive">
                         <table class="table table-condensed table-hover" style="font-size:12.5px">

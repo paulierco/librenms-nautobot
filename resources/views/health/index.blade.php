@@ -2,9 +2,10 @@
 
 @section('content')
 <div class="container-fluid" style="max-width:1100px;margin:22px auto" data-nautobot-health>
-    <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-heartbeat"></i> Nautobot Integration — API Health &amp; Scalability</strong>
+    @include('nautobot::partials._styles')
+    <div class="panel panel-default nb-ui">
+        <div class="panel-heading nb-head">
+            <h3 class="nb-title"><i class="fa fa-heartbeat"></i>Nautobot API health</h3>
             <div style="display:flex;gap:8px">
                 <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-th-list"></i> Fleet Overview</a>
                 <a href="{{ route('nautobot.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog"></i> Settings</a>
@@ -18,43 +19,29 @@
             @endphp
 
             {{-- Primary Health KPIs --}}
-            <div class="row" style="margin-bottom:14px">
-                <div class="col-sm-3 col-xs-6" style="margin-bottom:10px">
-                    <div class="well well-sm" style="margin:0;text-align:center">
-                        <div class="text-muted" style="font-size:11px;text-transform:uppercase">Authentication &amp; API</div>
-                        <div style="font-size:18px;font-weight:700;margin-top:4px">
-                            @if(!empty($health['auth_ok']))
-                                <span class="text-success"><i class="fa fa-check-circle"></i> Healthy</span>
-                            @else
-                                <span class="text-danger"><i class="fa fa-times-circle"></i> Unreachable</span>
-                            @endif
-                        </div>
-                        <div class="text-muted" style="font-size:11px">{{ $health['nautobot_version'] ?: ($health['error'] ?? 'Not connected') }}</div>
-                    </div>
+            @php
+                $errCount = (int) ($m['error_count'] ?? 0);
+            @endphp
+            <div class="nb-kpi-grid">
+                <div class="nb-kpi {{ !empty($health['auth_ok']) ? 'is-ok' : 'is-err' }}">
+                    <div class="nb-kpi-lbl">Authentication &amp; API</div>
+                    <div class="nb-kpi-num">{{ !empty($health['auth_ok']) ? 'Healthy' : 'Unreachable' }}</div>
+                    <div class="nb-kpi-sub">{{ $health['nautobot_version'] ?: ($health['error'] ?? 'Not connected') }}</div>
                 </div>
-                <div class="col-sm-3 col-xs-6" style="margin-bottom:10px">
-                    <div class="well well-sm" style="margin:0;text-align:center">
-                        <div class="text-muted" style="font-size:11px;text-transform:uppercase">API Latency (Avg / P95)</div>
-                        <div style="font-size:18px;font-weight:700;margin-top:4px">{{ (int) ($m['avg_latency_ms'] ?? 0) }} ms <small class="text-muted">/ {{ (int) ($m['p95_latency_ms'] ?? 0) }} ms</small></div>
-                        <div class="text-muted" style="font-size:11px">Live probe: {{ (int) ($health['probe_latency_ms'] ?? 0) }} ms · {{ (int) ($m['rpm'] ?? 0) }} req/min</div>
-                    </div>
+                <div class="nb-kpi">
+                    <div class="nb-kpi-lbl">API Latency (Avg / P95)</div>
+                    <div class="nb-kpi-num">{{ (int) ($m['avg_latency_ms'] ?? 0) }} ms <span class="nb-kpi-unit">/ {{ (int) ($m['p95_latency_ms'] ?? 0) }} ms</span></div>
+                    <div class="nb-kpi-sub">Live probe: {{ (int) ($health['probe_latency_ms'] ?? 0) }} ms · {{ (int) ($m['rpm'] ?? 0) }} req/min</div>
                 </div>
-                <div class="col-sm-3 col-xs-6" style="margin-bottom:10px">
-                    <div class="well well-sm" style="margin:0;text-align:center">
-                        <div class="text-muted" style="font-size:11px;text-transform:uppercase">Cache Hit Rate</div>
-                        <div style="font-size:18px;font-weight:700;margin-top:4px">{{ number_format((float) ($m['cache_hit_rate_pct'] ?? 0), 1) }}%</div>
-                        <div class="text-muted" style="font-size:11px">{{ (int) ($m['cache_hits'] ?? 0) }} hits / {{ (int) ($m['cache_misses'] ?? 0) }} misses ({{ $health['cache_driver'] ?? 'file' }})</div>
-                    </div>
+                <div class="nb-kpi">
+                    <div class="nb-kpi-lbl">Cache Hit Rate</div>
+                    <div class="nb-kpi-num">{{ number_format((float) ($m['cache_hit_rate_pct'] ?? 0), 1) }}%</div>
+                    <div class="nb-kpi-sub">{{ (int) ($m['cache_hits'] ?? 0) }} hits / {{ (int) ($m['cache_misses'] ?? 0) }} misses ({{ $health['cache_driver'] ?? 'file' }})</div>
                 </div>
-                <div class="col-sm-3 col-xs-6" style="margin-bottom:10px">
-                    <div class="well well-sm" style="margin:0;text-align:center">
-                        <div class="text-muted" style="font-size:11px;text-transform:uppercase">API Errors / Unresolved</div>
-                        <div style="font-size:18px;font-weight:700;margin-top:4px">
-                            <span class="{{ ((int) ($m['error_count'] ?? 0)) > 0 ? 'text-warning' : 'text-success' }}">{{ (int) ($m['error_count'] ?? 0) }}</span>
-                            <small class="text-muted">({{ number_format((float) ($m['error_rate_pct'] ?? 0), 1) }}%)</small>
-                        </div>
-                        <div class="text-muted" style="font-size:11px">Unresolved devices: {{ (int) ($health['unresolved_devices'] ?? 0) }}</div>
-                    </div>
+                <div class="nb-kpi {{ $errCount > 0 ? 'is-warn' : '' }}">
+                    <div class="nb-kpi-lbl">API Errors / Unresolved</div>
+                    <div class="nb-kpi-num">{{ $errCount }} <span class="nb-kpi-unit">({{ number_format((float) ($m['error_rate_pct'] ?? 0), 1) }}%)</span></div>
+                    <div class="nb-kpi-sub">Unresolved devices: {{ (int) ($health['unresolved_devices'] ?? 0) }}</div>
                 </div>
             </div>
 
@@ -62,7 +49,7 @@
                 <div class="col-md-6">
                     <div class="panel panel-default">
                         <div class="panel-heading"><strong>Capabilities &amp; Runtime Status</strong></div>
-                        <table class="table table-condensed table-striped" style="margin:0;font-size:12px">
+                        <table class="table table-condensed" style="margin:0;font-size:12px">
                             <tbody>
                                 <tr><th>Nautobot URL</th><td><code>{{ $health['base_url'] ?: '—' }}</code></td></tr>
                                 <tr><th>Circuit Breaker</th><td>
@@ -98,7 +85,7 @@
                 <div class="col-md-6">
                     <div class="panel panel-default">
                         <div class="panel-heading"><strong>Recommended Per-Module Refresh &amp; Background Sync</strong></div>
-                        <table class="table table-condensed table-striped" style="margin:0;font-size:12px">
+                        <table class="table table-condensed" style="margin:0;font-size:12px">
                             <thead><tr><th>Information</th><th>Suggested Refresh</th></tr></thead>
                             <tbody>
                                 @foreach(($health['freshness_policy'] ?? []) as $fp)

@@ -1098,7 +1098,7 @@ ok(str_contains($devBlade, 'Golden Config Compliance') && str_contains($devBlade
     && str_contains($devBlade, 'POWER / PDU:') && str_contains($devBlade, 'data-nb-run-job')
     && str_contains($devBlade, 'data-nb-trace') && str_contains($devBlade, 'nb-export-csv')
     && str_contains($devBlade, 'nb-export-png') && str_contains($devBlade, 'nb-export-pdf')
-    && str_contains($ovBlade, 'Nautobot — Source of Truth Overview')
+    && str_contains($ovBlade, 'Nautobot fleet overview')
     && str_contains($ovBlade, 'Sync &amp; Drift Audit') && str_contains($ovBlade, 'Export CSV')
     && str_contains($ovBlade, 'data-nb-add-device')
     && str_contains($portBlade, 'data-nautobot-port-cable') && str_contains($portBlade, 'Lane Mapping')
@@ -1509,17 +1509,25 @@ ok(\LibreNMS\Plugins\Nautobot\Services\ResilienceService::formatKbps(1_500_000) 
 // Device tab partials, dedicated fleet pages, and readability cleanup checks.
 $tabTpl = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/nautobot.blade.php');
 $ovTpl = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
-ok(is_file(__DIR__.'/../resources/views/device/tabs/partials/_styles.blade.php')
+ok(is_file(__DIR__.'/../resources/views/partials/_styles.blade.php')
     && is_file(__DIR__.'/../resources/views/device/tabs/partials/_scripts.blade.php')
     && is_file(__DIR__.'/../resources/views/overview/_subnav.blade.php')
     && is_file(__DIR__.'/../resources/views/overview/firmware.blade.php')
     && is_file(__DIR__.'/../resources/views/overview/security.blade.php')
     && is_file(__DIR__.'/../resources/views/overview/spares.blade.php')
-    && substr_count($tabTpl, '@include(') === 2
+    && str_contains($tabTpl, "@include('nautobot::partials._styles')")
+    && str_contains($tabTpl, "@include('nautobot::device.tabs.partials._scripts')")
+    && ! str_contains($tabTpl, '<style')
     && ! preg_match('/font-size:\s*(8|9|10)px/', $tabTpl)
     && ! preg_match('/font-size:\s*(8|9|10)px/', $ovTpl)
     && ! str_contains($settingsTpl, "value=\"{{ \$settings['api_token']"),
     'Blade partials, dedicated Firmware/CVE/Spares pages, readability bump, and api_token non-echo verified');
+
+// Nautobot reports its apps under the hyphenated key "nautobot-apps" ("plugins" on older releases).
+ok(\LibreNMS\Plugins\Nautobot\Services\NautobotClient::appsFromStatus(['nautobot-apps' => ['nautobot_golden_config' => '3.0.1']]) === ['nautobot_golden_config 3.0.1']
+    && \LibreNMS\Plugins\Nautobot\Services\NautobotClient::appsFromStatus(['plugins' => ['nautobot_ssot' => null]]) === ['nautobot_ssot']
+    && \LibreNMS\Plugins\Nautobot\Services\NautobotClient::appsFromStatus([]) === [],
+    'Installed Nautobot Apps are read from /api/status/');
 
 // Spare planning: the plan is a flat list under audit.sparePlan, one row per region.
 $sparePlanRows = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildSpareEquipmentPlan([

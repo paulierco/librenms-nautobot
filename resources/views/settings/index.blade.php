@@ -2,9 +2,10 @@
 
 @section('content')
 <div class="container-fluid" style="max-width:980px;margin:22px auto" data-nautobot-settings>
-    <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-cog"></i> Nautobot Plugin Settings</strong>
+    @include('nautobot::partials._styles')
+    <div class="panel panel-default nb-ui">
+        <div class="panel-heading nb-head">
+            <h3 class="nb-title"><i class="fa fa-cog"></i>Nautobot settings</h3>
             <div style="display:flex;gap:8px">
                 <a href="{{ route('nautobot.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> API Health</a>
                 <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-arrow-left"></i> Back to Overview</a>
