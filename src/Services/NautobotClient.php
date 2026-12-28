@@ -944,6 +944,23 @@ class NautobotClient
     }
 
     /**
+     * Installed Nautobot Apps from /api/status/ as "name version" strings.
+     *
+     * @param array<string, mixed> $status
+     * @return list<string>
+     */
+    public static function appsFromStatus(array $status): array
+    {
+        $apps = $status['nautobot-apps'] ?? $status['plugins'] ?? null;
+        $out = [];
+        foreach (is_array($apps) ? $apps : [] as $name => $version) {
+            $out[] = trim($name.' '.(is_scalar($version) ? $version : ''));
+        }
+
+        return $out;
+    }
+
+    /**
      * Test connectivity to Nautobot (/api/status/ + optional GraphQL probe) and return latency & app info.
      *
      * @return array{ok:bool,version:string,latency_ms:int,graphql_ok:bool,apps:list<string>,error:string|null}
@@ -966,7 +983,7 @@ class NautobotClient
         }
 
         $gql = $this->graphql('{ __typename }');
-        $apps = is_array($res['data']['installed_apps'] ?? null) ? array_values($res['data']['installed_apps']) : [];
+        $apps = self::appsFromStatus($res['data']);
 
         return [
             'ok' => true,

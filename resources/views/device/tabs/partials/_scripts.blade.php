@@ -18,7 +18,10 @@
             lastSingleTab = target;
         }
         currentTab = target;
-        tabBtns.forEach((b) => b.classList.toggle('is-active', b.dataset.nbTab === target));
+        tabBtns.forEach((b) => {
+            b.classList.toggle('is-active', b.dataset.nbTab === target);
+            b.setAttribute('aria-selected', b.dataset.nbTab === target ? 'true' : 'false');
+        });
         panes.forEach((p) => { p.hidden = target !== 'all' && p.dataset.nbPane !== target; });
         if (allBtn) {
             allBtn.innerHTML = target === 'all'
@@ -990,7 +993,7 @@
             const rowsHtml = sideB.map((b) => {
                 const peerLabel = b.connected
                     ? ('<strong>' + esc(b.device || '') + '</strong>' + (b.device && b.port ? ' : ' : '') + '<code>' + esc(b.port || '—') + '</code>' + (b.sub ? ' <span style="color:var(--nb-muted);font-size:11px">(' + esc(b.sub) + ')</span>' : ''))
-                    : '<span style="color:#d97706;font-weight:600">Unconnected</span>';
+                    : '<span style="color:var(--nb-warn);font-weight:600">Unconnected</span>';
                 const discBtn = (cab.is_breakout && b.connected)
                     ? ` <button type="button" class="btn btn-danger btn-xs" data-nb-term-disconnect="${esc(b.connector)}" data-nb-term-link="${esc(b.link_id || '')}" title="Disconnect ${esc(b.slot)}"><i class="fa fa-unlink"></i></button>`
                     : '';
@@ -1269,7 +1272,7 @@
                         if (!br.connected) {
                             return `<div style="text-align:center;min-width:140px;flex:1">
                                 <div style="font-size:11px;font-weight:700;color:var(--nb-muted);margin-bottom:4px">${esc(br.slot)}</div>
-                                <div style="padding:10px 8px;border:1px dashed var(--nb-border);border-radius:7px;font-size:11px;font-weight:700;color:#d97706">Unconnected</div>
+                                <div style="padding:10px 8px;border:1px dashed var(--nb-border);border-radius:7px;font-size:11px;font-weight:700;color:var(--nb-warn)">Unconnected</div>
                             </div>`;
                         }
                         const brDev = br.device ? (br.device_url ? `<div class="nb-vt-dev" style="margin-top:5px"><a href="${esc(br.device_url)}" title="Open device in LibreNMS">${esc(br.device)}</a></div>` : `<div class="nb-vt-dev" style="margin-top:5px">${esc(br.device)}</div>`) : '';
@@ -1295,7 +1298,7 @@
                 }
             });
             if (hasIncomplete) {
-                html += '<div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>';
+                html += '<div style="margin-top:10px;font-size:11px;font-weight:650;color:var(--nb-err)">Trace incomplete · End of path</div>';
             }
             if (data.optical_diagnostics) {
                 const od = data.optical_diagnostics;

@@ -9,18 +9,17 @@
     $withCve = count(array_filter($rows, static fn (array $r): bool => (int) ($r['cve_count'] ?? 0) > 0 && empty($r['approved'])));
 @endphp
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
-    <div class="panel panel-default nb-ov">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-rocket"></i> Nautobot — Firmware Upgrade Campaign Planner</strong>
+    @include('nautobot::partials._styles')
+    <div class="panel panel-default nb-ui nb-ov">
+        <div class="panel-heading nb-head">
+            <h3 class="nb-title"><i class="fa fa-rocket"></i>Firmware campaigns</h3>
             <a href="{{ route('nautobot.firmware', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
         </div>
         <div class="panel-body">
             @include('nautobot::overview._subnav', ['active' => 'firmware'])
 
             @if(!$connected)
-                <div class="alert alert-warning" style="margin:0">
-                    <strong>Nautobot unavailable:</strong> {{ $fleet['error'] ?? 'Check API settings and connectivity.' }}
-                </div>
+                @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => 'Nautobot is unavailable', 'body' => $fleet['error'] ?? 'Check API settings and connectivity.', 'tone' => 'is-err', 'settings' => true])
             @else
                 <div class="nb-action-strip">
                     <div class="nb-action-card {{ $pending > 0 ? 'is-warn' : 'is-ok' }}">

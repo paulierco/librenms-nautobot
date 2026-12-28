@@ -63,49 +63,27 @@
     }));
 @endphp
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
-    <style>
-        .nb-ov { --nb-border:#e5eaf2; --nb-card:#fff; --nb-muted:#68758a; --nb-ink:#1f2d42; }
-        .dark .nb-ov { --nb-border:#3e444c; --nb-card:#2e3338; --nb-muted:#8a939e; --nb-ink:#d4d8dd; }
-        .nb-kpi-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:16px; }
-        .nb-kpi { border:1px solid var(--nb-border); border-radius:8px; padding:12px 14px; background:var(--nb-card); }
-        .nb-kpi-num { font-size:22px; font-weight:700; color:var(--nb-ink); }
-        .nb-kpi-lbl { font-size:11px; color:var(--nb-muted); text-transform:uppercase; }
-        .nb-rec-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px; margin-bottom:14px; }
-        .nb-rec-card { border:1px solid var(--nb-border); border-radius:8px; padding:12px 14px; background:var(--nb-card); }
-        .nb-rec-num { font-size:26px; font-weight:800; line-height:1.15; }
-        .nb-q-bar-wrap { height:8px; border-radius:999px; background:rgba(148,163,184,.22); overflow:hidden; margin-top:4px; }
-        .nb-q-bar { height:100%; border-radius:999px; transition:width .25s ease; }
-        .nb-filter-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(165px, 1fr)); gap:8px; margin-bottom:14px; padding:10px 12px; border:1px solid var(--nb-border); border-radius:8px; background:var(--nb-card); }
-        .nb-filter-grid label { font-size:11.5px; font-weight:700; color:var(--nb-muted); text-transform:uppercase; margin-bottom:2px; display:block; }
-    </style>
+    @include('nautobot::partials._styles')
 
-    <div class="panel panel-default nb-ov">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-sitemap"></i> Nautobot — Source of Truth Overview</strong>
-            <div style="display:flex;gap:8px;align-items:center">
+    <div class="panel panel-default nb-ui nb-ov">
+        <div class="panel-heading nb-head">
+            <h3 class="nb-title"><i class="fa fa-sitemap"></i>Nautobot fleet overview</h3>
+            <div class="nb-head-actions">
                 @if($connected)
-                    <span class="label label-success">Connected · Nautobot {{ $fleet['version'] ?? '2.x' }}</span>
+                    <span class="nb-status"><span class="nb-dot"></span>Connected · Nautobot {{ $fleet['version'] ?? '2.x' }}</span>
                     @if(!empty($fleet['baseUrl']))
                         <a href="{{ $fleet['baseUrl'] }}" target="_blank" rel="noopener" class="btn btn-primary btn-xs"><i class="fa fa-external-link"></i> Open Nautobot</a>
                     @endif
                 @endif
                 <a href="{{ route('nautobot.overview', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
-                @if(!empty($isAdmin))
-                    <a href="{{ route('nautobot.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> API Health</a>
-                    <a href="{{ route('nautobot.settings') }}" class="btn btn-default btn-xs"><i class="fa fa-cog"></i> Settings</a>
-                @endif
             </div>
         </div>
         <div class="panel-body">
             @include('nautobot::overview._subnav', ['active' => 'overview'])
             @if(!$configured)
-                <div class="alert alert-info" style="margin:0">
-                    <strong>Nautobot is not configured yet.</strong> Add <code>NAUTOBOT_URL</code> and <code>NAUTOBOT_TOKEN</code> to <code>/opt/librenms/.env</code> and run <code>php artisan config:clear</code>.
-                </div>
+                @include('nautobot::partials._empty', ['icon' => 'fa-plug', 'title' => 'Nautobot is not configured yet', 'body' => 'Set the Nautobot URL and API token in the plugin settings, or as NAUTOBOT_URL and NAUTOBOT_TOKEN in /opt/librenms/.env.', 'settings' => true])
             @elseif(!$connected)
-                <div class="alert alert-danger" style="margin:0">
-                    <strong><i class="fa fa-exclamation-circle"></i> {{ $fleet['error_label'] ?? 'Connection failed' }} ({{ $fleet['baseUrl'] ?? '' }}):</strong> {{ $fleet['error'] ?? 'Unknown error' }}
-                </div>
+                @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => ($fleet['error_label'] ?? 'Connection failed').(!empty($fleet['baseUrl']) ? ' ('.$fleet['baseUrl'].')' : ''), 'body' => $fleet['error'] ?? 'Unknown error', 'tone' => 'is-err', 'settings' => true])
             @else
                 @if(!empty($fleet['stale']))
                     <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
@@ -147,30 +125,28 @@
                     </a>
                     <a href="{{ route('nautobot.spares') }}" class="nb-action-card">
                         <span class="nb-action-title">Spare Planning</span>
-                        <span class="nb-action-val">{{ count($fleet['sparePlan']['models'] ?? $fleet['spares']['models'] ?? []) }}</span>
+                        <span class="nb-action-val">{{ \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::countSpareModels($fleet['audit']['sparePlan'] ?? []) }}</span>
                         <span class="nb-action-sub">Hardware models &amp; EoL exposure →</span>
                     </a>
                 </div>
                 {{-- Infrastructure Reconciliation & Documentation Quality Dashboard --}}
-                <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
-                    <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-check-circle"></i> Infrastructure Reconciliation &amp; Documentation Quality</h4>
+                <div class="nb-card">
+                    <h4 class="nb-section-title"><i class="fa fa-check-circle"></i> Infrastructure Reconciliation &amp; Documentation Quality</h4>
+                    @php
+                        $recTiles = [
+                            ['Correctly Matched', (int) ($counts['matched_devices'] ?? ($audit['matchedCount'] ?? 0)), 'is-ok'],
+                            ['Missing in Nautobot', (int) ($counts['shadow_devices'] ?? 0), 'is-warn'],
+                            ['Monitoring Gaps', (int) ($counts['monitoring_gaps'] ?? 0), 'is-err'],
+                            ['Ambiguous Matches', (int) ($counts['ambiguous_devices'] ?? count($ambiguousDevices)), 'is-warn'],
+                        ];
+                    @endphp
                     <div class="nb-rec-grid">
-                        <div class="nb-rec-card">
-                            <div class="nb-kpi-lbl">Correctly Matched</div>
-                            <div class="nb-rec-num" style="color:#16a34a">{{ $counts['matched_devices'] ?? ($audit['matchedCount'] ?? 0) }}</div>
-                        </div>
-                        <div class="nb-rec-card">
-                            <div class="nb-kpi-lbl">Missing in Nautobot</div>
-                            <div class="nb-rec-num" style="color:#ea580c">{{ $counts['shadow_devices'] ?? 0 }}</div>
-                        </div>
-                        <div class="nb-rec-card">
-                            <div class="nb-kpi-lbl">Monitoring Gaps</div>
-                            <div class="nb-rec-num" style="color:#dc2626">{{ $counts['monitoring_gaps'] ?? 0 }}</div>
-                        </div>
-                        <div class="nb-rec-card">
-                            <div class="nb-kpi-lbl">Ambiguous Matches</div>
-                            <div class="nb-rec-num" style="color:#d97706">{{ $counts['ambiguous_devices'] ?? count($ambiguousDevices) }}</div>
-                        </div>
+                        @foreach($recTiles as [$recLabel, $recValue, $recTone])
+                            <div class="nb-kpi {{ $recValue > 0 ? $recTone : '' }}">
+                                <div class="nb-kpi-lbl">{{ $recLabel }}</div>
+                                <div class="nb-kpi-num">{{ $recValue }}</div>
+                            </div>
+                        @endforeach
                     </div>
                     @php
                         $qBars = [
@@ -185,7 +161,7 @@
                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:10px 18px">
                         @foreach($qBars as $qb)
                             @php
-                                $qCol = $qb['pct'] >= 85 ? '#22c55e' : ($qb['pct'] >= 60 ? '#f59e0b' : '#ef4444');
+                                $qCol = $qb['pct'] >= 85 ? 'var(--nb-ok)' : ($qb['pct'] >= 60 ? 'var(--nb-warn)' : 'var(--nb-err)');
                             @endphp
                             <div>
                                 <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600">
@@ -199,12 +175,12 @@
                 </div>
 
                 <div class="nb-kpi-grid">
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Nautobot Devices</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['circuits'] ?? 0 }}</div><div class="nb-kpi-lbl">WAN / ISP Circuits</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ isset($counts['gc_compliance_pct']) && $counts['gc_compliance_pct'] !== null ? $counts['gc_compliance_pct'].'%' : '—' }}</div><div class="nb-kpi-lbl">Config Compliance</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['drift_devices'] ?? 0 }}</div><div class="nb-kpi-lbl">Devices With Drift</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['hw_notices'] !== null ? $counts['hw_notices'] : '—' }}</div><div class="nb-kpi-lbl">EoL Notices</div></div>
-                    <div class="nb-kpi"><div class="nb-kpi-num">{{ $counts['maintenances'] !== null ? $counts['maintenances'] : '—' }}</div><div class="nb-kpi-lbl">Circuit Maintenances</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-lbl">Nautobot Devices</div><div class="nb-kpi-num">{{ $counts['devices'] ?? 0 }}</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-lbl">WAN / ISP Circuits</div><div class="nb-kpi-num">{{ $counts['circuits'] ?? 0 }}</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-lbl">Config Compliance</div><div class="nb-kpi-num">{{ isset($counts['gc_compliance_pct']) && $counts['gc_compliance_pct'] !== null ? $counts['gc_compliance_pct'].'%' : '—' }}</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-lbl">Devices With Drift</div><div class="nb-kpi-num">{{ $counts['drift_devices'] ?? 0 }}</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-lbl">EoL Notices</div><div class="nb-kpi-num">{{ $counts['hw_notices'] !== null ? $counts['hw_notices'] : '—' }}</div></div>
+                    <div class="nb-kpi"><div class="nb-kpi-lbl">Circuit Maintenances</div><div class="nb-kpi-num">{{ $counts['maintenances'] !== null ? $counts['maintenances'] : '—' }}</div></div>
                 </div>
 
                 {{-- 10-Dimension Live Audit Filter Bar --}}
@@ -319,9 +295,9 @@
 
                 {{-- Per-Site Documentation Quality Scorecards --}}
                 @if(count($siteScores) > 0)
-                    <h4 style="font-size:14px;font-weight:650;margin-top:4px"><i class="fa fa-trophy"></i> Site Documentation Quality Scores ({{ count($siteScores) }} sites)</h4>
+                    <h4 class="nb-section-title"><i class="fa fa-trophy"></i> Site Documentation Quality Scores ({{ count($siteScores) }} sites)</h4>
                     <div class="table-responsive" style="margin-bottom:16px">
-                        <table class="table table-striped table-condensed" style="font-size:12px">
+                        <table class="table table-condensed" style="font-size:12px">
                             <thead>
                                 <tr>
                                     <th>Site / Location</th>
@@ -347,7 +323,7 @@
                                 @endphp
                                 @foreach($siteScores as $ss)
                                     @php
-                                        $sCol = $ss['grade'] === 'good' ? '#22c55e' : ($ss['grade'] === 'warn' ? '#f59e0b' : '#ef4444');
+                                        $sCol = $ss['grade'] === 'good' ? 'var(--nb-ok)' : ($ss['grade'] === 'warn' ? 'var(--nb-warn)' : 'var(--nb-err)');
                                         $srItem = $readinessBySite[(string) $ss['site']] ?? null;
                                         $srSt = (string) ($srItem['status'] ?? '');
                                         $srCls = $srSt === 'Ready' ? 'label-success' : ($srSt === 'Needs Attention' ? 'label-warning' : 'label-danger');
@@ -532,7 +508,7 @@
                             </div>
                         </div>
                         <div class="table-responsive">
-                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                            <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead>
                                     <tr>
                                         <th>Issue</th>
@@ -628,7 +604,7 @@
                     <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px">
                         <strong style="font-size:14px;display:block;margin-bottom:8px"><i class="fa fa-cubes"></i> Spare Equipment Planning ({{ count($sparePlan) }} hardware models across regions)</strong>
                         <div class="table-responsive" style="max-height:240px;overflow:auto">
-                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                            <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead>
                                     <tr>
                                         <th>Region</th>
@@ -663,13 +639,13 @@
 
                 {{-- Sync & Drift Audit Report --}}
                 @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0 || count($ambiguousDevices) > 0)
-                    <h4 style="font-size:14px;font-weight:650;margin-top:6px"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
+                    <h4 class="nb-section-title"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(340px, 1fr));gap:14px;margin-bottom:18px">
                         @if(count($ambiguousDevices) > 0)
                             <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
-                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Ambiguous Matches — Manual Binding Needed ({{ count($ambiguousDevices) }})</div>
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:var(--nb-warn)">Ambiguous Matches — Manual Binding Needed ({{ count($ambiguousDevices) }})</div>
                                 <div class="table-responsive">
-                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                    <table class="table table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>LibreNMS Host</th><th>Candidates</th><th>Locations</th><th class="text-right">Resolve</th></tr></thead>
                                         <tbody>
                                             @foreach(array_slice($ambiguousDevices, 0, 20) as $am)
@@ -687,9 +663,9 @@
                         @endif
                         @if(count($gapsFiltered) > 0)
                             <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
-                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#d97706">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($gapsFiltered) }})</div>
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:var(--nb-warn)">Monitoring Gaps — Active in Nautobot, Not in LibreNMS ({{ count($gapsFiltered) }})</div>
                                 <div class="table-responsive">
-                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                    <table class="table table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>Device</th><th>Role</th><th>Location</th><th>IP</th><th class="text-right">Action</th></tr></thead>
                                         <tbody>
                                             @foreach(array_slice($gapsFiltered, 0, 50) as $mg)
@@ -726,9 +702,9 @@
 
                         @if(count($audit['shadowDevices']) > 0)
                             <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
-                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#2563eb">Shadow Devices — In LibreNMS, Missing in Nautobot ({{ count($audit['shadowDevices']) }})</div>
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:var(--nb-info)">Shadow Devices — In LibreNMS, Missing in Nautobot ({{ count($audit['shadowDevices']) }})</div>
                                 <div class="table-responsive">
-                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                    <table class="table table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>LibreNMS Host</th><th>OS</th><th>Serial</th></tr></thead>
                                         <tbody>
                                             @foreach(array_slice($audit['shadowDevices'], 0, 50) as $sd)
@@ -749,9 +725,9 @@
 
                         @if(count($audit['driftDevices']) > 0)
                             <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
-                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:#dc2626">Intent vs. Live Drift ({{ count($audit['driftDevices']) }})</div>
+                                <div style="font-weight:650;font-size:12px;margin-bottom:6px;color:var(--nb-err)">Intent vs. Live Drift ({{ count($audit['driftDevices']) }})</div>
                                 <div class="table-responsive">
-                                    <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                                    <table class="table table-condensed" style="font-size:12px;margin:0">
                                         <thead><tr><th>Device</th><th>Mismatches</th></tr></thead>
                                         <tbody>
                                             @foreach(array_slice($audit['driftDevices'], 0, 50) as $dd)
@@ -785,13 +761,13 @@
 
                 {{-- 3.7 WAN Circuit Health Dashboard --}}
                 @if(count($circuitHealth) > 0)
-                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
-                        <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-globe"></i> WAN Circuit Health Dashboard ({{ count($circuitHealth) }})</h4>
+                    <div class="nb-card">
+                        <h4 class="nb-section-title"><i class="fa fa-globe"></i> WAN Circuit Health Dashboard ({{ count($circuitHealth) }})</h4>
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:12px">
                             @foreach($circuitHealth as $ch)
                                 @php
                                     $cPct = (int) ($ch['utilization_pct'] ?? 0);
-                                    $cBarCol = $ch['health'] === 'Down' || $ch['health'] === 'Congested' ? '#ef4444' : ($ch['health'] === 'High' ? '#f59e0b' : '#22c55e');
+                                    $cBarCol = $ch['health'] === 'Down' || $ch['health'] === 'Congested' ? 'var(--nb-err)' : ($ch['health'] === 'High' ? 'var(--nb-warn)' : 'var(--nb-ok)');
                                     $cBadge = $ch['health'] === 'Down' || $ch['health'] === 'Congested' ? 'label-danger' : ($ch['health'] === 'High' ? 'label-warning' : ($ch['health'] === 'Up' ? 'label-success' : 'label-default'));
                                 @endphp
                                 <div style="border:1px solid var(--nb-border);border-radius:8px;padding:10px 12px">
@@ -832,10 +808,10 @@
 
                 {{-- 3.8 Network Resilience & Single-Point-of-Failure (SPOF) Audit --}}
                 @if(count($resilienceAudit['findings'] ?? []) > 0)
-                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
-                        <h4 style="font-size:14px;font-weight:700;margin:0 0 8px"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit ({{ count($resilienceAudit['findings']) }} findings)</h4>
+                    <div class="nb-card">
+                        <h4 class="nb-section-title"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit ({{ count($resilienceAudit['findings']) }} findings)</h4>
                         <div class="table-responsive">
-                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                            <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead><tr><th>SPOF Category</th><th>Target</th><th>Detail</th><th class="text-right">Severity</th></tr></thead>
                                 <tbody>
                                     @foreach($resilienceAudit['findings'] as $rf)
@@ -860,8 +836,8 @@
 
                 {{-- 4.1 Golden Config Compliance Trends & Category Breakdown --}}
                 @if(count($gcCategories) > 0 || count($gcTrend) > 0)
-                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
-                        <h4 style="font-size:14px;font-weight:700;margin:0 0 10px"><i class="fa fa-line-chart"></i> Golden Config Compliance Trends &amp; Categories</h4>
+                    <div class="nb-card">
+                        <h4 class="nb-section-title"><i class="fa fa-line-chart"></i> Golden Config Compliance Trends &amp; Categories</h4>
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:16px;align-items:start">
                             @if(count($gcTrend) > 0)
                                 @php
@@ -886,10 +862,10 @@
                                             <text x="{{ $padL - 6 }}" y="{{ $gy + 3 }}" text-anchor="end" font-size="9" fill="currentColor" fill-opacity="0.6">{{ $gv }}%</text>
                                         @endforeach
                                         @if(count($polyPts) > 1)
-                                            <polyline fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" points="{{ implode(' ', $polyPts) }}" />
+                                            <polyline fill="none" stroke="var(--nb-accent)" stroke-width="2.5" stroke-linejoin="round" points="{{ implode(' ', $polyPts) }}" />
                                         @endif
                                         @foreach($circles as $ci => $cp)
-                                            <circle cx="{{ $cp['x'] }}" cy="{{ $cp['y'] }}" r="4" fill="#2563eb" stroke="#fff" stroke-width="1.5"><title>{{ $cp['date'] }}: {{ $cp['pct'] }}%</title></circle>
+                                            <circle cx="{{ $cp['x'] }}" cy="{{ $cp['y'] }}" r="4" fill="var(--nb-accent)" stroke="#fff" stroke-width="1.5"><title>{{ $cp['date'] }}: {{ $cp['pct'] }}%</title></circle>
                                             @if($ci === 0 || $ci === count($circles) - 1 || ($ptCount <= 7))
                                                 <text x="{{ $cp['x'] }}" y="{{ $svgH - 6 }}" text-anchor="middle" font-size="9" fill="currentColor" fill-opacity="0.6">{{ substr($cp['date'], 5) }}</text>
                                             @endif
@@ -901,7 +877,7 @@
                                 <div>
                                     <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin-bottom:6px">Compliance by Category</div>
                                     @foreach($gcCategories as $gcCat)
-                                        @php $ccCol = $gcCat['pct'] >= 85 ? '#22c55e' : ($gcCat['pct'] >= 60 ? '#f59e0b' : '#ef4444'); @endphp
+                                        @php $ccCol = $gcCat['pct'] >= 85 ? 'var(--nb-ok)' : ($gcCat['pct'] >= 60 ? 'var(--nb-warn)' : 'var(--nb-err)'); @endphp
                                         <div style="margin-bottom:8px">
                                             <div style="display:flex;justify-content:space-between;font-size:12px">
                                                 <strong>{{ $gcCat['category'] }}</strong>
@@ -918,9 +894,9 @@
 
                 {{-- 4.2 Firmware Upgrade Campaign Planner --}}
                 @if(count($firmwareCampaign) > 0)
-                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)" id="nb-fw-campaign">
+                    <div class="nb-card" id="nb-fw-campaign">
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-                            <h4 style="font-size:14px;font-weight:700;margin:0"><i class="fa fa-rocket"></i> Firmware Upgrade Campaign Planner (<span id="nb-fw-count">{{ count(array_filter($firmwareCampaign, static fn (array $r): bool => empty($r['approved']))) }}</span> upgrades)</h4>
+                            <h4 class="nb-section-title"><i class="fa fa-rocket"></i> Firmware Upgrade Campaign Planner (<span id="nb-fw-count">{{ count(array_filter($firmwareCampaign, static fn (array $r): bool => empty($r['approved']))) }}</span> upgrades)</h4>
                             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px">
                                 <input type="search" id="nb-fw-search" class="form-control input-sm" placeholder="Filter model, country, site…" style="width:200px">
                                 <label style="margin:0;font-weight:normal"><input type="checkbox" id="nb-fw-unapproved" checked> Unapproved only</label>
@@ -929,7 +905,7 @@
                             </div>
                         </div>
                         <div class="table-responsive">
-                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                            <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead><tr><th>Device</th><th>Site / Country</th><th>Model</th><th>Current FW</th><th>Target Preferred FW</th><th>CVEs</th><th>Status</th></tr></thead>
                                 <tbody>
                                     @foreach($firmwareCampaign as $fw)
@@ -961,10 +937,10 @@
 
                 {{-- 4.3 Prioritized CVE Exposure --}}
                 @if(count($cveExposure) > 0)
-                    <div style="border:1px solid var(--nb-border);border-radius:10px;padding:14px 16px;margin-bottom:16px;background:var(--nb-card)">
-                        <h4 style="font-size:14px;font-weight:700;margin:0 0 8px"><i class="fa fa-bug"></i> Prioritized CVE Exposure ({{ count($cveExposure) }})</h4>
+                    <div class="nb-card">
+                        <h4 class="nb-section-title"><i class="fa fa-bug"></i> Prioritized CVE Exposure ({{ count($cveExposure) }})</h4>
                         <div class="table-responsive">
-                            <table class="table table-striped table-condensed" style="font-size:12px;margin:0">
+                            <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead><tr><th>Priority</th><th>Score</th><th>CVE</th><th>CVSS</th><th>Affected Device</th><th>Role / Env</th><th>Risk Factors</th><th>Fix</th></tr></thead>
                                 <tbody>
                                     @foreach($cveExposure as $ce)
@@ -991,7 +967,7 @@
                 {{-- Lifecycle & EoL Countdown Dashboard + CSV Export --}}
                 @if(count($fleet['hwNotices'] ?? []) > 0)
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
-                        <h4 style="font-size:14px;font-weight:650;margin:0"><i class="fa fa-calendar-times-o"></i> Hardware Lifecycle &amp; EoL Countdown ({{ count($hwFiltered) }})</h4>
+                        <h4 class="nb-section-title"><i class="fa fa-calendar-times-o"></i> Hardware Lifecycle &amp; EoL Countdown ({{ count($hwFiltered) }})</h4>
                         <div style="display:flex;gap:5px;flex-wrap:wrap">
                             <a href="{{ route('nautobot.overview') }}" class="btn btn-xs {{ $eolDays === 0 ? 'btn-primary' : 'btn-default' }}">All</a>
                             <a href="{{ route('nautobot.overview', ['eol_days' => 90]) }}" class="btn btn-xs {{ $eolDays === 90 ? 'btn-primary' : 'btn-default' }}">≤ 90d</a>
@@ -1001,7 +977,7 @@
                         </div>
                     </div>
                     <div class="table-responsive" style="margin-bottom:16px">
-                        <table class="table table-striped table-condensed" style="font-size:12px">
+                        <table class="table table-condensed" style="font-size:12px">
                             <thead><tr><th>Hardware Model</th><th>End of Sale</th><th>End of Support (EoL)</th><th>Countdown</th></tr></thead>
                             <tbody>
                                 @foreach(array_slice($hwFiltered, 0, 30) as $hw)
@@ -1024,9 +1000,9 @@
 
                 {{-- Upcoming Circuit Maintenance Calendar --}}
                 @if(count($fleet['maintenances'] ?? []) > 0)
-                    <h4 style="font-size:14px;font-weight:650"><i class="fa fa-wrench"></i> Upcoming Circuit Maintenance Calendar ({{ count($fleet['maintenances']) }})</h4>
+                    <h4 class="nb-section-title"><i class="fa fa-wrench"></i> Upcoming Circuit Maintenance Calendar ({{ count($fleet['maintenances']) }})</h4>
                     <div class="table-responsive" style="margin-bottom:16px">
-                        <table class="table table-striped table-condensed" style="font-size:12px">
+                        <table class="table table-condensed" style="font-size:12px">
                             <thead><tr><th>Maintenance</th><th>Status</th><th>Start</th><th>End</th><th>Description</th></tr></thead>
                             <tbody>
                                 @foreach(array_slice($fleet['maintenances'], 0, 25) as $m)
@@ -1044,9 +1020,9 @@
                 @endif
 
                 @if(count($nonActiveFiltered) > 0)
-                    <h4 style="font-size:14px;font-weight:650">Devices Not Active in Nautobot (Maintenance / Staged / Decommissioning)</h4>
+                    <h4 class="nb-section-title">Devices Not Active in Nautobot (Maintenance / Staged / Decommissioning)</h4>
                     <div class="table-responsive" style="margin-bottom:16px">
-                        <table class="table table-striped table-condensed" style="font-size:12px">
+                        <table class="table table-condensed" style="font-size:12px">
                             <thead><tr><th>Device</th><th>Status</th><th>Role</th><th>Location</th><th>Rack</th></tr></thead>
                             <tbody>
                                 @foreach($nonActiveFiltered as $d)
@@ -1064,9 +1040,9 @@
                 @endif
 
                 @if(count($fleet['gcNonCompliant'] ?? []) > 0)
-                    <h4 style="font-size:14px;font-weight:650">Golden Config — Non-Compliant Rules</h4>
+                    <h4 class="nb-section-title">Golden Config — Non-Compliant Rules</h4>
                     <div class="table-responsive" style="margin-bottom:16px">
-                        <table class="table table-striped table-condensed" style="font-size:12px">
+                        <table class="table table-condensed" style="font-size:12px">
                             <thead><tr><th>Device</th><th>Feature / Rule</th><th>Last Updated</th></tr></thead>
                             <tbody>
                                 @foreach($fleet['gcNonCompliant'] as $row)
@@ -1082,9 +1058,9 @@
                 @endif
 
                 @if(count($fleet['circuits'] ?? []) > 0)
-                    <h4 style="font-size:14px;font-weight:650">WAN / ISP Circuits</h4>
+                    <h4 class="nb-section-title">WAN / ISP Circuits</h4>
                     <div class="table-responsive">
-                        <table class="table table-striped table-condensed" style="font-size:12px">
+                        <table class="table table-condensed" style="font-size:12px">
                             <thead><tr><th>Circuit ID</th><th>Provider</th><th>Type</th><th>Status</th><th>CIR</th></tr></thead>
                             <tbody>
                                 @foreach($fleet['circuits'] as $c)

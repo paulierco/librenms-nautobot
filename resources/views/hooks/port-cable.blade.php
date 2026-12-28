@@ -10,61 +10,24 @@
     $writeSafe = (bool) ($info['write_safe'] ?? true);
     $canWriteCable = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite(auth()->user(), 'cables');
 @endphp
-<div class="nb-port-wrap" data-nautobot-port-cable>
-    <style>
-        .nb-port-wrap { --nbp-border:#e2e8f0; --nbp-card:#ffffff; --nbp-sub:#f8fafc; --nbp-muted:#64748b; --nbp-ink:#1e293b; --nbp-accent:#2563eb; margin:12px 0; }
-        .dark .nb-port-wrap { --nbp-border:#323944; --nbp-card:#1b2028; --nbp-sub:#14181f; --nbp-muted:#8b95a5; --nbp-ink:#e2e8f0; --nbp-accent:#58a6ff; }
-        .nbp-grid { display:grid; grid-template-columns:1fr 1.15fr; gap:14px; }
-        @media (max-width: 960px) { .nbp-grid { grid-template-columns:1fr; } }
-        .nbp-card { border:1px solid var(--nbp-border); border-radius:8px; background:var(--nbp-card); overflow:hidden; margin-bottom:14px; }
-        .nbp-card-head { display:flex; justify-content:space-between; align-items:center; padding:9px 14px; border-bottom:1px solid var(--nbp-border); font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:var(--nbp-muted); }
-        .nbp-kv-table { width:100%; border-collapse:collapse; font-size:12px; }
-        .nbp-kv-table td { padding:8px 14px; border-bottom:1px solid var(--nbp-border); color:var(--nbp-ink); }
-        .nbp-kv-table tr:last-child td { border-bottom:0; }
-        .nbp-kv-table td:first-child { width:34%; color:var(--nbp-muted); font-weight:600; }
-        .nbp-conn-grid { display:grid; grid-template-columns:1fr 1fr; }
-        .nbp-conn-col { padding:10px 14px; border-right:1px solid var(--nbp-border); }
-        .nbp-conn-col:last-child { border-right:0; }
-        .nbp-conn-sub { font-size:11px; color:var(--nbp-muted); margin-bottom:8px; font-weight:600; }
-        .nbp-lane-row { padding:8px 0; border-bottom:1px solid var(--nbp-border); font-size:12px; }
-        .nbp-lane-row:last-child { border-bottom:0; }
-        .nbp-pill { display:inline-block; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600; }
-        .nbp-svg-box { padding:14px; background:var(--nbp-sub); overflow-x:auto; }
-        .nbp-hop { display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:5px; background:var(--nbp-card); border:1px solid var(--nbp-border); margin:3px 3px 3px 0; font-size:12px; }
-        .nbp-vtrace { display:flex; flex-direction:column; align-items:center; padding:12px 10px; background:var(--nbp-sub); }
-        .nbp-vt-node { min-width:240px; max-width:320px; width:100%; border:1px solid var(--nbp-border); border-radius:7px; background:var(--nbp-card); padding:8px 12px; text-align:center; }
-        .nbp-vt-dev { font-size:12px; font-weight:700; color:var(--nbp-accent); }
-        .nbp-vt-sub { font-size:10px; color:var(--nbp-muted); }
-        .nbp-vt-port { margin-top:5px; padding:4px 8px; border-radius:5px; border:1px solid var(--nbp-border); background:var(--nbp-sub); font-size:11px; font-weight:650; color:var(--nbp-ink); }
-        .nbp-vt-port.origin { border:2px solid #22c55e; }
-        .nbp-vt-seg { display:flex; align-items:center; justify-content:center; width:100%; max-width:540px; min-height:64px; position:relative; }
-        .nbp-vt-line { width:6px; min-height:64px; border-radius:3px; border:1px solid rgba(0,0,0,.2); }
-        .nbp-vt-meta { position:absolute; left:calc(50% + 14px); text-align:left; font-size:11px; line-height:1.35; max-width:230px; }
-    </style>
+<div class="nb-ui nb-port-wrap" data-nautobot-port-cable>
+    @include('nautobot::partials._styles')
 
     @if(!$configured)
-        <div class="alert alert-info" style="margin:0">
-            <strong>Nautobot is not configured.</strong> Set <code>NAUTOBOT_URL</code> and <code>NAUTOBOT_TOKEN</code> in <code>/opt/librenms/.env</code>.
-        </div>
+        @include('nautobot::partials._empty', ['icon' => 'fa-plug', 'title' => 'Nautobot is not configured yet', 'body' => 'Set the Nautobot URL and API token in the plugin settings, or as NAUTOBOT_URL and NAUTOBOT_TOKEN in /opt/librenms/.env.', 'settings' => true])
     @elseif($error)
-        <div class="alert alert-danger" style="margin:0">
-            <strong>Nautobot API error:</strong> {{ $error }}
-        </div>
+        @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => 'Nautobot API error', 'body' => $error, 'tone' => 'is-err'])
     @elseif(!$foundDevice)
-        <div class="alert alert-warning" style="margin:0">
-            No matching device found in Nautobot for <code>{{ $port->device->hostname ?? '' }}</code>.
-        </div>
+        @include('nautobot::partials._empty', ['icon' => 'fa-search', 'title' => 'Device not found in Nautobot', 'body' => 'No match for '.($port->device->hostname ?? 'this device').'.'])
     @elseif(!$foundIface)
-        <div class="alert alert-warning" style="margin:0">
-            Interface <code>{{ $port->ifName ?: $port->ifDescr }}</code> was not found on <strong>{{ $info['device']['name'] ?? '' }}</strong> in Nautobot.
-        </div>
+        @include('nautobot::partials._empty', ['icon' => 'fa-search', 'title' => 'Interface not found in Nautobot', 'body' => ($port->ifName ?: $port->ifDescr).' does not exist on '.($info['device']['name'] ?? 'this device').' in Nautobot.'])
     @else
         {{-- Port Intent vs. Live Drift Alert --}}
         @if(count($portDrift) > 0)
             <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
                 <strong><i class="fa fa-exchange"></i> Port Intent vs. Live Drift:</strong>
                 @foreach($portDrift as $pd)
-                    <span class="nbp-pill" style="background:{{ $pd['severity'] === 'danger' ? '#dc2626' : '#d97706' }};color:#fff;margin-left:6px">
+                    <span class="label {{ $pd['severity'] === 'danger' ? 'label-danger' : 'label-warning' }}" style="margin-left:6px;white-space:normal">
                         {{ $pd['field'] }}: Nautobot "{{ $pd['nautobot'] }}" vs. Live "{{ $pd['librenms'] }}"
                     </span>
                     @if($canWriteCable && strcasecmp((string) $pd['field'], 'Description') === 0 && !empty($info['interface']['id']))
@@ -129,14 +92,14 @@
                     <tbody>
                         @foreach($portReconciliation as $pr)
                             @php
-                                $prBg = $pr['status'] === 'match' ? '#16a34a' : ($pr['status'] === 'drift' ? ($pr['severity'] === 'danger' ? '#dc2626' : '#d97706') : '#64748b');
+                                $prCls = $pr['status'] === 'match' ? 'label-success' : ($pr['status'] === 'drift' ? ($pr['severity'] === 'danger' ? 'label-danger' : 'label-warning') : 'label-default');
                                 $prLbl = $pr['status'] === 'match' ? 'Match' : ($pr['status'] === 'drift' ? 'Drift' : 'Partial');
                             @endphp
                             <tr>
                                 <td>{{ $pr['attribute'] }}</td>
                                 <td><code>{{ $pr['nautobot'] }}</code></td>
                                 <td><code>{{ $pr['librenms'] }}</code></td>
-                                <td style="text-align:right"><span class="nbp-pill" style="background:{{ $prBg }};color:#fff">{{ $prLbl }}</span></td>
+                                <td style="text-align:right"><span class="label {{ $prCls }}">{{ $prLbl }}</span></td>
                             </tr>
                         @endforeach
                     </tbody>
@@ -194,7 +157,7 @@
                     <button type="button" class="btn btn-default btn-xs" id="nbp-open-edit"><i class="fa fa-pencil"></i> Edit Cable</button>
                 @endif
                 @if(!empty($cable['ui_url']))
-                    <a href="{{ $cable['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-warning btn-xs"><i class="fa fa-external-link"></i> Open Cable in Nautobot</a>
+                    <a href="{{ $cable['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-primary btn-xs"><i class="fa fa-external-link"></i> Open Cable in Nautobot</a>
                 @endif
             </div>
         </div>
@@ -342,7 +305,7 @@
                 <div class="nbp-card">
                     <div class="nbp-card-head">
                         <span>Connections</span>
-                        <span class="nbp-pill" style="background:#1d4ed8;color:#fff;text-transform:none">{{ $cable['ratio_badge'] }}</span>
+                        <span class="label label-info" style="text-transform:none">{{ $cable['ratio_badge'] }}</span>
                     </div>
                     <div class="nbp-conn-grid">
                         <div class="nbp-conn-col">
@@ -374,7 +337,7 @@
                                             @endif
                                         </div>
                                     @else
-                                        <span class="nbp-pill" style="background:#d97706;color:#fff;margin-top:3px">Not connected</span>
+                                        <span class="label label-warning" style="margin-top:3px">Not connected</span>
                                     @endif
                                 </div>
                             @endforeach
@@ -399,7 +362,7 @@
                     <div class="nbp-svg-box">
                         <svg viewBox="0 0 640 {{ $svgH }}" width="100%" style="max-width:640px;height:auto;display:block;margin:0 auto" role="img" aria-label="Cable lane mapping diagram">
                             {{-- Side A label --}}
-                            <text x="165" y="{{ $aMidY + 4 }}" text-anchor="end" fill="#58a6ff" font-size="11" font-family="ui-monospace,monospace">{{ $cable['side_a'] }}</text>
+                            <text x="165" y="{{ $aMidY + 4 }}" text-anchor="end" fill="var(--nb-accent)" font-size="11" font-family="ui-monospace,monospace">{{ $cable['side_a'] }}</text>
                             {{-- Side A block --}}
                             <rect x="175" y="{{ $aBoxY }}" width="66" height="{{ $aBoxH }}" rx="6" fill="#22c55e" />
                             <text x="208" y="{{ $aMidY + 4 }}" text-anchor="middle" fill="#0b1220" font-size="12" font-weight="700" font-family="sans-serif">A1{{ $cable['is_breakout'] ? ' ('.$laneCount.')' : '' }}</text>
@@ -417,7 +380,7 @@
                                 <text x="{{ $midX }}" y="{{ $midY + 3.5 }}" text-anchor="middle" fill="#e2e8f0" font-size="9" font-weight="700">{{ $lane['index'] }}</text>
                                 <rect x="340" y="{{ $ly - 12 }}" width="58" height="24" rx="5" fill="{{ $lColor }}" />
                                 <text x="369" y="{{ $ly + 4 }}" text-anchor="middle" fill="{{ $lane['connected'] ? '#0b1220' : '#f8fafc' }}" font-size="11" font-weight="700" font-family="sans-serif">{{ $lane['slot'] }}</text>
-                                <text x="408" y="{{ $ly + 4 }}" text-anchor="start" fill="{{ $lane['connected'] ? '#58a6ff' : '#94a3b8' }}" font-size="11" font-family="ui-monospace,monospace">{{ $lane['connected'] ? $lane['endpoint'] : 'Not connected' }}</text>
+                                <text x="408" y="{{ $ly + 4 }}" text-anchor="start" fill="{{ $lane['connected'] ? 'var(--nb-accent)' : 'var(--nb-muted)' }}" font-size="11" font-family="ui-monospace,monospace">{{ $lane['connected'] ? $lane['endpoint'] : 'Not connected' }}</text>
                             @endforeach
                         </svg>
                     </div>
@@ -472,7 +435,7 @@
                                     @endif
                                 @endif
                                 @if(!empty($h['incomplete']))
-                                    <div style="margin-top:10px;font-size:11px;font-weight:650;color:#dc2626">Trace incomplete · End of path</div>
+                                    <div style="margin-top:10px;font-size:11px;font-weight:650;color:var(--nb-err)">Trace incomplete · End of path</div>
                                 @else
                                     <div class="nbp-vt-seg">
                                         <div class="nbp-vt-line" style="background:{{ $segColor }}"></div>

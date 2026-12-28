@@ -9,18 +9,17 @@
     $withFix = count(array_filter($rows, static fn (array $r): bool => !empty($r['fix_available'])));
 @endphp
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
-    <div class="panel panel-default nb-ov">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-shield"></i> Nautobot — Prioritized CVE Exposure</strong>
+    @include('nautobot::partials._styles')
+    <div class="panel panel-default nb-ui nb-ov">
+        <div class="panel-heading nb-head">
+            <h3 class="nb-title"><i class="fa fa-shield"></i>CVE exposure</h3>
             <a href="{{ route('nautobot.security', ['refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
         </div>
         <div class="panel-body">
             @include('nautobot::overview._subnav', ['active' => 'security'])
 
             @if(!$connected)
-                <div class="alert alert-warning" style="margin:0">
-                    <strong>Nautobot unavailable:</strong> {{ $fleet['error'] ?? 'Check API settings and connectivity.' }}
-                </div>
+                @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => 'Nautobot is unavailable', 'body' => $fleet['error'] ?? 'Check API settings and connectivity.', 'tone' => 'is-err', 'settings' => true])
             @else
                 <div class="nb-action-strip">
                     <div class="nb-action-card {{ $p0 > 0 ? 'is-danger' : 'is-ok' }}">
@@ -46,7 +45,7 @@
                 </div>
 
                 @if(empty($rows))
-                    <div class="alert alert-success" style="margin:0"><i class="fa fa-check-circle"></i> No active CVE findings reported by Nautobot Device Lifecycle Management.</div>
+                    @include('nautobot::partials._empty', ['icon' => 'fa-check', 'title' => 'No open CVE findings', 'body' => 'Nautobot Device Lifecycle Management reports nothing that affects your devices.', 'tone' => 'is-ok'])
                 @else
                     <div class="table-responsive">
                         <table class="table table-condensed table-hover" style="font-size:12.5px">

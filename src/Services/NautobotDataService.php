@@ -5854,6 +5854,21 @@ GQL;
     }
 
     /**
+     * Distinct vendor/model pairs in a spare plan. The plan itself has one row per region.
+     *
+     * @param array<array<string, mixed>> $plan
+     */
+    public static function countSpareModels(array $plan): int
+    {
+        $seen = [];
+        foreach ($plan as $row) {
+            $seen[strtolower(($row['vendor'] ?? '').'|'.($row['model'] ?? ''))] = true;
+        }
+
+        return count($seen);
+    }
+
+    /**
      * 10. Spare Equipment Planning: combine deployed hardware models per region,
      * EoL exposure, and available spare units (Staged / Inventory / Spare / Planned).
      *
@@ -6335,7 +6350,7 @@ GQL;
 
         $statusData = is_array($statusRes['data']) ? $statusRes['data'] : [];
         $nbVersion = (string) ($statusData['nautobot-version'] ?? '2.x');
-        $apps = is_array($statusData['installed_apps'] ?? null) ? $statusData['installed_apps'] : [];
+        $apps = NautobotClient::appsFromStatus($statusData);
 
         $devicesRes = $this->client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 40, 10000);
         if (! $devicesRes['available']) {

@@ -48,33 +48,33 @@
 @endphp
 <div class="row" data-nautobot-root>
     <div class="col-md-12">
-        @include('nautobot::device.tabs.partials._styles')
+        @include('nautobot::partials._styles')
 
-        <div class="panel panel-default nb-wrap">
+        <div class="panel panel-default nb-ui nb-wrap">
             <div class="panel-heading nb-head">
                 <div>
-                    <strong><i class="fa fa-sitemap"></i> Nautobot Source of Truth</strong>
+                    <h3 class="nb-title"><i class="fa fa-sitemap"></i>Nautobot</h3>
                     @if($found && !empty($data['matchedBy']))
                         @php
-                            $confCls = in_array($confidence, ['exact', 'high'], true) ? 'label-success' : ($confidence === 'medium' ? 'label-warning' : 'label-danger');
+                            $confCls = in_array($confidence, ['exact', 'high'], true) ? '' : ($confidence === 'medium' ? 'is-warn' : 'is-err');
                         @endphp
-                        <small class="text-muted" style="margin-left:6px">
-                            Matched by {{ $data['matchedBy'] }}
-                            <span class="label {{ $confCls }}" style="margin-left:4px;font-size:11px" title="{{ $confidenceReason }}">{{ ucfirst($confidence) }}</span>
+                        <div class="nb-meta">
+                            <span class="nb-status {{ $confCls }}" title="{{ $confidenceReason }}"><span class="nb-dot"></span>{{ ucfirst($confidence) }} match</span>
+                            <span>by {{ $data['matchedBy'] }}</span>
                             @if($pinned && $isAdmin)
-                                <button type="button" class="btn btn-link btn-xs" id="nb-unbind-device" style="padding:0 4px;font-size:11px" title="Remove pinned Nautobot UUID binding">(Unbind)</button>
+                                <button type="button" class="btn btn-link btn-xs" id="nb-unbind-device" style="padding:0" title="Remove pinned Nautobot UUID binding">Unbind</button>
                             @endif
-                            · {{ $data['cached_at'] ?? $data['fetchedAt'] ?? '' }}
-                        </small>
+                            <span>· {{ $data['cached_at'] ?? $data['fetchedAt'] ?? '' }}</span>
+                        </div>
                     @endif
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <div class="nb-head-actions">
                     @if($found && !empty($nb['ui_url']))
                         <a href="{{ $nb['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-primary btn-xs"><i class="fa fa-external-link"></i> Open in Nautobot</a>
                         <button type="button" class="btn btn-default btn-xs" id="nb-qr-btn" data-nb-qr-url="{{ $nb['ui_url'] }}" data-nb-qr-title="{{ $nb['name'] ?? $device->hostname }}" data-nb-qr-sub="{{ trim(($nb['location'] ?? '').(!empty($nb['rack']) ? ' · '.$nb['rack'].(!empty($nb['position']) ? ' U'.$nb['position'] : '') : '')) }}" title="Printable Device / Rack QR Label"><i class="fa fa-qrcode"></i> QR</button>
                     @endif
                     @if($found && $wDevice)
-                        <button type="button" class="btn btn-warning btn-xs" id="nb-open-dev-edit"><i class="fa fa-pencil"></i> Edit Device / Rack</button>
+                        <button type="button" class="btn btn-default btn-xs" id="nb-open-dev-edit"><i class="fa fa-pencil"></i> Edit Device / Rack</button>
                     @endif
                     <a href="{{ route('device.nautobot', ['device' => $device->device_id, 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
                     <a href="{{ route('nautobot.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-dashboard"></i> Fleet Overview</a>
@@ -86,13 +86,9 @@
 
             <div class="panel-body">
                 @if(!$configured)
-                    <div class="alert alert-info" style="margin:0">
-                        <strong>Nautobot is not configured yet.</strong> Add <code>NAUTOBOT_URL</code> and <code>NAUTOBOT_TOKEN</code> to <code>/opt/librenms/.env</code> and run <code>php artisan config:clear</code>.
-                    </div>
+                    @include('nautobot::partials._empty', ['icon' => 'fa-plug', 'title' => 'Nautobot is not configured yet', 'body' => 'Set the Nautobot URL and API token in the plugin settings, or as NAUTOBOT_URL and NAUTOBOT_TOKEN in /opt/librenms/.env.', 'settings' => true])
                 @elseif($error)
-                    <div class="alert alert-danger" style="margin:0">
-                        <strong><i class="fa fa-exclamation-circle"></i> {{ $data['error_label'] ?? 'Nautobot API error' }}:</strong> {{ $error }}
-                    </div>
+                    @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => $data['error_label'] ?? 'Nautobot API error', 'body' => $error, 'tone' => 'is-err', 'settings' => true])
                 @elseif(!$found && !empty($data['broken_binding']))
                     <div class="alert alert-danger" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
                         <div>
@@ -523,16 +519,13 @@
                     @endphp
                     {{-- 3.9 Device 360° Troubleshooting Strip --}}
                     @if(count($device360Links) > 0)
-                        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 12px;padding:7px 10px;border:1px solid var(--nb-border);border-radius:8px;background:var(--nb-card)">
-                            <span style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;letter-spacing:.03em;margin-right:4px">
-                                <i class="fa fa-compass"></i> Device 360°:
-                            </span>
+                        <div class="nb-links">
+                            <span class="nb-kv-label" style="margin:0 4px 0 0">Device 360°</span>
                             @foreach($device360Links as $dl)
                                 <a href="{{ $dl['external'] ? $dl['url'] : url($dl['url']) }}"
                                    @if($dl['external']) target="_blank" rel="noopener" @endif
                                    title="{{ $dl['context'] }}"
-                                   class="btn btn-default btn-xs"
-                                   style="display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 9px">
+                                   class="btn btn-default btn-xs">
                                     <i class="fa {{ $dl['icon'] }}"></i>
                                     <span>{{ $dl['label'] }}</span>
                                     @if($dl['external'])<span style="opacity:.6;font-size:11px">↗</span>@endif
@@ -542,22 +535,22 @@
                     @endif
 
                     <div class="nb-subtabs" role="tablist" aria-label="Nautobot sections">
-                        <button type="button" class="nb-subtab is-active" data-nb-tab="overview">
+                        <button type="button" role="tab" aria-selected="true" class="nb-subtab is-active" data-nb-tab="overview">
                             <i class="fa fa-server"></i> Overview &amp; Rack
                         </button>
-                        <button type="button" class="nb-subtab" data-nb-tab="connectivity">
+                        <button type="button" role="tab" aria-selected="false" class="nb-subtab" data-nb-tab="connectivity">
                             <i class="fa fa-plug"></i> Cables &amp; Circuits
                             @if($connCount > 0)<span class="nb-cnt">{{ $connCount }}</span>@endif
                         </button>
-                        <button type="button" class="nb-subtab" data-nb-tab="compliance">
+                        <button type="button" role="tab" aria-selected="false" class="nb-subtab" data-nb-tab="compliance">
                             <i class="fa fa-check-square-o"></i> Compliance &amp; Lifecycle
                             @if($gcFailed)<span class="nb-cnt is-err">{{ $gc['summary']['non_compliant'] ?? '!' }}</span>@endif
                         </button>
-                        <button type="button" class="nb-subtab" data-nb-tab="automation">
+                        <button type="button" role="tab" aria-selected="false" class="nb-subtab" data-nb-tab="automation">
                             <i class="fa fa-cogs"></i> Automation &amp; Activity
                             @if($autoCount > 0)<span class="nb-cnt">{{ $autoCount }}</span>@endif
                         </button>
-                        <button type="button" class="nb-subtab" data-nb-tab="all" style="margin-left:auto">
+                        <button type="button" role="tab" aria-selected="false" class="nb-subtab" data-nb-tab="all" style="margin-left:auto">
                             <i class="fa fa-th-list"></i> Show All
                         </button>
                     </div>
@@ -586,7 +579,7 @@
                                 <div style="margin-bottom:8px;font-size:12px">
                                     <strong style="font-size:11px;color:var(--nb-muted);margin-right:6px">POWER / PDU:</strong>
                                     @foreach($powerPorts as $pp)
-                                        <span class="nb-hop"><i class="fa fa-bolt" style="color:#f59e0b"></i> <code>{{ $pp['name'] }}</code> → <strong>{{ $pp['peer'] ?: 'Unconnected' }}</strong>@if($pp['draw'] !== '') <small class="text-muted">({{ $pp['draw'] }})</small>@endif</span>
+                                        <span class="nb-hop"><i class="fa fa-bolt" style="color:var(--nb-warn)"></i> <code>{{ $pp['name'] }}</code> → <strong>{{ $pp['peer'] ?: 'Unconnected' }}</strong>@if($pp['draw'] !== '') <small class="text-muted">({{ $pp['draw'] }})</small>@endif</span>
                                     @endforeach
                                 </div>
                             @endif
@@ -890,11 +883,11 @@
                                                             <details>
                                                                 <summary style="cursor:pointer;font-size:11px">Show Missing / Extra lines</summary>
                                                                 @if($row['missing'] !== '')
-                                                                    <div style="font-size:11px;margin-top:4px;color:#c9302c"><strong>Missing (expected by Golden Config):</strong></div>
+                                                                    <div style="font-size:11px;margin-top:4px;color:var(--nb-err)"><strong>Missing (expected by Golden Config):</strong></div>
                                                                     <pre class="nb-diff">{{ $row['missing'] }}</pre>
                                                                 @endif
                                                                 @if($row['extra'] !== '')
-                                                                    <div style="font-size:11px;margin-top:4px;color:#d9822b"><strong>Extra (present on device, not in intended):</strong></div>
+                                                                    <div style="font-size:11px;margin-top:4px;color:var(--nb-warn)"><strong>Extra (present on device, not in intended):</strong></div>
                                                                     <pre class="nb-diff">{{ $row['extra'] }}</pre>
                                                                 @endif
                                                             </details>
@@ -1557,7 +1550,7 @@
                                         </div>
                                     @endif
                                     @if(count($lldpMis) > 0)
-                                        <div style="font-size:11px;font-weight:700;color:#dc2626;text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
+                                        <div style="font-size:11px;font-weight:700;color:var(--nb-err);text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
                                         <div class="table-responsive">
                                             <table class="nb-table">
                                                 <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th></tr></thead>
@@ -1739,7 +1732,7 @@
                                     @if(count($notes) > 0)
                                         <div style="margin-bottom:8px">
                                             @foreach($notes as $nt)
-                                                <div style="border-left:3px solid #3b82f6;padding:4px 8px;margin-bottom:6px;font-size:12px">
+                                                <div style="border-left:3px solid var(--nb-info);padding:4px 8px;margin-bottom:6px;font-size:12px">
                                                     <div><strong>{{ $nt['user'] }}</strong> <small class="text-muted">{{ $nt['created'] }}</small></div>
                                                     <div style="white-space:pre-wrap">{{ $nt['note'] }}</div>
                                                 </div>
