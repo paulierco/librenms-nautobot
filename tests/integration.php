@@ -27,13 +27,22 @@ $app = require $lnmsRoot.'/bootstrap/app.php';
 $consoleKernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
 $consoleKernel->bootstrap();
 
-// Safety guard: refuse to touch anything other than an isolated SQLite DB outside /opt/librenms.
+// Safety guard: refuse to touch /opt/librenms or any non-CI database.
 if (str_starts_with((string) realpath($lnmsRoot), '/opt/librenms')) {
     fwrite(STDERR, "Refusing to run destructive migrations against /opt/librenms.\n");
     exit(1);
 }
-if ((string) config('database.default') !== 'sqlite') {
-    fwrite(STDERR, "Integration test requires DB_CONNECTION=sqlite (got ".config('database.default').").\n");
+$dbConn = (string) config('database.default');
+$dbName = (string) config("database.connections.{$dbConn}.database");
+if ($dbConn === 'sqlite') {
+    // Allowed isolated SQLite database.
+} elseif (in_array($dbConn, ['mysql', 'mariadb'], true)) {
+    if (getenv('NAUTOBOT_CI_ALLOW_MYSQL') !== '1' || $dbName !== 'librenms_nautobot_ci') {
+        fwrite(STDERR, "Refusing to run destructive migrations on {$dbConn} database '{$dbName}'. Requires NAUTOBOT_CI_ALLOW_MYSQL=1 and DB_DATABASE=librenms_nautobot_ci.\n");
+        exit(1);
+    }
+} else {
+    fwrite(STDERR, "Integration test requires DB_CONNECTION=sqlite, or mysql/mariadb on librenms_nautobot_ci (got {$dbConn}).\n");
     exit(1);
 }
 
@@ -76,8 +85,8 @@ $check = static function (bool $cond, string $name, string $detail = '') use (&$
     }
 };
 
-// 1. Fresh SQLite schema (LibreNMS + plugin migrations).
-echo "=== Migrating SQLite database ===\n";
+// 1. Fresh database schema (LibreNMS + plugin migrations).
+echo "=== Migrating {$dbConn} database ===\n";
 if (! in_array('--no-fresh', $argv, true)) {
     $migExit = Artisan::call('migrate:fresh', ['--force' => true]);
     if ($migExit !== 0) {
@@ -272,6 +281,9 @@ $writes = [];
 $gcNonCompliant = true;
 // Seed fake Nautobot responses: configurable device statuses & locations for v1.27.3 tests.
 $nbStatusOverrides = [];
+$nbLocationOverrides = [];
+$nbOmitDevices = [];
+$nbForceTruncated = false;
 $nbLocationsList = [
     ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ', 'latitude' => 46.1866, 'longitude' => 21.3123],
     ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2', 'latitude' => null, 'longitude' => null],
@@ -310,7 +322,7 @@ $nbDeviceB = [
 ];
 
 Http::fake(function (ClientRequest $req) use (
-    &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationsList, &$nbExtraDevices, $nbUrl, $tinyPng,
+    &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated, &$nbLocationsList, &$nbExtraDevices, $nbUrl, $tinyPng,
     $nbDeviceA, $nbDeviceB, $d1Uuid, $d2Uuid, $d1IfUuid, $d2IfUuid,
     $ownCableUuid, $foreignCableUuid, $foreignLinkUuid,
     $d1RackUuid, $d1LocUuid, $d1AttUuid, $d1RackAttUuid, $d1LocAttUuid, $otherAttUuid
@@ -335,11 +347,20 @@ Http::fake(function (ClientRequest $req) use (
         if (isset($nbStatusOverrides['sw-alpha'])) {
             $devA['status'] = ['name' => $nbStatusOverrides['sw-alpha'], 'color' => 'f59e0b'];
         }
+        if (isset($nbLocationOverrides['sw-alpha'])) {
+            $devA['location'] = $nbLocationOverrides['sw-alpha'];
+        }
         $devB = $nbDeviceB;
         if (isset($nbStatusOverrides['sw-beta'])) {
             $devB['status'] = ['name' => $nbStatusOverrides['sw-beta'], 'color' => 'f59e0b'];
         }
-        $allDevs = array_merge([$devA, $devB], $nbExtraDevices);
+        if (isset($nbLocationOverrides['sw-beta'])) {
+            $devB['location'] = $nbLocationOverrides['sw-beta'];
+        }
+        $allDevs = array_values(array_filter(
+            array_merge([$devA, $devB], $nbExtraDevices),
+            static fn (array $d): bool => ! in_array((string) ($d['name'] ?? ''), $nbOmitDevices, true)
+        ));
         if (! empty($qs['status'])) {
             $want = strtolower((string) $qs['status']);
             $allDevs = array_values(array_filter($allDevs, static fn (array $d): bool => strtolower((string) ($d['status']['name'] ?? '')) === $want));
@@ -349,6 +370,10 @@ Http::fake(function (ClientRequest $req) use (
             $matched = array_values(array_filter($allDevs, static fn (array $d): bool => $d['name'] === $name || $d['name'].'.example.com' === $name));
 
             return Http::response(['count' => count($matched), 'next' => null, 'results' => $matched], 200);
+        }
+
+        if ($nbForceTruncated) {
+            return Http::response(['count' => count($allDevs) + 100, 'next' => "{$nbUrl}/api/dcim/devices/?offset=9999", 'results' => array_slice($allDevs, 0, 1)], 200);
         }
 
         return Http::response(['count' => count($allDevs), 'next' => null, 'results' => $allDevs], 200);
@@ -1066,6 +1091,262 @@ $d2Meta = DB::table('nautobot_topology_meta')->where('device_id', $d2->device_id
 $check($d2Meta !== null,
     'v1273-item4: --limit=1 skips unchanged device and records the next device',
     'd2Meta='.($d2Meta ? $d2Meta->last_discovered : 'null'));
+
+echo "\n=== v1.27.4 ITEM 1: sync-locations ownership attribute (nautobot_synced_location) ===\n";
+DB::table('devices_attribs')->whereIn('device_id', [$d1->device_id, $d2->device_id])->delete();
+DB::table('devices')->whereIn('device_id', [$d1->device_id, $d2->device_id])->update(['override_sysLocation' => 0, 'location_id' => null]);
+DB::table('locations')->delete();
+$nbLocationOverrides = [];
+$nbOmitDevices = [];
+$nbForceTruncated = false;
+
+// 1a: --dry-run must NOT write nautobot_synced_location; real sync stores it; moving to DC2 updates WITHOUT --force; repeat reports 0 changes.
+Artisan::call('nautobot:sync-locations', ['--dry-run' => true]);
+$d1DryAttr = Device::query()->find($d1->device_id)->getAttrib('nautobot_synced_location');
+Artisan::call('nautobot:sync-locations');
+$d1AfterHq = Device::query()->with(['location', 'attribs'])->find($d1->device_id);
+$attrHq = $d1AfterHq->getAttrib('nautobot_synced_location');
+$nbLocationOverrides['sw-alpha'] = ['id' => 'loc-2', 'name' => 'DC2'];
+Artisan::call('nautobot:sync-locations'); // NO --force!
+$d1AfterMove = Device::query()->with(['location', 'attribs'])->find($d1->device_id);
+$attrMove = $d1AfterMove->getAttrib('nautobot_synced_location');
+Artisan::call('nautobot:sync-locations');
+$outMoveRepeat = Artisan::output();
+$check(
+    $d1DryAttr === null
+    && $attrHq === 'HQ'
+    && ($d1AfterMove->location->location ?? '') === 'DC2'
+    && (int) $d1AfterMove->override_sysLocation === 1
+    && $attrMove === 'DC2'
+    && str_contains($outMoveRepeat, 'Changed: 0'),
+    'v1274-item1a: sync-locations tracks nautobot_synced_location, moves plugin-owned device without --force, dry-run writes nothing, repeat reports 0',
+    'dryAttr='.var_export($d1DryAttr, true).' attrHq='.var_export($attrHq, true).' movedLoc='.($d1AfterMove->location->location ?? 'null').' attrMove='.var_export($attrMove, true).' repeat='.trim($outMoveRepeat)
+);
+
+// 1b: Engineer override (override=1, different loc, no attrib) skipped; override turned OFF after plugin set it (attrib present, override=0) NOT changed; 1.27.3 adopt (override=1, no attrib, same loc) stores attrib without counting as change.
+$nbLocationOverrides = [];
+$manualLoc2 = \App\Models\Location::query()->firstOrCreate(['location' => 'Engineer-Closet']);
+$d1Eng = Device::query()->find($d1->device_id);
+DB::table('devices_attribs')->where('device_id', $d1->device_id)->delete();
+$d1Eng->setLocation($manualLoc2, false, true);
+$d1Eng->override_sysLocation = 1;
+$d1Eng->save();
+// Turn override=0 on d2 while keeping nautobot_synced_location='DC2' and moving Nautobot target to 'HQ'.
+$d2Off = Device::query()->with('attribs')->find($d2->device_id);
+$d2Off->override_sysLocation = 0;
+$d2Off->save();
+$d2Off->setAttrib('nautobot_synced_location', 'DC2');
+$nbLocationOverrides['sw-beta'] = ['id' => $d1LocUuid, 'name' => 'HQ'];
+Artisan::call('nautobot:sync-locations');
+$d1EngAfter = Device::query()->with(['location', 'attribs'])->find($d1->device_id);
+$d2OffAfter = Device::query()->with(['location', 'attribs'])->find($d2->device_id);
+// Now adopt 1.27.3-style device: d1 has override=1, location='HQ', NO attrib, Nautobot='HQ'.
+$hqLocAdopt = \App\Models\Location::query()->firstOrCreate(['location' => 'HQ']);
+DB::table('devices_attribs')->where('device_id', $d1->device_id)->delete();
+$d1Adopt = Device::query()->find($d1->device_id);
+$d1Adopt->setLocation($hqLocAdopt, false, true);
+$d1Adopt->override_sysLocation = 1;
+$d1Adopt->save();
+Artisan::call('nautobot:sync-locations');
+$outAdopt = Artisan::output();
+$d1Adopted = Device::query()->with('attribs')->find($d1->device_id);
+$check(
+    ($d1EngAfter->location->location ?? '') === 'Engineer-Closet'
+    && (int) $d2OffAfter->override_sysLocation === 0
+    && $d1Adopted->getAttrib('nautobot_synced_location') === 'HQ'
+    && str_contains($outAdopt, 'Changed: 0'),
+    'v1274-item1b: engineer override skipped, override=0 not fought, and matching 1.27.3 override adopted with 0 changes',
+    'engLoc='.($d1EngAfter->location->location ?? 'null').' d2Ovr='.$d2OffAfter->override_sysLocation.' adoptedAttr='.var_export($d1Adopted->getAttrib('nautobot_synced_location'), true).' outAdopt='.trim($outAdopt)
+);
+$nbLocationOverrides = [];
+
+echo "\n=== v1.27.4 ITEM 2: Legacy protection survives maintenance window expiry ===\n";
+$resetMute();
+DB::table('devices')->where('device_id', $d1->device_id)->update(['disable_notify' => 1]);
+DB::table('devices')->where('device_id', $d2->device_id)->update(['disable_notify' => 1]);
+// d1: legacy row with both reasons, NO owned_by_status, maintenance end in the past!
+DB::table('nautobot_suppression_state')->insert([
+    'device_id' => $d1->device_id,
+    'manual_preexisting' => 0,
+    'reasons_json' => json_encode([
+        'nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Maintenance'],
+        'nautobot_maintenance' => ['since' => '2026-12-01T00:00:00Z', 'end' => '2026-12-01T04:00:00Z'],
+    ]),
+    'updated_at' => gmdate('Y-m-d H:i:s'),
+]);
+// d2: legacy row with ONLY nautobot_status (manual_preexisting=0) — must still unmute normally!
+DB::table('nautobot_suppression_state')->insert([
+    'device_id' => $d2->device_id,
+    'manual_preexisting' => 0,
+    'reasons_json' => json_encode([
+        'nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Planned'],
+    ]),
+    'updated_at' => gmdate('Y-m-d H:i:s'),
+]);
+$nbStatusOverrides = ['sw-alpha' => 'Active', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$out2a = Artisan::output();
+Artisan::call('nautobot:sync-maintenance', ['--expire-finished' => true]);
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$d1After2a = (int) Device::query()->find($d1->device_id)->disable_notify;
+$d2After2a = (int) Device::query()->find($d2->device_id)->disable_notify;
+$d1Row2a = DB::table('nautobot_suppression_state')->where('device_id', $d1->device_id)->first();
+$d1Reasons2a = $d1Row2a ? json_decode((string) $d1Row2a->reasons_json, true) : [];
+$check(
+    $d1After2a === 1
+    && $d2After2a === 0
+    && ! empty($d1Reasons2a['nautobot_status']['ownership_unknown'])
+    && ! isset($d1Reasons2a['nautobot_maintenance'])
+    && str_contains(strtolower($out2a), 'manual'),
+    'v1274-item2a: legacy both-reasons row stays muted after window expires (ownership_unknown persisted); status-only legacy row still unmutes',
+    "d1={$d1After2a} d2={$d2After2a} reasons=".json_encode($d1Reasons2a)
+);
+
+// After engineer unmutes d1, uncertainty clears and a new plugin mute works normally.
+DB::table('devices')->where('device_id', $d1->device_id)->update(['disable_notify' => 0]);
+$nbStatusOverrides = ['sw-alpha' => 'Active', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status');
+$nbStatusOverrides = ['sw-alpha' => 'Planned', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status');
+$nbStatusOverrides = ['sw-alpha' => 'Active', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$d1After2b = (int) Device::query()->find($d1->device_id)->disable_notify;
+// Also test JSON fallback path for clearReason(nautobot_maintenance) & pruneExpiredMaintenance().
+$tmpJson2 = sys_get_temp_dir().'/nb-leg-'.getmypid().'.json';
+@unlink($tmpJson2);
+file_put_contents($tmpJson2, json_encode(['devices' => [
+    '99' => [
+        'manual_preexisting' => false,
+        'reasons' => [
+            'nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Maintenance'],
+            'nautobot_maintenance' => ['since' => '2026-12-01T00:00:00Z', 'end' => '2026-12-01T04:00:00Z'],
+        ],
+    ],
+    '98' => [
+        'manual_preexisting' => false,
+        'reasons' => [
+            'nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Maintenance'],
+            'nautobot_maintenance' => ['since' => '2026-12-01T00:00:00Z', 'end' => gmdate('Y-m-d\TH:i:s\Z', time() + 3600)],
+        ],
+    ],
+]]));
+SuppressionStateStore::pruneExpiredMaintenance(null, $tmpJson2);
+SuppressionStateStore::clearReason(98, SuppressionStateStore::REASON_MAINTENANCE, $tmpJson2);
+$evalJson2 = SuppressionStateStore::evaluateClear(99, SuppressionStateStore::REASON_STATUS, $tmpJson2);
+$evalJson2b = SuppressionStateStore::evaluateClear(98, SuppressionStateStore::REASON_STATUS, $tmpJson2);
+@unlink($tmpJson2);
+$check(
+    $d1After2b === 0 && $evalJson2['should_unmute'] === false && $evalJson2b['should_unmute'] === false,
+    'v1274-item2b: engineer unmute clears ownership_unknown so new plugin mute works; JSON fallback also preserves uncertainty',
+    "d1After2b={$d1After2b} jsonPrune=".var_export($evalJson2['should_unmute'], true).' jsonClear='.var_export($evalJson2b['should_unmute'], true)
+);
+
+echo "\n=== v1.27.4 ITEM 3: Shared lock & both-order sync-status / sync-maintenance ===\n";
+$resetMute();
+// Hold the shared alert lock and verify sync-status waits then fails cleanly on timeout.
+$sharedLockName = defined(SuppressionStateStore::class.'::SHARED_ALERT_LOCK')
+    ? SuppressionStateStore::SHARED_ALERT_LOCK
+    : 'sync-alerts';
+$heldLock = SuppressionStateStore::acquireLock($sharedLockName);
+$prevWait = property_exists(SuppressionStateStore::class, 'sharedLockWaitSeconds')
+    ? SuppressionStateStore::$sharedLockWaitSeconds
+    : null;
+if ($prevWait !== null) {
+    SuppressionStateStore::$sharedLockWaitSeconds = 1;
+}
+$t0 = microtime(true);
+$lockExit = Artisan::call('nautobot:sync-status');
+$elapsedLock = microtime(true) - $t0;
+$lockOut = Artisan::output();
+if ($prevWait !== null) {
+    SuppressionStateStore::$sharedLockWaitSeconds = $prevWait;
+}
+SuppressionStateStore::releaseLock($heldLock);
+$check(
+    $prevWait !== null && $lockExit !== 0 && $elapsedLock >= 0.8 && str_contains(strtolower($lockOut), 'lock'),
+    'v1274-item3a: sync-status waits on shared alert lock and fails cleanly on timeout',
+    'hasProp='.var_export($prevWait !== null, true)." exit={$lockExit} elapsed=".round($elapsedLock, 2).'s out='.trim($lockOut)
+);
+
+// Order A: sync-status then sync-maintenance; Order B: sync-maintenance then sync-status.
+$resetMute();
+$nbStatusOverrides = ['sw-alpha' => 'Maintenance', 'sw-beta' => 'Maintenance'];
+Artisan::call('nautobot:sync-status');
+Artisan::call('nautobot:sync-maintenance', ['--hours' => 4]);
+$rowOrderA = DB::table('nautobot_suppression_state')->where('device_id', $d1->device_id)->first();
+$reasonsOrderA = $rowOrderA ? json_decode((string) $rowOrderA->reasons_json, true) : [];
+$nbStatusOverrides = ['sw-alpha' => 'Active', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$d1OrderA = (int) Device::query()->find($d1->device_id)->disable_notify;
+
+$resetMute();
+$nbStatusOverrides = ['sw-alpha' => 'Maintenance', 'sw-beta' => 'Maintenance'];
+Artisan::call('nautobot:sync-maintenance', ['--hours' => 4]);
+Artisan::call('nautobot:sync-status');
+$rowOrderB = DB::table('nautobot_suppression_state')->where('device_id', $d1->device_id)->first();
+$reasonsOrderB = $rowOrderB ? json_decode((string) $rowOrderB->reasons_json, true) : [];
+$nbStatusOverrides = ['sw-alpha' => 'Active', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$d1OrderB = (int) Device::query()->find($d1->device_id)->disable_notify;
+$check(
+    isset($reasonsOrderA['nautobot_status'], $reasonsOrderA['nautobot_maintenance'])
+    && ($reasonsOrderA['nautobot_status']['owned_by_status'] ?? false) === true
+    && $d1OrderA === 0
+    && isset($reasonsOrderB['nautobot_status'], $reasonsOrderB['nautobot_maintenance'])
+    && ($reasonsOrderB['nautobot_status']['owned_by_status'] ?? false) === true
+    && $d1OrderB === 0,
+    'v1274-item3b: sync-status and sync-maintenance in either order keep both reasons with owned_by_status=true and unmute on Active',
+    "d1A={$d1OrderA} d1B={$d1OrderB} rA=".json_encode($reasonsOrderA).' rB='.json_encode($reasonsOrderB)
+);
+
+echo "\n=== v1.27.4 ITEM 4: Muted devices missing from Nautobot, other status, and orphaned rows ===\n";
+$resetMute();
+$nbStatusOverrides = ['sw-alpha' => 'Planned', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status');
+DB::table('nautobot_suppression_state')->insert([
+    'device_id' => 999999,
+    'manual_preexisting' => 0,
+    'reasons_json' => json_encode(['nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Planned', 'owned_by_status' => true]]),
+    'updated_at' => gmdate('Y-m-d H:i:s'),
+]);
+// Remove sw-alpha from Nautobot inventory.
+$nbOmitDevices = ['sw-alpha'];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$out4Missing = Artisan::output();
+$d1StillMuted = (int) Device::query()->find($d1->device_id)->disable_notify;
+$orphanLeft = DB::table('nautobot_suppression_state')->where('device_id', 999999)->first();
+$check(
+    $d1StillMuted === 1
+    && str_contains($out4Missing, 'sw-alpha')
+    && str_contains($out4Missing, 'Missing from Nautobot: 1')
+    && $orphanLeft === null,
+    'v1274-item4a: plugin-muted device removed from Nautobot is warned & counted without unmuting; orphan row deleted',
+    "d1Muted={$d1StillMuted} orphan=".($orphanLeft ? 'yes' : 'deleted').' out='.trim($out4Missing)
+);
+
+// Truncated inventory (--force) must NOT warn about missing devices even when sw-alpha is absent; non-Active/non-mute status MUST warn & count.
+$nbOmitDevices = ['sw-alpha'];
+$nbForceTruncated = true;
+Artisan::call('nautobot:sync-status', ['--force' => true]);
+$out4Trunc = Artisan::output();
+$nbOmitDevices = [];
+$nbForceTruncated = false;
+$nbStatusOverrides = ['sw-alpha' => 'Review-Hold', 'sw-beta' => 'Active'];
+Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+$out4Other = Artisan::output();
+$d1OtherMuted = (int) Device::query()->find($d1->device_id)->disable_notify;
+$check(
+    str_contains($out4Trunc, 'Missing from Nautobot: 0')
+    && ! str_contains($out4Trunc, 'not matched in Nautobot')
+    && str_contains($out4Other, 'sw-alpha')
+    && str_contains($out4Other, 'Other status: 1')
+    && $d1OtherMuted === 1,
+    'v1274-item4b: truncated inventory (--force) skips missing warning; non-Active/non-mute status warns & counts without unmuting',
+    "d1Muted={$d1OtherMuted} truncOut=".trim($out4Trunc).' otherOut='.trim($out4Other)
+);
+$nbStatusOverrides = [];
+$nbOmitDevices = [];
+$nbForceTruncated = false;
 
 echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
 exit($failed > 0 ? 1 : 0);

@@ -89,3 +89,50 @@ jobs:
       - name: Run real LibreNMS HTTP Kernel, Migration & Artisan Integration Tests
         working-directory: librenms
         run: php "$GITHUB_WORKSPACE/plugin/tests/integration.php"
+
+  librenms-mariadb-integration:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_password
+          MYSQL_DATABASE: librenms_nautobot_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, xml, curl, gd, pdo_mysql, mysqli, zip, bcmath
+          coverage: none
+
+      - name: Shallow clone LibreNMS 26.9.0
+        run: git clone --depth 1 --branch "26.9.0" https://github.com/librenms/librenms.git librenms
+
+      - name: Install LibreNMS & Plugin via Composer path repository
+        working-directory: librenms
+        run: |
+          cp .env.example .env
+          php -r 'file_put_contents(".env", preg_replace("/^APP_KEY=.*$/m", "APP_KEY=base64:".base64_encode(random_bytes(32)), file_get_contents(".env")));'
+          printf "\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=librenms_nautobot_ci\nDB_USERNAME=root\nDB_PASSWORD=ci_root_password\nCACHE_STORE=array\nCACHE_DRIVER=array\nSESSION_DRIVER=file\nLIBRENMS_USER=%s\n" "$(id -un)" >> .env
+          composer config repositories.nautobot "{\"type\":\"path\",\"url\":\"$GITHUB_WORKSPACE/plugin\"}"
+          composer install --no-dev --no-interaction --prefer-dist --no-scripts
+          composer require community/librenms-nautobot:@dev --no-interaction --no-scripts --update-no-dev
+          php artisan package:discover --ansi
+
+      - name: Run real LibreNMS HTTP Kernel, Migration & Artisan Integration Tests (MariaDB 10.11)
+        working-directory: librenms
+        env:
+          NAUTOBOT_CI_ALLOW_MYSQL: '1'
+        run: php "$GITHUB_WORKSPACE/plugin/tests/integration.php"

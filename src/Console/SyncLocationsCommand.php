@@ -23,6 +23,8 @@ use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
  */
 final class SyncLocationsCommand extends Command
 {
+    private const SYNCED_ATTRIB = 'nautobot_synced_location';
+
     protected $signature = 'nautobot:sync-locations
         {--max-changes=50 : Safety cap on maximum location changes per run (abort if exceeded unless --force)}
         {--force : Override truncation, max-changes, and conflicting override_sysLocation guards}
@@ -98,6 +100,7 @@ final class SyncLocationsCommand extends Command
 
         // Phase 1: Plan real changes safely before mutating any device or location.
         $plan = [];
+        $adoptions = [];
         $skippedAmbiguous = 0;
         $skippedOverride = 0;
 
@@ -123,10 +126,27 @@ final class SyncLocationsCommand extends Command
             $currentLoc = $device->location;
             $currentLocName = trim((string) ($currentLoc->location ?? ''));
             $hasOverride = ! empty($device->override_sysLocation);
+            $storedLoc = trim((string) ($device->getAttrib(self::SYNCED_ATTRIB) ?? ''));
 
-            if ($hasOverride && $currentLocName !== '' && $currentLocName !== $locMeta['name'] && ! $force) {
+            if ($hasOverride) {
+                if ($storedLoc === '') {
+                    if ($currentLocName === $locMeta['name']) {
+                        // Adopt 1.27.3 plugin-synced devices that have not moved since without counting as a change.
+                        $adoptions[] = ['device' => $device, 'loc_name' => $locMeta['name']];
+                    } elseif (! $force) {
+                        $skippedOverride++;
+                        $this->warn("Skipping {$device->hostname}: override_sysLocation is already set to '{$currentLocName}' (Nautobot has '{$locMeta['name']}'). Re-run with --force to replace.");
+                        continue;
+                    }
+                } elseif ($currentLocName !== $storedLoc && ! $force) {
+                    $skippedOverride++;
+                    $this->warn("Skipping {$device->hostname}: override_sysLocation points to '{$currentLocName}' (plugin last synced '{$storedLoc}', Nautobot has '{$locMeta['name']}'). Re-run with --force to replace.");
+                    continue;
+                }
+            } elseif ($storedLoc !== '' && ! $force) {
+                // Engineer turned override_sysLocation back off after plugin set it: do not fight them.
                 $skippedOverride++;
-                $this->warn("Skipping {$device->hostname}: override_sysLocation is already set to '{$currentLocName}' (Nautobot has '{$locMeta['name']}'). Re-run with --force to replace.");
+                $this->warn("Skipping {$device->hostname}: override_sysLocation was turned off after plugin synced '{$storedLoc}'. Re-run with --force to re-enable.");
                 continue;
             }
 
@@ -155,7 +175,13 @@ final class SyncLocationsCommand extends Command
             return self::FAILURE;
         }
 
-        // Phase 2: Apply planned changes.
+        // Phase 2: Adopt matching 1.27.3 overrides (not counted as changes) and apply planned updates.
+        if (! $dryRun) {
+            foreach ($adoptions as $adopt) {
+                $adopt['device']->setAttrib(self::SYNCED_ATTRIB, $adopt['loc_name']);
+            }
+        }
+
         $changed = 0;
         foreach ($plan as $item) {
             $device = $item['device'];
@@ -180,6 +206,7 @@ final class SyncLocationsCommand extends Command
             $device->setLocation($lnmsLoc, false, true);
             $device->override_sysLocation = 1;
             $device->save();
+            $device->setAttrib(self::SYNCED_ATTRIB, $locMeta['name']);
 
             $this->info("Synced {$device->hostname} -> {$locMeta['name']}{$coordStr} (override_sysLocation=1)");
             $changed++;

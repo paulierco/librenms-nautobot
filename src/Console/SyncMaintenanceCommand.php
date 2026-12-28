@@ -42,16 +42,19 @@ final class SyncMaintenanceCommand extends Command
             return self::FAILURE;
         }
 
-        $lock = SuppressionStateStore::acquireLock('sync-maintenance');
+        $wait = SuppressionStateStore::$sharedLockWaitSeconds;
+        $lock = SuppressionStateStore::acquireLock(SuppressionStateStore::SHARED_ALERT_LOCK, null, $wait);
         if ($lock === null) {
-            $this->error('Another nautobot:sync-maintenance process is already running. Aborting.');
+            $this->error("Timed out after {$wait}s waiting for shared alert sync lock (".SuppressionStateStore::SHARED_ALERT_LOCK.'). Aborting.');
 
             return self::FAILURE;
         }
 
+        SuppressionStateStore::setSharedAlertLockHeld(true);
         try {
             return $this->runLocked($client);
         } finally {
+            SuppressionStateStore::setSharedAlertLockHeld(false);
             SuppressionStateStore::releaseLock($lock);
         }
     }

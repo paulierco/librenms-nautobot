@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.27.4 (2026-12-28)
+
+### Fixed (Bug Fixes Only)
+- **`sync-locations` Override Ownership (`nautobot_synced_location`):** Stores the synced location name in LibreNMS's existing `devices_attribs` table so future moves/renames in Nautobot update automatically without `--force`, adopts matching 1.27.3 overrides without counting them as changes, skips engineer overrides, and does not fight engineers who turned `override_sysLocation` off. `--dry-run` never writes the attribute.
+- **Persistent Legacy Uncertainty (`ownership_unknown`):** Removing `nautobot_maintenance` from a legacy row lacking `owned_by_status` (via `pruneExpiredMaintenance()` or `clearReason()`, in both SQL and JSON paths) now persists `ownership_unknown: true` inside `nautobot_status`. `recordMute()` preserves it, `computeClearOutcome()` refuses to unmute it, and it clears only when `disable_notify` is `0`.
+- **Shared Alert Sync Lock & Row-Level Transactions:** `nautobot:sync-status` and `nautobot:sync-maintenance` now share the `sync-alerts` lock (waiting up to 60s before failing non-zero on timeout), wrap read-change-write paths in `DB::transaction()` with `lockForUpdate()`, protect the JSON fallback via the same lock, and save `nautobot_suppression_state` and `disable_notify` in the same transaction in `sync-status`.
+- **Missing / Other-Status Muted Devices & Orphan Cleanup:** After a complete inventory (never truncated, even with `--force`), `nautobot:sync-status` warns per plugin-muted device not matched in Nautobot (deleted/renamed) and counts them in the summary without unmuting. Also warns and counts plugin-muted devices with statuses neither `Active` nor in the mute list, and deletes orphaned suppression rows whose LibreNMS device no longer exists.
+- **MariaDB 10.11 Integration CI:** Added a `librenms-mariadb-integration` CI job running `tests/integration.php` against `mariadb:10.11` with a strict safety guard (`NAUTOBOT_CI_ALLOW_MYSQL=1` and exact DB name `librenms_nautobot_ci`, never under `/opt/librenms`).
+
 ## v1.27.3 (2026-12-28)
 
 ### Fixed (Bug Fixes Only)

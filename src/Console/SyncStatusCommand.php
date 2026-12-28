@@ -6,8 +6,11 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 
 use App\Models\Device;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
+use RuntimeException;
+use Throwable;
 
 /**
  * Opt-in Artisan command that synchronizes Nautobot Device operational status
@@ -41,16 +44,19 @@ final class SyncStatusCommand extends Command
             return self::FAILURE;
         }
 
-        $lock = SuppressionStateStore::acquireLock('sync-status');
+        $wait = SuppressionStateStore::$sharedLockWaitSeconds;
+        $lock = SuppressionStateStore::acquireLock(SuppressionStateStore::SHARED_ALERT_LOCK, null, $wait);
         if ($lock === null) {
-            $this->error('Another nautobot:sync-status process is already running. Aborting to prevent concurrent mutations.');
+            $this->error("Timed out after {$wait}s waiting for shared alert sync lock (".SuppressionStateStore::SHARED_ALERT_LOCK.'). Aborting to prevent concurrent mutations.');
 
             return self::FAILURE;
         }
 
+        SuppressionStateStore::setSharedAlertLockHeld(true);
         try {
             return $this->runLocked($client);
         } finally {
+            SuppressionStateStore::setSharedAlertLockHeld(false);
             SuppressionStateStore::releaseLock($lock);
         }
     }
@@ -77,11 +83,20 @@ final class SyncStatusCommand extends Command
 
         // Phase 1: Plan all changes safely before mutating any device.
         $plan = [];
+        $matchedDeviceIds = [];
         $skippedAmbiguous = 0;
         $preservedManual = 0;
+        $missingCount = 0;
+        $otherStatusCount = 0;
         $skippedErrors = 0;
 
         if (! $dryRun) {
+            // Remove orphaned suppression rows whose LibreNMS device no longer exists.
+            foreach (SuppressionStateStore::allDeviceIds() as $trackedId) {
+                if (Device::query()->find($trackedId, ['device_id']) === null) {
+                    SuppressionStateStore::deleteDeviceRow($trackedId);
+                }
+            }
             SuppressionStateStore::pruneExpiredMaintenance();
             // Drop nautobot_status for any tracked device whose disable_notify is already 0
             // (covers devices unmuted by engineers regardless of current Nautobot status).
@@ -96,7 +111,7 @@ final class SyncStatusCommand extends Command
         foreach ($devRes['items'] as $nbDev) {
             $devName = trim((string) ($nbDev['name'] ?? ''));
             $status = trim((string) ($nbDev['status']['name'] ?? $nbDev['status']['label'] ?? ''));
-            if ($devName === '' || $status === '') {
+            if ($devName === '') {
                 continue;
             }
 
@@ -112,16 +127,33 @@ final class SyncStatusCommand extends Command
             }
 
             $deviceId = (int) $device->device_id;
+            $matchedDeviceIds[$deviceId] = true;
             $currentlyMuted = (bool) $device->disable_notify;
 
             // Drop nautobot_status before deciding whenever disable_notify is already 0.
-            if (! $currentlyMuted && ! $dryRun && in_array(SuppressionStateStore::REASON_STATUS, SuppressionStateStore::reasonsFor($deviceId), true)) {
+            $trackedReasons = SuppressionStateStore::reasonsFor($deviceId);
+            $hasStatusReason = in_array(SuppressionStateStore::REASON_STATUS, $trackedReasons, true);
+            if (! $currentlyMuted && ! $dryRun && $hasStatusReason) {
                 $dropped = SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_STATUS);
                 if (! empty($dropped['error'])) {
                     $this->error("Skipping {$device->hostname}: suppression store DB error ({$dropped['error_message']}). Leaving disable_notify unchanged.");
                     $skippedErrors++;
                     continue;
                 }
+                $hasStatusReason = false;
+            }
+
+            $statusLower = strtolower($status);
+            $isActive = $statusLower === 'active';
+            $isMuteStatus = in_array($statusLower, $muteStatuses, true);
+
+            if ($status === '' || (! $isActive && ! $isMuteStatus)) {
+                if ($hasStatusReason && $currentlyMuted) {
+                    $label = $status !== '' ? $status : '(empty)';
+                    $this->warn("Warning: {$device->hostname} (#{$deviceId}) has nautobot_status mute but Nautobot status is '{$label}' (neither Active nor in mute list). Leaving disable_notify unchanged.");
+                    $otherStatusCount++;
+                }
+                continue;
             }
 
             $action = self::decideAlertAction($status, $currentlyMuted, $muteStatuses, $unmuteActive);
@@ -136,7 +168,7 @@ final class SyncStatusCommand extends Command
                     continue;
                 }
                 if (! empty($eval['ambiguous_legacy'])) {
-                    $this->warn("Preserving mute on {$device->hostname} (#{$deviceId}): legacy row has both nautobot_status and nautobot_maintenance with unknown ownership. Review manually.");
+                    $this->warn("Preserving mute on {$device->hostname} (#{$deviceId}): legacy row has ambiguous ownership (manual review required).");
                     $preservedManual++;
                     continue;
                 }
@@ -145,7 +177,7 @@ final class SyncStatusCommand extends Command
                     continue;
                 }
                 $plan[] = ['action' => 'unmute', 'device' => $device, 'status' => $status, 'was_muted' => $currentlyMuted];
-            } elseif (in_array(strtolower($status), $muteStatuses, true) && $currentlyMuted) {
+            } elseif ($isMuteStatus && $currentlyMuted) {
                 // Already muted: record status reason if not present yet (manual_preexisting=true).
                 if (! $dryRun) {
                     $rec = SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, true, ['status' => $status]);
@@ -163,7 +195,7 @@ final class SyncStatusCommand extends Command
             return self::FAILURE;
         }
 
-        // Phase 2: Apply planned changes.
+        // Phase 2: Apply planned changes atomically (ownership row + disable_notify in the same transaction).
         $muted = 0;
         $unmuted = 0;
         foreach ($plan as $item) {
@@ -176,39 +208,68 @@ final class SyncStatusCommand extends Command
                     $this->line("DRY-RUN: would mute alerts on {$device->hostname} (Nautobot status: {$status})");
                     $muted++;
                 } else {
-                    $rec = SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, (bool) $item['was_muted'], ['status' => $status]);
-                    if (! empty($rec['error'])) {
-                        $this->error("Failed to record mute ownership for {$device->hostname}: {$rec['error_message']}. Leaving disable_notify unchanged.");
+                    try {
+                        DB::transaction(function () use ($deviceId, $device, $status, $item): void {
+                            $rec = SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, (bool) $item['was_muted'], ['status' => $status]);
+                            if (! empty($rec['error'])) {
+                                throw new RuntimeException((string) ($rec['error_message'] ?? 'suppression store DB error'));
+                            }
+                            $device->disable_notify = 1;
+                            $device->save();
+                        });
+                        $this->info("Muted alerts on {$device->hostname} (Nautobot status: {$status})");
+                        $muted++;
+                    } catch (Throwable $e) {
+                        $this->error("Failed to mute {$device->hostname}: {$e->getMessage()}. Leaving disable_notify unchanged.");
                         $skippedErrors++;
-                        continue;
                     }
-                    $device->disable_notify = 1;
-                    $device->save();
-                    $this->info("Muted alerts on {$device->hostname} (Nautobot status: {$status})");
-                    $muted++;
                 }
             } elseif ($item['action'] === 'unmute') {
                 if ($dryRun) {
                     $this->line("DRY-RUN: would unmute alerts on {$device->hostname} (Nautobot status: {$status})");
                     $unmuted++;
                 } else {
-                    $cleared = SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_STATUS);
-                    if (! empty($cleared['error'])) {
-                        $this->error("Failed to clear mute ownership for {$device->hostname}: {$cleared['error_message']}. Leaving disable_notify unchanged.");
+                    try {
+                        $didUnmute = false;
+                        DB::transaction(function () use ($deviceId, $device, &$didUnmute): void {
+                            $cleared = SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_STATUS);
+                            if (! empty($cleared['error'])) {
+                                throw new RuntimeException((string) ($cleared['error_message'] ?? 'suppression store DB error'));
+                            }
+                            if ($cleared['should_unmute']) {
+                                $device->disable_notify = 0;
+                                $device->save();
+                                $didUnmute = true;
+                            }
+                        });
+                        if ($didUnmute) {
+                            $this->info("Unmuted alerts on {$device->hostname} (Nautobot status: {$status})");
+                        }
+                        $unmuted++;
+                    } catch (Throwable $e) {
+                        $this->error("Failed to unmute {$device->hostname}: {$e->getMessage()}. Leaving disable_notify unchanged.");
                         $skippedErrors++;
-                        continue;
                     }
-                    if ($cleared['should_unmute']) {
-                        $device->disable_notify = 0;
-                        $device->save();
-                        $this->info("Unmuted alerts on {$device->hostname} (Nautobot status: {$status})");
-                    }
-                    $unmuted++;
                 }
             }
         }
 
-        $this->info("Done. Muted: {$muted}, Unmuted: {$unmuted}, Preserved (manual/other reason): {$preservedManual}, Skipped ambiguous: {$skippedAmbiguous}, Errors: {$skippedErrors}.");
+        // Only report missing devices after a COMPLETE inventory (never truncated, even with --force).
+        if (empty($devRes['truncated'])) {
+            foreach (SuppressionStateStore::deviceIdsWithReason(SuppressionStateStore::REASON_STATUS) as $trackedId) {
+                if (isset($matchedDeviceIds[$trackedId])) {
+                    continue;
+                }
+                $trackedDev = Device::query()->find($trackedId, ['device_id', 'hostname', 'disable_notify']);
+                if ($trackedDev === null) {
+                    continue;
+                }
+                $this->warn("Warning: {$trackedDev->hostname} (#{$trackedId}) has nautobot_status mute but was not matched in Nautobot inventory (deleted or renamed?). Leaving disable_notify unchanged.");
+                $missingCount++;
+            }
+        }
+
+        $this->info("Done. Muted: {$muted}, Unmuted: {$unmuted}, Preserved (manual/other reason): {$preservedManual}, Missing from Nautobot: {$missingCount}, Other status: {$otherStatusCount}, Skipped ambiguous: {$skippedAmbiguous}, Errors: {$skippedErrors}.");
 
         return $skippedErrors > 0 ? self::FAILURE : self::SUCCESS;
     }

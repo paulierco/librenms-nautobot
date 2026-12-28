@@ -27,7 +27,7 @@
 
 ---
 
-## Feature List (`v1.27.3`)
+## Feature List (`v1.27.4`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -82,7 +82,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.27.3
+./lnms plugin:add community/librenms-nautobot 1.27.4
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, run plugin database migrations (because `./lnms plugin:add` does not run migrations automatically), then clear Laravel caches:
@@ -185,13 +185,17 @@ php artisan nautobot:sync-cache --limit=250
 php artisan nautobot:sync-maintenance --hours=4 --expire-finished --max-changes=50 --dry-run
 
 # Sync Nautobot Locations & GPS coordinates into LibreNMS devices (for Geographic Map).
-# Turns on `override_sysLocation=1` via Device::setLocation() so SNMP discovery will not overwrite it.
-# To undo for a device: open Device -> Edit -> turn off "Override sysLocation" (or set override_sysLocation=0)
-# and run discovery. Conflicting existing overrides are skipped unless --force is given.
+# Turns on `override_sysLocation=1` via Device::setLocation() and records `nautobot_synced_location`
+# in LibreNMS `devices_attribs` so subsequent Nautobot moves/renames update automatically without --force.
+# To undo for a device: open Device -> Edit -> turn off "Override sysLocation" (override_sysLocation=0).
+# The plugin sees the stored attribute with override=0 and leaves it off unless --force is given.
+# (To have sync-locations manage the override again without --force, also delete the
+# `nautobot_synced_location` attribute.) Conflicting engineer overrides are skipped unless --force is given.
 php artisan nautobot:sync-locations --max-changes=50 --dry-run
 
 # Sync Nautobot Device operational statuses (Planned / Staged / Maintenance / Decommissioning / Offline)
 # into LibreNMS alert muting (disable_notify) — never unmutes manually muted devices.
+# Shares the `sync-alerts` lock with `nautobot:sync-maintenance` (waits up to 60s, exits non-zero on timeout).
 # Note: if a device is manually unmuted while still in a mute status, the next run mutes it again
 # and records a new plugin-owned mute. Limitation: if an engineer unmutes and mutes again between
 # two sync runs, the plugin cannot detect that transition.
