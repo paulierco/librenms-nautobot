@@ -147,7 +147,7 @@
                     </a>
                     <a href="{{ route('nautobot.spares') }}" class="nb-action-card">
                         <span class="nb-action-title">Spare Planning</span>
-                        <span class="nb-action-val">{{ count($fleet['sparePlan']['models'] ?? $fleet['spares']['models'] ?? []) }}</span>
+                        <span class="nb-action-val">{{ \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::countSpareModels($fleet['audit']['sparePlan'] ?? []) }}</span>
                         <span class="nb-action-sub">Hardware models &amp; EoL exposure →</span>
                     </a>
                 </div>

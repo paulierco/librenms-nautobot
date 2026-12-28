@@ -1521,6 +1521,20 @@ ok(is_file(__DIR__.'/../resources/views/device/tabs/partials/_styles.blade.php')
     && ! str_contains($settingsTpl, "value=\"{{ \$settings['api_token']"),
     'Blade partials, dedicated Firmware/CVE/Spares pages, readability bump, and api_token non-echo verified');
 
+// Spare planning: the plan is a flat list under audit.sparePlan, one row per region.
+$sparePlanRows = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildSpareEquipmentPlan([
+    ['device_type' => ['id' => 't1', 'model' => 'OS6860', 'manufacturer' => ['name' => 'Nokia']], 'location' => ['id' => 'l1'], 'status' => ['name' => 'Active']],
+    ['device_type' => ['id' => 't1', 'model' => 'OS6860', 'manufacturer' => ['name' => 'Nokia']], 'location' => ['id' => 'l2'], 'status' => ['name' => 'Staged']],
+    ['device_type' => ['id' => 't2', 'model' => 'CCR2004', 'manufacturer' => ['name' => 'MikroTik']], 'location' => ['id' => 'l1'], 'status' => ['name' => 'Active']],
+], ['l1' => ['region' => 'North'], 'l2' => ['region' => 'South']], ['t1' => true]);
+$sparesTpl = (string) file_get_contents(__DIR__.'/../resources/views/overview/spares.blade.php');
+ok(count($sparePlanRows) === 3
+    && \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::countSpareModels($sparePlanRows) === 2
+    && str_contains($sparesTpl, "\$fleet['audit']['sparePlan']")
+    && str_contains($sparesTpl, "'eol_flagged'")
+    && ! str_contains($ovTpl, "['spares']['models']"),
+    'Spare Planning page and counters read the real spare plan');
+
 // 18. v1.27.2 pure behavioral regression tests.
 // Item 6: TopologyHistoryStore::recordIfDiscovered skips unchanged last_discovered and counts only discovery cycles.
 $tmpTopo = tempnam(sys_get_temp_dir(), 'nb-topo-1272-');

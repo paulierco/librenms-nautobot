@@ -2,7 +2,7 @@
     $activeTab = $active ?? 'overview';
     $fwCount = count(array_filter($fleet['firmwareCampaign'] ?? [], static fn (array $r): bool => empty($r['approved'])));
     $cveCount = count($fleet['cveExposure'] ?? []);
-    $spareModels = count($fleet['sparePlan']['models'] ?? $fleet['spares']['models'] ?? []);
+    $spareModels = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::countSpareModels($fleet['audit']['sparePlan'] ?? []);
 @endphp
 <style>
     .nb-ov { --nb-border:#e2e8f0; --nb-card:#fff; --nb-muted:#5c6b80; --nb-ink:#1e293b; --nb-accent:#2563eb; --nb-bg:#f8fafc; font-size:13px; }
