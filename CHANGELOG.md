@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.28.0 (2026-12-29)
+
+### Changed
+- **UI Refresh (PR #3):** Consolidated all page styles into one shared stylesheet (`resources/views/partials/_styles.blade.php`) with light/dark color tokens, replacing the separate inline `<style>` blocks across the device tab, port tab, fleet pages, Settings, and API Health. Switched to underline tabs with synced `aria-selected`, quieter header with match-confidence pill, action-driven stat tile colors (zeros are no longer orange/red), soft labels and notices, neutral `code` chips, status stripe on device-tab table rows, and clearer empty/error states (with "Open Settings" for admins).
+
+### Fixed
+- **Spare Planning:** Fixed Spare Planning page and both counters reading a nonexistent key so regional plans, recommended spares, and shortages now display accurately.
+- **API Health — Installed Nautobot Apps:** Read installed apps from `nautobot-apps` (the key Nautobot sends) instead of `installed_apps`.
+
 ## v1.27.6 (2026-12-29)
 
 - New, shorter README. Details moved to `docs/`.
