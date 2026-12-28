@@ -128,8 +128,7 @@ final class NautobotDataService
     }
 
     /**
-     * Static convenience helper for LibreNMS Blade Alert Templates:
-     *   @php($nb = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::alertContextForDeviceId((int) $alert->device_id))
+     * Static convenience helper for LibreNMS Blade Alert Templates (call with `alert->device_id`).
      *
      * @return array{found:bool,device:string,location:string,rack:string,role:string,status:string,maintenance:string,golden_config:string,support_contract:string,responsible_contact:string,dependent_devices:int,nautobot_url:string,markdown:string,text:string}
      */
