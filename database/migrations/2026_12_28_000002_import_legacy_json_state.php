@@ -5,16 +5,18 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use LibreNMS\Plugins\Nautobot\Services\StateTableHelper;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 use LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore;
 
 /**
- * 1. Adds `nautobot_topology_meta` to track each device's `last_discovered` timestamp
- *    so `nautobot:record-topology` never counts repeated runs after a single missed discovery.
- * 2. Idempotently imports legacy JSON state files (`owned.json` and `device-*.json`) into
- *    the SQL tables created in 2026_12_28_000001, merging existing rows so JSON's
- *    `manual_preexisting` wins (repairing 1.27.0/1.27.1 upgrades that lost mute ownership).
- *    Renames each legacy file to `.migrated` only after a successful import.
+ * 1. Adds `nautobot_topology_meta` to track each device's `last_discovered` timestamp.
+ *    (Database errors creating this table still fail normally.)
+ * 2. Resets StateTableHelper's table-existence cache so a cached "table missing" result
+ *    from earlier in the same migration process cannot silently skip the import.
+ * 3. Safely imports legacy JSON state files (`owned.json` and `device-*.json`). File
+ *    read/parse/rename errors are logged and never abort `lnms migrate`. Admins can re-run
+ *    `php artisan nautobot:import-legacy-state` after repairing any bad file.
  */
 return new class () extends Migration
 {
@@ -28,6 +30,7 @@ return new class () extends Migration
             });
         }
 
+        StateTableHelper::resetCache();
         SuppressionStateStore::importLegacyJson();
         TopologyHistoryStore::importLegacyJson();
     }

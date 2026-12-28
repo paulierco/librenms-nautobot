@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.27.3 (2026-12-28)
+
+### Fixed (Bug Fixes Only)
+- **Mute Ownership Semantics:** `nautobot_maintenance` tracks AlertSchedule windows only and no longer establishes `disable_notify` ownership or blocks unmuting. `manual_preexisting` is now decided when `nautobot_status` is first added (not from an existing maintenance-only row). Every `sync-status` run (with or without `--unmute-active`) drops `nautobot_status` whenever `disable_notify` is already `0` (for any status) and prunes expired `nautobot_maintenance` entries. Legacy 1.27.x rows containing both reasons without `owned_by_status` are preserved (never auto-unmuted) with a warning logged. `--dry-run` never writes to `nautobot_suppression_state`.
+- **Non-Blocking Legacy Migration & Import Command:** Migration `2026_12_28_000002_import_legacy_json_state.php` now calls `StateTableHelper::resetCache()`, imports each file independently in a DB transaction with a SHA-256 marker (so repeat runs after failed renames never overwrite newer DB state), and logs rather than throws on unreadable/invalid/empty JSON or failed renames so `lnms migrate` cannot block LibreNMS core migrations. Added `php artisan nautobot:import-legacy-state` (exits non-zero if any file fails).
+- **`sync-locations` Persistence & Safety Guards:** Assigns via `Device::setLocation($location, false, true)` and sets `override_sysLocation=1` (keeping `fixed_coordinates=1` only when Nautobot provides coordinates), skips conflicting `override_sysLocation=1` unless `--force`, reuses shared `SyncStatusCommand::matchSingleDevice()`, adds lock / truncation abort / `--max-changes` / `--force`, and counts only actual changes.
+- **Topology `--limit` Count:** `RecordTopologyHistoryCommand` now counts only devices actually recorded against `--limit`, not devices skipped as unchanged.
+
 ## v1.27.2 (2026-12-28)
 
 ### Fixed (Bug Fixes & Security Hardening)

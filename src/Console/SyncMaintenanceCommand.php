@@ -84,12 +84,16 @@ final class SyncMaintenanceCommand extends Command
         $activeMaintIds = [];
         $skippedAmbiguous = 0;
 
+        if (! $dryRun) {
+            SuppressionStateStore::pruneExpiredMaintenance();
+        }
+
         foreach ($res['items'] as $nbDev) {
             $name = trim((string) ($nbDev['name'] ?? ''));
             if ($name === '') {
                 continue;
             }
-            $matched = self::matchSingleDevice($name);
+            $matched = SyncStatusCommand::matchSingleDevice($name);
             if ($matched['ambiguous']) {
                 $skippedAmbiguous++;
                 $this->warn("Skipping ambiguous Nautobot host '{$name}' (matched multiple LibreNMS devices).");
@@ -204,34 +208,5 @@ final class SyncMaintenanceCommand extends Command
             'now_sql' => gmdate('Y-m-d H:i:s', $nowTs),
             'end_label' => gmdate('Y-m-d H:i:s', $endTs),
         ];
-    }
-
-    /** @return array{device:?Device,ambiguous:bool} */
-    private static function matchSingleDevice(string $name): array
-    {
-        $exact = Device::query()
-            ->where('hostname', $name)
-            ->limit(2)
-            ->get(['device_id', 'hostname', 'disable_notify']);
-        if ($exact->count() === 1) {
-            return ['device' => $exact->first(), 'ambiguous' => false];
-        }
-        if ($exact->count() > 1) {
-            return ['device' => null, 'ambiguous' => true];
-        }
-
-        $broad = Device::query()
-            ->where('hostname', 'LIKE', $name.'.%')
-            ->orWhere('sysName', $name)
-            ->limit(2)
-            ->get(['device_id', 'hostname', 'disable_notify']);
-        if ($broad->count() === 1) {
-            return ['device' => $broad->first(), 'ambiguous' => false];
-        }
-        if ($broad->count() > 1) {
-            return ['device' => null, 'ambiguous' => true];
-        }
-
-        return ['device' => null, 'ambiguous' => false];
     }
 }

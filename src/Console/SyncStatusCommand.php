@@ -81,6 +81,18 @@ final class SyncStatusCommand extends Command
         $preservedManual = 0;
         $skippedErrors = 0;
 
+        if (! $dryRun) {
+            SuppressionStateStore::pruneExpiredMaintenance();
+            // Drop nautobot_status for any tracked device whose disable_notify is already 0
+            // (covers devices unmuted by engineers regardless of current Nautobot status).
+            foreach (SuppressionStateStore::deviceIdsWithReason(SuppressionStateStore::REASON_STATUS) as $trackedId) {
+                $trackedDev = Device::query()->find($trackedId, ['device_id', 'disable_notify']);
+                if ($trackedDev !== null && ! (bool) $trackedDev->disable_notify) {
+                    SuppressionStateStore::clearReason($trackedId, SuppressionStateStore::REASON_STATUS);
+                }
+            }
+        }
+
         foreach ($devRes['items'] as $nbDev) {
             $devName = trim((string) ($nbDev['name'] ?? ''));
             $status = trim((string) ($nbDev['status']['name'] ?? $nbDev['status']['label'] ?? ''));
@@ -101,6 +113,17 @@ final class SyncStatusCommand extends Command
 
             $deviceId = (int) $device->device_id;
             $currentlyMuted = (bool) $device->disable_notify;
+
+            // Drop nautobot_status before deciding whenever disable_notify is already 0.
+            if (! $currentlyMuted && ! $dryRun && in_array(SuppressionStateStore::REASON_STATUS, SuppressionStateStore::reasonsFor($deviceId), true)) {
+                $dropped = SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_STATUS);
+                if (! empty($dropped['error'])) {
+                    $this->error("Skipping {$device->hostname}: suppression store DB error ({$dropped['error_message']}). Leaving disable_notify unchanged.");
+                    $skippedErrors++;
+                    continue;
+                }
+            }
+
             $action = self::decideAlertAction($status, $currentlyMuted, $muteStatuses, $unmuteActive);
 
             if ($action === 'mute') {
@@ -112,13 +135,18 @@ final class SyncStatusCommand extends Command
                     $skippedErrors++;
                     continue;
                 }
+                if (! empty($eval['ambiguous_legacy'])) {
+                    $this->warn("Preserving mute on {$device->hostname} (#{$deviceId}): legacy row has both nautobot_status and nautobot_maintenance with unknown ownership. Review manually.");
+                    $preservedManual++;
+                    continue;
+                }
                 if (! $eval['should_unmute']) {
                     $preservedManual++;
                     continue;
                 }
                 $plan[] = ['action' => 'unmute', 'device' => $device, 'status' => $status, 'was_muted' => $currentlyMuted];
             } elseif (in_array(strtolower($status), $muteStatuses, true) && $currentlyMuted) {
-                // Already muted: record status reason (preserving manual_preexisting if not owned).
+                // Already muted: record status reason if not present yet (manual_preexisting=true).
                 if (! $dryRun) {
                     $rec = SuppressionStateStore::recordMute($deviceId, SuppressionStateStore::REASON_STATUS, true, ['status' => $status]);
                     if (! empty($rec['error'])) {
@@ -187,15 +215,17 @@ final class SyncStatusCommand extends Command
 
     /**
      * Match a Nautobot device name to a single unambiguous LibreNMS Device.
+     * Shared across sync commands (`sync-status`, `sync-maintenance`, `sync-locations`).
      *
+     * @param list<string> $columns
      * @return array{device:?Device,ambiguous:bool}
      */
-    private static function matchSingleDevice(string $devName): array
+    public static function matchSingleDevice(string $devName, array $columns = ['device_id', 'hostname', 'disable_notify']): array
     {
         $exact = Device::query()
             ->where('hostname', $devName)
             ->limit(2)
-            ->get(['device_id', 'hostname', 'disable_notify']);
+            ->get($columns);
         if ($exact->count() === 1) {
             return ['device' => $exact->first(), 'ambiguous' => false];
         }
@@ -207,7 +237,7 @@ final class SyncStatusCommand extends Command
             ->where('hostname', 'LIKE', $devName.'.%')
             ->orWhere('sysName', $devName)
             ->limit(2)
-            ->get(['device_id', 'hostname', 'disable_notify']);
+            ->get($columns);
         if ($broad->count() === 1) {
             return ['device' => $broad->first(), 'ambiguous' => false];
         }

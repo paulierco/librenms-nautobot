@@ -10,6 +10,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\Nautobot\Console\ImportLegacyStateCommand;
 use LibreNMS\Plugins\Nautobot\Console\RecordTopologyHistoryCommand;
 use LibreNMS\Plugins\Nautobot\Console\SyncCacheCommand;
 use LibreNMS\Plugins\Nautobot\Console\SyncLocationsCommand;
@@ -23,7 +24,7 @@ use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
 final class NautobotServiceProvider extends ServiceProvider
 {
     public const NAME = 'nautobot';
-    public const VERSION = '1.27.2';
+    public const VERSION = '1.27.3';
 
     public function register(): void
     {
@@ -61,6 +62,7 @@ final class NautobotServiceProvider extends ServiceProvider
                 SyncStatusCommand::class,
                 SyncCacheCommand::class,
                 RecordTopologyHistoryCommand::class,
+                ImportLegacyStateCommand::class,
             ]);
         }
     }

@@ -4,18 +4,28 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Console;
 
-use App\Models\Device;
 use App\Models\Location;
 use Illuminate\Console\Command;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
+use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 
 /**
  * Opt-in Artisan command that synchronizes Nautobot Locations (and GPS lat/lng coordinates)
- * into LibreNMS `locations` and updates matched LibreNMS devices' `location_id`.
+ * into LibreNMS `locations` and assigns them to matched devices via `Device::setLocation()`
+ * with `override_sysLocation=1` so LibreNMS discovery does not overwrite them with SNMP values.
+ *
+ * Safety guards:
+ * - Exclusive concurrency lock (prevents overlapping runs).
+ * - Aborts on incomplete/truncated Nautobot inventory (unless --force).
+ * - Plan-before-apply with --max-changes safety cap (unless --force).
+ * - Reuses SyncStatusCommand::matchSingleDevice() and skips ambiguous hostnames.
+ * - Skips devices where override_sysLocation=1 already points to a different location (unless --force).
  */
 final class SyncLocationsCommand extends Command
 {
     protected $signature = 'nautobot:sync-locations
+        {--max-changes=50 : Safety cap on maximum location changes per run (abort if exceeded unless --force)}
+        {--force : Override truncation, max-changes, and conflicting override_sysLocation guards}
         {--dry-run : Preview location & GPS updates without writing to the LibreNMS database}';
 
     protected $description = 'Sync Nautobot Locations and GPS coordinates into LibreNMS devices';
@@ -28,10 +38,34 @@ final class SyncLocationsCommand extends Command
             return self::FAILURE;
         }
 
+        $lock = SuppressionStateStore::acquireLock('sync-locations');
+        if ($lock === null) {
+            $this->error('Another nautobot:sync-locations process is already running. Aborting.');
+
+            return self::FAILURE;
+        }
+
+        try {
+            return $this->runLocked($client);
+        } finally {
+            SuppressionStateStore::releaseLock($lock);
+        }
+    }
+
+    private function runLocked(NautobotClient $client): int
+    {
         $dryRun = (bool) $this->option('dry-run');
+        $force = (bool) $this->option('force');
+        $maxChanges = max(1, (int) $this->option('max-changes'));
+
         $locRes = $client->listAll('/api/dcim/locations/', ['limit' => 250], 20, 5000);
         if (! $locRes['available']) {
             $this->error('Unable to query Nautobot locations: '.($locRes['error'] ?? 'unknown error'));
+
+            return self::FAILURE;
+        }
+        if (! empty($locRes['truncated']) && ! $force) {
+            $this->error("Safety abort: Nautobot location list was truncated ({$locRes['count']} total, fetched ".count($locRes['items']).'). Re-run with --force to override.');
 
             return self::FAILURE;
         }
@@ -56,11 +90,17 @@ final class SyncLocationsCommand extends Command
 
             return self::FAILURE;
         }
-        if (! empty($devRes['truncated'])) {
-            $this->warn("Warning: Nautobot device list was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).').');
+        if (! empty($devRes['truncated']) && ! $force) {
+            $this->error("Safety abort: Nautobot device inventory was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).'). Re-run with --force to override.');
+
+            return self::FAILURE;
         }
 
-        $updated = 0;
+        // Phase 1: Plan real changes safely before mutating any device or location.
+        $plan = [];
+        $skippedAmbiguous = 0;
+        $skippedOverride = 0;
+
         foreach ($devRes['items'] as $nbDev) {
             $devName = trim((string) ($nbDev['name'] ?? ''));
             $locId = (string) ($nbDev['location']['id'] ?? '');
@@ -68,44 +108,84 @@ final class SyncLocationsCommand extends Command
                 continue;
             }
 
-            $device = Device::query()
-                ->where('hostname', $devName)
-                ->orWhere('hostname', 'LIKE', $devName.'.%')
-                ->orWhere('sysName', $devName)
-                ->first(['device_id', 'hostname', 'location_id']);
-
+            $matched = SyncStatusCommand::matchSingleDevice($devName, ['device_id', 'hostname', 'location_id', 'override_sysLocation']);
+            if ($matched['ambiguous']) {
+                $skippedAmbiguous++;
+                $this->warn("Skipping ambiguous Nautobot host '{$devName}' (matched multiple LibreNMS devices).");
+                continue;
+            }
+            $device = $matched['device'];
             if ($device === null) {
                 continue;
             }
 
             $locMeta = $nbLocationsById[$locId];
-            $coordStr = ($locMeta['lat'] !== null && $locMeta['lng'] !== null)
-                ? " ({$locMeta['lat']}, {$locMeta['lng']})"
-                : '';
+            $currentLoc = $device->location;
+            $currentLocName = trim((string) ($currentLoc->location ?? ''));
+            $hasOverride = ! empty($device->override_sysLocation);
+
+            if ($hasOverride && $currentLocName !== '' && $currentLocName !== $locMeta['name'] && ! $force) {
+                $skippedOverride++;
+                $this->warn("Skipping {$device->hostname}: override_sysLocation is already set to '{$currentLocName}' (Nautobot has '{$locMeta['name']}'). Re-run with --force to replace.");
+                continue;
+            }
+
+            $existingLoc = Location::query()->where('location', $locMeta['name'])->first();
+            $hasCoords = $locMeta['lat'] !== null && $locMeta['lng'] !== null;
+            $coordsDiffer = $hasCoords && (
+                $existingLoc === null
+                || $existingLoc->lat === null
+                || $existingLoc->lng === null
+                || (float) $existingLoc->lat !== $locMeta['lat']
+                || (float) $existingLoc->lng !== $locMeta['lng']
+                || empty($existingLoc->fixed_coordinates)
+            );
+            $deviceNeedsChange = ($currentLocName !== $locMeta['name']) || ! $hasOverride;
+
+            if (! $deviceNeedsChange && ! $coordsDiffer) {
+                continue;
+            }
+
+            $plan[] = ['device' => $device, 'loc' => $locMeta];
+        }
+
+        if (count($plan) > $maxChanges && ! $force) {
+            $this->error('Safety abort: planned '.count($plan)." location change(s), which exceeds --max-changes={$maxChanges}. Review with --dry-run or pass --force.");
+
+            return self::FAILURE;
+        }
+
+        // Phase 2: Apply planned changes.
+        $changed = 0;
+        foreach ($plan as $item) {
+            $device = $item['device'];
+            $locMeta = $item['loc'];
+            $hasCoords = $locMeta['lat'] !== null && $locMeta['lng'] !== null;
+            $coordStr = $hasCoords ? " ({$locMeta['lat']}, {$locMeta['lng']})" : '';
 
             if ($dryRun) {
-                $this->line("DRY-RUN: would assign {$device->hostname} -> {$locMeta['name']}{$coordStr}");
-                $updated++;
+                $this->line("DRY-RUN: would assign {$device->hostname} -> {$locMeta['name']}{$coordStr} (override_sysLocation=1)");
+                $changed++;
                 continue;
             }
 
             $lnmsLoc = Location::query()->firstOrNew(['location' => $locMeta['name']]);
-            if ($locMeta['lat'] !== null && $locMeta['lng'] !== null) {
+            if ($hasCoords) {
                 $lnmsLoc->lat = $locMeta['lat'];
                 $lnmsLoc->lng = $locMeta['lng'];
                 $lnmsLoc->fixed_coordinates = 1;
             }
             $lnmsLoc->save();
 
-            if ((int) $device->location_id !== (int) $lnmsLoc->id) {
-                $device->location_id = $lnmsLoc->id;
-                $device->save();
-            }
-            $this->info("Synced {$device->hostname} -> {$locMeta['name']}{$coordStr}");
-            $updated++;
+            $device->setLocation($lnmsLoc, false, true);
+            $device->override_sysLocation = 1;
+            $device->save();
+
+            $this->info("Synced {$device->hostname} -> {$locMeta['name']}{$coordStr} (override_sysLocation=1)");
+            $changed++;
         }
 
-        $this->info("Done. {$updated} device(s) processed.");
+        $this->info("Done. Changed: {$changed}, Skipped override: {$skippedOverride}, Skipped ambiguous: {$skippedAmbiguous}.");
 
         return self::SUCCESS;
     }

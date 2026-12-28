@@ -53,17 +53,17 @@ final class RecordTopologyHistoryCommand extends Command
                 $query->where('device_id', $singleId);
             }
 
-            $processed = 0;
+            $recorded = 0;
             $skippedUnchanged = 0;
             $failed = 0;
             $eventsTotal = 0;
             $stop = false;
 
             $query->select(['device_id', 'hostname', 'last_discovered'])->chunkById(200, function ($devices) use (
-                &$processed, &$skippedUnchanged, &$failed, &$eventsTotal, &$stop, $dryRun, $limit
+                &$recorded, &$skippedUnchanged, &$failed, &$eventsTotal, &$stop, $dryRun, $limit
             ): bool {
                 foreach ($devices as $dev) {
-                    if ($limit > 0 && $processed >= $limit) {
+                    if ($limit > 0 && $recorded >= $limit) {
                         $stop = true;
 
                         return false;
@@ -84,27 +84,28 @@ final class RecordTopologyHistoryCommand extends Command
 
                     if ($dryRun) {
                         $this->line(sprintf('[dry-run] device #%d (%s, last_discovered=%s): %d active link(s)', $deviceId, (string) ($dev->hostname ?? ''), $lastDisc ?: 'never', count($links)));
+                        $recorded++;
                     } else {
                         $res = TopologyHistoryStore::recordIfDiscovered($deviceId, $links, $lastDisc);
                         if (! empty($res['skipped'])) {
                             $skippedUnchanged++;
                         } else {
                             $eventsTotal += count($res['events']);
+                            $recorded++;
                         }
                     }
-                    $processed++;
                 }
 
                 return ! $stop;
             }, 'device_id');
 
             if (! $dryRun) {
-                ApiMetricsStore::recordSync('topology_history', $processed, $failed === 0);
+                ApiMetricsStore::recordSync('topology_history', $recorded, $failed === 0);
             }
 
             $this->info(sprintf(
-                'Processed %d device(s), skipped %d unchanged, failed %d%s.',
-                $processed,
+                'Recorded %d device(s), skipped %d unchanged, failed %d%s.',
+                $recorded,
                 $skippedUnchanged,
                 $failed,
                 $dryRun ? ' (dry-run)' : ' (stored '.$eventsTotal.' total event entries)'

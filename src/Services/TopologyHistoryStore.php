@@ -217,24 +217,25 @@ final class TopologyHistoryStore
     }
 
     /**
-     * Idempotently import legacy `storage/app/nautobot-topology/device-*.json` files into SQL tables.
-     * Renames each imported file to `.migrated` only after a successful DB import.
+     * Safely and idempotently import legacy `storage/app/nautobot-topology/device-*.json` files.
+     * Handles each file independently in its own DB transaction, never throws on file errors,
+     * and records a SHA-256 marker in `nautobot_api_metrics` so a repeat run after a failed
+     * rename never overwrites newer database state.
      *
-     * @return array{files:int,events_imported:int}
+     * @return array{files:int,events_imported:int,failed:int,errors:list<string>}
      */
     public static function importLegacyJson(?string $dirOverride = null): array
     {
+        $out = ['files' => 0, 'events_imported' => 0, 'failed' => 0, 'errors' => []];
         if (! self::useDb()) {
-            return ['files' => 0, 'events_imported' => 0];
+            return $out;
         }
         $dir = $dirOverride ?? self::storageDir();
         if ($dir === null || ! is_dir($dir)) {
-            return ['files' => 0, 'events_imported' => 0];
+            return $out;
         }
 
         $files = glob(rtrim($dir, '/').'/device-*.json') ?: [];
-        $migratedFiles = 0;
-        $eventsImported = 0;
         $nowSql = gmdate('Y-m-d H:i:s');
 
         foreach ($files as $file) {
@@ -245,76 +246,144 @@ final class TopologyHistoryStore
             if ($deviceId <= 0) {
                 continue;
             }
+
             $raw = @file_get_contents($file);
             if (! is_string($raw)) {
-                throw new RuntimeException('Unable to read legacy topology file: '.$file);
+                $msg = 'Unable to read legacy topology file: '.$file;
+                self::logImportError($file, $msg);
+                $out['failed']++;
+                $out['errors'][] = $msg;
+                continue;
             }
             $decoded = json_decode($raw, true);
-            if (! is_array($decoded)) {
-                throw new RuntimeException('Invalid legacy topology JSON in '.$file);
+            if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+                $msg = 'Invalid legacy topology JSON in '.$file;
+                self::logImportError($file, $msg);
+                $out['failed']++;
+                $out['errors'][] = $msg;
+                continue;
             }
 
-            $state = is_array($decoded['state'] ?? null) ? $decoded['state'] : [];
-            foreach ($state as $port => $st) {
-                $portStr = trim((string) $port);
-                if ($portStr === '' || ! is_array($st)) {
-                    continue;
-                }
-                DB::table(self::STATE_TABLE)->updateOrInsert(
-                    ['device_id' => $deviceId, 'local_port' => substr($portStr, 0, 191)],
-                    [
-                        'peer' => substr((string) ($st['peer'] ?? ''), 0, 255),
-                        'miss_count' => (int) ($st['miss_count'] ?? 0),
-                        'disappeared' => ! empty($st['disappeared']) ? 1 : 0,
-                        'updated_at' => $nowSql,
-                    ]
-                );
+            $markerKey = 'legacy_topo_d'.$deviceId;
+            $hash = hash('sha256', $raw);
+            if (self::readImportMarker($markerKey) === $hash) {
+                continue;
             }
 
-            $events = is_array($decoded['events'] ?? null) ? array_reverse($decoded['events']) : [];
-            foreach ($events as $ev) {
-                if (! is_array($ev)) {
-                    continue;
-                }
-                $evDate = substr((string) ($ev['date'] ?? ''), 0, 32);
-                $evPort = substr((string) ($ev['local_port'] ?? ''), 0, 191);
-                $evRemote = substr((string) ($ev['remote'] ?? ''), 0, 255);
-                $evType = substr((string) ($ev['event'] ?? ''), 0, 64);
+            try {
+                $fileEvents = 0;
+                DB::transaction(function () use ($decoded, $deviceId, $nowSql, $markerKey, $hash, &$fileEvents): void {
+                    $state = is_array($decoded['state'] ?? null) ? $decoded['state'] : [];
+                    foreach ($state as $port => $st) {
+                        $portStr = trim((string) $port);
+                        if ($portStr === '' || ! is_array($st)) {
+                            continue;
+                        }
+                        DB::table(self::STATE_TABLE)->updateOrInsert(
+                            ['device_id' => $deviceId, 'local_port' => substr($portStr, 0, 191)],
+                            [
+                                'peer' => substr((string) ($st['peer'] ?? ''), 0, 255),
+                                'miss_count' => (int) ($st['miss_count'] ?? 0),
+                                'disappeared' => ! empty($st['disappeared']) ? 1 : 0,
+                                'updated_at' => $nowSql,
+                            ]
+                        );
+                    }
 
-                $exists = DB::table(self::EVENTS_TABLE)
-                    ->where('device_id', $deviceId)
-                    ->where('event_date', $evDate)
-                    ->where('local_port', $evPort)
-                    ->where('remote', $evRemote)
-                    ->where('event_type', $evType)
-                    ->exists();
-                if (! $exists) {
-                    DB::table(self::EVENTS_TABLE)->insert([
-                        'device_id' => $deviceId,
-                        'event_date' => $evDate,
-                        'local_port' => $evPort,
-                        'remote' => $evRemote,
-                        'event_type' => $evType,
-                        'created_at' => $nowSql,
-                    ]);
-                    $eventsImported++;
-                }
+                    $events = is_array($decoded['events'] ?? null) ? array_reverse($decoded['events']) : [];
+                    foreach ($events as $ev) {
+                        if (! is_array($ev)) {
+                            continue;
+                        }
+                        $evDate = substr((string) ($ev['date'] ?? ''), 0, 32);
+                        $evPort = substr((string) ($ev['local_port'] ?? ''), 0, 191);
+                        $evRemote = substr((string) ($ev['remote'] ?? ''), 0, 255);
+                        $evType = substr((string) ($ev['event'] ?? ''), 0, 64);
+
+                        $exists = DB::table(self::EVENTS_TABLE)
+                            ->where('device_id', $deviceId)
+                            ->where('event_date', $evDate)
+                            ->where('local_port', $evPort)
+                            ->where('remote', $evRemote)
+                            ->where('event_type', $evType)
+                            ->exists();
+                        if (! $exists) {
+                            DB::table(self::EVENTS_TABLE)->insert([
+                                'device_id' => $deviceId,
+                                'event_date' => $evDate,
+                                'local_port' => $evPort,
+                                'remote' => $evRemote,
+                                'event_type' => $evType,
+                                'created_at' => $nowSql,
+                            ]);
+                            $fileEvents++;
+                        }
+                    }
+
+                    if (! empty($decoded['last_discovered']) && StateTableHelper::hasTable(self::META_TABLE)) {
+                        DB::table(self::META_TABLE)->updateOrInsert(
+                            ['device_id' => $deviceId],
+                            ['last_discovered' => substr(trim((string) $decoded['last_discovered']), 0, 64), 'updated_at' => $nowSql]
+                        );
+                    }
+
+                    self::writeImportMarker($markerKey, $hash, $nowSql);
+                });
+                $out['events_imported'] += $fileEvents;
+            } catch (Throwable $e) {
+                $msg = 'DB import failed for '.$file.': '.$e->getMessage();
+                self::logImportError($file, $msg);
+                $out['failed']++;
+                $out['errors'][] = $msg;
+                continue;
             }
 
-            if (! empty($decoded['last_discovered']) && StateTableHelper::hasTable(self::META_TABLE)) {
-                DB::table(self::META_TABLE)->updateOrInsert(
-                    ['device_id' => $deviceId],
-                    ['last_discovered' => substr(trim((string) $decoded['last_discovered']), 0, 64), 'updated_at' => $nowSql]
-                );
+            if (@rename($file, $file.'.migrated')) {
+                $out['files']++;
+            } else {
+                $msg = 'Imported legacy topology state, but failed to rename '.$file.' to .migrated';
+                self::logImportError($file, $msg);
+                $out['failed']++;
+                $out['errors'][] = $msg;
             }
-
-            if (! @rename($file, $file.'.migrated')) {
-                throw new RuntimeException('Imported legacy topology state, but failed to rename '.$file.' to .migrated');
-            }
-            $migratedFiles++;
         }
 
-        return ['files' => $migratedFiles, 'events_imported' => $eventsImported];
+        return $out;
+    }
+
+    private static function readImportMarker(string $key): ?string
+    {
+        if (! StateTableHelper::hasTable('nautobot_api_metrics')) {
+            return null;
+        }
+        try {
+            $val = DB::table('nautobot_api_metrics')->where('metric_key', $key)->value('text_val');
+
+            return is_string($val) && $val !== '' ? $val : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private static function writeImportMarker(string $key, string $value, string $nowSql): void
+    {
+        if (! StateTableHelper::hasTable('nautobot_api_metrics')) {
+            return;
+        }
+        DB::table('nautobot_api_metrics')->updateOrInsert(
+            ['metric_key' => $key],
+            ['int_val' => 0, 'text_val' => substr($value, 0, 255), 'updated_at' => $nowSql]
+        );
+    }
+
+    private static function logImportError(string $path, string $msg): void
+    {
+        if (class_exists(Log::class)) {
+            try {
+                Log::error('Nautobot legacy topology import error', ['path' => $path, 'error' => $msg]);
+            } catch (Throwable) {
+            }
+        }
     }
 
     private static function readLastDiscovered(int $deviceId, ?string $pathOverride = null): ?string
