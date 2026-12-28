@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.27.5 (2026-12-28)
+
+### Fixed (Bug Fixes Only)
+- **Lock Error Reporting:** `SuppressionStateStore::acquireLock()` now distinguishes `'busy'` locks from unopenable lock directories/files (`'io'`) and records the lock path (`lastLockErrorKind()`, `lastLockPath()`, `formatLockFailure()`). Unopenable locks now fail immediately with the lock path and an owner/permissions hint (exiting non-zero across `sync-status`, `sync-maintenance`, `sync-locations`, `sync-cache`, `record-topology`, and `withJsonLock()`), while busy locks continue to wait/timeout or skip as before.
+- **Ambiguous Muted Devices:** `SyncStatusCommand::matchSingleDevice()` removes `limit(2)` and returns all `candidate_ids` when ambiguous. `sync-status` excludes ambiguous candidates from the `"Missing from Nautobot"` report and names any plugin-muted candidates in the ambiguous warning while leaving `disable_notify` unchanged.
+
 ## v1.27.4 (2026-12-28)
 
 ### Fixed (Bug Fixes Only)
