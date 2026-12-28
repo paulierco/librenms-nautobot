@@ -79,7 +79,7 @@ jobs:
         run: |
           cp .env.example .env
           php -r 'file_put_contents(".env", preg_replace("/^APP_KEY=.*$/m", "APP_KEY=base64:".base64_encode(random_bytes(32)), file_get_contents(".env")));'
-          printf "\nDB_CONNECTION=sqlite\nDB_DATABASE=%s/librenms/ci.sqlite\nCACHE_STORE=array\nCACHE_DRIVER=array\nSESSION_DRIVER=file\n" "$GITHUB_WORKSPACE" >> .env
+          printf "\nDB_CONNECTION=sqlite\nDB_DATABASE=%s/librenms/ci.sqlite\nCACHE_STORE=array\nCACHE_DRIVER=array\nSESSION_DRIVER=file\nLIBRENMS_USER=%s\n" "$GITHUB_WORKSPACE" "$(id -un)" >> .env
           touch ci.sqlite
           composer config repositories.nautobot "{\"type\":\"path\",\"url\":\"$GITHUB_WORKSPACE/plugin\"}"
           composer install --no-dev --no-interaction --prefer-dist --no-scripts
