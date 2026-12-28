@@ -40,6 +40,7 @@ final class SettingsStore
             'webhook_secret' => trim((string) config('nautobot.webhook_secret', '')),
             'api_token' => trim((string) config('nautobot.api_token', '')),
             'ownership_matrix' => (string) config('nautobot.ownership_matrix', ''),
+            'status_matrix' => (string) config('nautobot.status_matrix', ''),
             'doc_weights' => (string) config('nautobot.doc_weights', ''),
             'timeout' => (int) config('nautobot.timeout', 8),
             'cache_ttl' => (int) config('nautobot.cache_ttl', 60),

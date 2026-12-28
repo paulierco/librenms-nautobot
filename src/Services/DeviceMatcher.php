@@ -4,12 +4,18 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Services;
 
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
 /**
  * Resolves a LibreNMS Device to its matching Nautobot 2.x/3.x Device record
  * and normalizes physical/operational fields + Intent-vs-Live drift checks.
  */
 final class DeviceMatcher
 {
+    /** @var array{raw:string,matrix:array<string,string>}|null */
+    private static ?array $statusMatrixMemo = null;
+
     public function __construct(private readonly NautobotClient $client)
     {
     }
@@ -750,18 +756,44 @@ final class DeviceMatcher
         if ($raw === '') {
             return self::DEFAULT_STATUS_MATRIX;
         }
-        $decoded = json_decode($raw, true);
-        if (! is_array($decoded)) {
-            return self::DEFAULT_STATUS_MATRIX;
-        }
-        $merged = self::DEFAULT_STATUS_MATRIX;
-        foreach ($decoded as $k => $v) {
-            if (is_string($k) && is_string($v)) {
-                $merged[strtolower(trim($k))] = strtolower(trim($v));
-            }
+        // Called once per device, so parse (and log problems) only when the value changes.
+        if (self::$statusMatrixMemo !== null && self::$statusMatrixMemo['raw'] === $raw) {
+            return self::$statusMatrixMemo['matrix'];
         }
 
+        $merged = self::DEFAULT_STATUS_MATRIX;
+        $ignored = [];
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) {
+            foreach ($decoded as $k => $v) {
+                $level = is_string($v) ? strtolower(trim($v)) : '';
+                if (is_string($k) && in_array($level, ['ok', 'info', 'warning', 'danger'], true)) {
+                    $merged[strtolower(trim($k))] = $level;
+                } else {
+                    $ignored[] = (string) $k;
+                }
+            }
+        }
+        if (! is_array($decoded)) {
+            self::logStatusMatrixProblem('Nautobot status matrix is not valid JSON; using defaults.', []);
+        } elseif ($ignored !== []) {
+            self::logStatusMatrixProblem('Nautobot status matrix: ignored entries whose level is not ok, info, warning or danger.', ['statuses' => $ignored]);
+        }
+        self::$statusMatrixMemo = ['raw' => $raw, 'matrix' => $merged];
+
         return $merged;
+    }
+
+    /** @param array<string, mixed> $context */
+    private static function logStatusMatrixProblem(string $message, array $context): void
+    {
+        if (! class_exists(Log::class)) {
+            return;
+        }
+        try {
+            Log::warning($message, $context);
+        } catch (Throwable) {
+        }
     }
 
     /**

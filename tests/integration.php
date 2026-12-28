@@ -1446,5 +1446,24 @@ $check(
     "amb3Mute={$amb3After} out=".trim($ambOut)
 );
 
+// === v1.27.6: NAUTOBOT_STATUS_MATRIX is loaded from config and validated ===
+echo "\n=== v1.27.6: Status matrix ===\n";
+config(['nautobot.status_matrix' => '{"Planned":"warning","offline":"INFO","staged":"purple","active":5}']);
+SettingsStore::clearMemo();
+$matrix = LibreNMS\Plugins\Nautobot\Services\DeviceMatcher::loadStatusMatrix();
+$plannedDrift = LibreNMS\Plugins\Nautobot\Services\DeviceMatcher::reconcileStatus('Planned', true);
+$check(
+    $matrix['planned'] === 'warning' && $matrix['offline'] === 'info' && ($plannedDrift['severity'] ?? '') === 'warning',
+    'v1276-status-matrix: configured levels override the defaults',
+    (string) json_encode($matrix)
+);
+$check(
+    $matrix['staged'] === 'ok' && $matrix['active'] === 'ok' && $matrix['failed'] === 'danger',
+    'v1276-status-matrix: unknown levels are ignored and other defaults are kept',
+    (string) json_encode($matrix)
+);
+config(['nautobot.status_matrix' => '']);
+SettingsStore::clearMemo();
+
 echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
 exit($failed > 0 ? 1 : 0);
