@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.27.1 (2026-12-28)
+
+### Fixed
+- Fixed `NautobotDataService::overviewWidgetData()` calling `$this->matcher->match()` instead of `$this->matcher->find()` (caught by PHPStan CI).
+- Fixed `librenms-integration` CI job creating `plugins/` directory before symlinking the plugin.
+
 ## v1.27.0 (2026-12-28)
 
 ### Added (Architectural Follow-ups)

@@ -128,7 +128,7 @@ final class NautobotDataService
             }
         }
 
-        $match = $this->matcher->match($lnmsDevice);
+        $match = $this->matcher->find($lnmsDevice);
         if (! empty($match['error']) || ! is_array($match['device'] ?? null)) {
             return [
                 'found' => false,

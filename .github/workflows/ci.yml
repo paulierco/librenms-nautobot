@@ -79,6 +79,7 @@ jobs:
       - name: Verify Plugin ServiceProvider, Routes, Commands & Blade Compilation in Real LibreNMS
         working-directory: librenms
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/librenms/plugins"
           ln -s "$GITHUB_WORKSPACE/plugin" "$GITHUB_WORKSPACE/librenms/plugins/Nautobot"
           php -r '
           require "vendor/autoload.php";
