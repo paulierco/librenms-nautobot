@@ -1304,4 +1304,128 @@ ok(count($spPlan) === 2
     && count($impact['warnings']) === 4,
     'NautobotDataService builds Spare Equipment Plans, 7-point Site Readiness Assessments, and Pre-Change Impact Summaries');
 
+// 16: v1.26.0 review-fix regression tests (missing methods, keys, timezone, subpath, job safety, IDOR, fleet perms, CSV, XSS, audit).
+ok(method_exists(NautobotDataService::class, 'buildDeviceContext')
+    && method_exists(NautobotDataService::class, 'buildFleetOverview'),
+    'NautobotDataService exposes buildDeviceContext() and buildFleetOverview() aliases');
+
+$realShapeAlert = NautobotDataService::formatAlertContext([
+    'found' => true,
+    'device' => ['name' => 'core-01', 'location' => 'Arad', 'rack' => 'R1', 'position' => 10, 'role' => 'Core', 'status' => 'Active', 'url' => 'https://nb.local/d/1'],
+    'goldenConfig' => ['installed' => true, 'compliant' => false, 'summary' => ['non_compliant' => 3]],
+    'circuits' => ['maintenances' => [['name' => 'Fiber Cut', 'status' => 'in-process']]],
+], 5);
+ok($realShapeAlert['golden_config'] === 'Non-Compliant (3)'
+    && $realShapeAlert['maintenance'] === 'Fiber Cut',
+    'NautobotDataService::formatAlertContext reads live goldenConfig and circuits.maintenances shapes');
+
+require_once __DIR__.'/../src/Console/SyncMaintenanceCommand.php';
+$prevTz = date_default_timezone_get();
+date_default_timezone_set('Europe/Bucharest');
+$win = \LibreNMS\Plugins\Nautobot\Console\SyncMaintenanceCommand::buildUtcWindow(1766956800, 4);
+date_default_timezone_set($prevTz);
+ok($win['start_iso'] === '2025-12-28T21:20:00Z'
+    && $win['end_iso'] === '2025-12-29T01:20:00Z'
+    && $win['now_sql'] === '2025-12-28 21:20:00',
+    'SyncMaintenanceCommand::buildUtcWindow produces timezone-safe UTC ISO-8601 Z timestamps');
+
+$subClient = new NautobotClient('https://host.example/nautobot', 'tok', true, 8);
+$subNext = $subClient->resolveSameOriginNext('https://host.example/nautobot/api/dcim/devices/?limit=250&offset=250');
+ok($subNext !== null && $subNext['path'] === '/api/dcim/devices/' && ($subNext['query']['offset'] ?? '') === '250',
+    'NautobotClient::resolveSameOriginNext strips base URL subpath prefix without doubling it');
+
+// Job safety: blocked when write_actions disabled and blocked on unsafe (serial mismatch) match.
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = false;
+$GLOBALS['nb_cfg']['nautobot.allowed_jobs'] = 'backup-job';
+SettingsStore::clearMemo();
+$jobClient = new class extends NautobotClient {
+    public function __construct() { parent::__construct('https://nb.local', 'tok', true, 8); }
+    public function get(string $path, array $query = []): array {
+        return ['ok' => true, 'status' => 200, 'data' => ['count' => 1, 'results' => [['id' => 'uuid-a', 'name' => 'sw-a', 'serial' => 'DOC-SER', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 'error' => null];
+    }
+    public function post(string $path, array $payload = [], bool $useWriteToken = true): array {
+        throw new \RuntimeException('POST must never run when write safety fails!');
+    }
+};
+$jobSvc = new NautobotDataService($jobClient, new DeviceMatcher($jobClient));
+$jOff = $jobSvc->runAllowedJob('backup-job', (object) ['device_id' => 1, 'hostname' => 'sw-a', 'serial' => 'DOC-SER']);
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = true;
+SettingsStore::clearMemo();
+$jUnsafe = $jobSvc->runAllowedJob('backup-job', (object) ['device_id' => 1, 'hostname' => 'sw-a', 'serial' => 'DIFFERENT-SER']);
+$GLOBALS['nb_cfg']['nautobot.enable_write_actions'] = false;
+$GLOBALS['nb_cfg']['nautobot.allowed_jobs'] = '';
+SettingsStore::clearMemo();
+ok($jOff['ok'] === false && ! empty($jOff['forbidden'])
+    && $jUnsafe['ok'] === false && ! empty($jUnsafe['conflict']),
+    'NautobotDataService::runAllowedJob enforces enable_write_actions and blocks unsafe device matches');
+
+// Object ownership: cable belonging to Device B is rejected when queried via Device A.
+$idorClient = new class extends NautobotClient {
+    public function __construct() { parent::__construct('https://nb.local', 'tok', true, 8); }
+    public function get(string $path, array $query = []): array {
+        if ($path === '/api/dcim/devices/') {
+            return ['ok' => true, 'status' => 200, 'data' => ['count' => 1, 'results' => [['id' => 'uuid-dev-a', 'name' => 'sw-a', 'serial' => 'SA']]], 'error' => null];
+        }
+        if (str_starts_with($path, '/api/dcim/cables/cab-b/')) {
+            return ['ok' => true, 'status' => 200, 'data' => ['id' => 'cab-b', 'label' => 'OTHER', 'terminations' => ['a' => ['1' => ['object_type' => 'dcim.interface', 'object' => ['id' => 'i1', 'name' => 'Gi1', 'device' => ['id' => 'uuid-dev-b', 'name' => 'sw-b']]]]]], 'error' => null];
+        }
+        if (str_starts_with($path, '/api/dcim/interfaces/if-b/')) {
+            return ['ok' => true, 'status' => 200, 'data' => ['id' => 'if-b', 'name' => 'Gi1', 'device' => ['id' => 'uuid-dev-b', 'name' => 'sw-b']], 'error' => null];
+        }
+
+        return ['ok' => false, 'status' => 404, 'data' => null, 'error' => 'Not found'];
+    }
+    public function delete(string $path): array {
+        throw new \RuntimeException('DELETE must never execute for foreign device object!');
+    }
+};
+$idorSvc = new NautobotDataService($idorClient, new DeviceMatcher($idorClient));
+$devAObj = (object) ['device_id' => 1, 'hostname' => 'sw-a', 'serial' => 'SA'];
+$delOther = $idorSvc->deleteCable('cab-b', 1, $devAObj);
+$traceOther = $idorSvc->traceInterface('if-b', $devAObj);
+ok($delOther['ok'] === false && ! empty($delOther['forbidden'])
+    && $traceOther['ok'] === false && ! empty($traceOther['forbidden']),
+    'NautobotDataService blocks cross-device cable deletion and interface tracing (IDOR protection)');
+
+// Fleet permissions: viewer blocked, global-read and admin permitted.
+$globalReader = new class {
+    public int $level = 5;
+    public function can(string $p): bool { return $p === 'global-read'; }
+};
+ok(! SettingsStore::canViewFleet($viewer)
+    && SettingsStore::canViewFleet($globalReader)
+    && SettingsStore::canViewFleet($globalAdmin),
+    'SettingsStore::canViewFleet restricts fleet views to admin or global-read users');
+
+// CSV formula neutralization.
+require_once __DIR__.'/../src/Http/Controllers/NautobotOverviewController.php';
+ok(\LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController::csvCell('=cmd|"/C calc"!A0') === '"\'=cmd|""/C calc""!A0"'
+    && \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController::csvCell('+1+1') === '"\'+1+1"'
+    && \LibreNMS\Plugins\Nautobot\Http\Controllers\NautobotOverviewController::csvCell('normal') === '"normal"',
+    'NautobotOverviewController::csvCell neutralizes spreadsheet formula injection');
+
+// Patch panel / PDU excluded from monitoring gaps.
+$ppAudit = NautobotDataService::buildFleetAudit([
+    ['id' => 'p1', 'name' => 'pp-01', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Patch Panel']],
+    ['id' => 'p2', 'name' => 'pdu-01', 'status' => ['name' => 'Active'], 'role' => ['name' => 'PDU']],
+    ['id' => 's1', 'name' => 'sw-gap-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']],
+], [], 'https://nb.local');
+ok(count($ppAudit['monitoringGaps']) === 1 && $ppAudit['monitoringGaps'][0]['name'] === 'sw-gap-1',
+    'NautobotDataService::buildFleetAudit excludes passive roles (Patch Panel, PDU) from monitoring gaps');
+
+// Security static checks: webhook_secret never echoed in HTML, port-cable XSS fixed, all 9 write actions audited.
+$devCtrlSrc = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/NautobotDeviceController.php');
+$settingsTpl = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
+$portTpl = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-cable.blade.php');
+$missingAudits = [];
+foreach (['update_cable_termination', 'upload_photo', 'delete_photo', 'assign_contact', 'remove_contact', 'update_circuit', 'update_fields', 'update_contract', 'update_vpn_tunnel'] as $act) {
+    if (! str_contains($devCtrlSrc, "'{$act}'")) {
+        $missingAudits[] = $act;
+    }
+}
+ok($missingAudits === []
+    && ! str_contains($settingsTpl, "value=\"{{ \$settings['webhook_secret']")
+    && ! str_contains($portTpl, "innerHTML = '<span class=\"text-danger\">' + String(e.message"),
+    'All 9 write actions audited, webhook_secret never echoed in HTML, and port-cable XSS removed');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

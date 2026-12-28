@@ -663,13 +663,23 @@ class NautobotClient
                 return null;
             }
         }
+        $nextPath = (string) $parsed['path'];
+        // Strip baseUrl path prefix (e.g. '/nautobot') so subsequent get($path) does not double it.
+        $basePath = rtrim((string) (parse_url($this->baseUrl, PHP_URL_PATH) ?? ''), '/');
+        if ($basePath !== '' && $basePath !== '/') {
+            if (str_starts_with($nextPath, $basePath.'/')) {
+                $nextPath = substr($nextPath, strlen($basePath));
+            } elseif ($nextPath === $basePath) {
+                $nextPath = '/';
+            }
+        }
         $query = [];
         if (! empty($parsed['query'])) {
             parse_str((string) $parsed['query'], $query);
         }
 
         return [
-            'path' => (string) $parsed['path'],
+            'path' => $nextPath,
             'query' => $query,
         ];
     }

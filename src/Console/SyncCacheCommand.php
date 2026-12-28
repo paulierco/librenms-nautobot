@@ -50,7 +50,7 @@ final class SyncCacheCommand extends Command
 
                     return self::FAILURE;
                 }
-                $ctx = $service->buildDeviceContext($dev, true);
+                $ctx = $service->forDevice($dev, true);
                 ApiMetricsStore::recordSync('device_cache', 1, empty($ctx['error']));
                 $this->info("Warmed cache for {$dev->hostname} (#{$singleId}): ".(! empty($ctx['found']) ? 'found' : 'unmatched'));
 
@@ -58,7 +58,7 @@ final class SyncCacheCommand extends Command
             }
 
             $this->info('Warming Fleet Overview reconciliation snapshot...');
-            $fleet = $service->buildFleetOverview(true);
+            $fleet = $service->fleetOverview(true);
             $fleetOk = empty($fleet['error']);
             if (! $fleetOk) {
                 ApiMetricsStore::recordSync('fleet_cache', 0, false);
@@ -84,7 +84,7 @@ final class SyncCacheCommand extends Command
             $warmed = 0;
             $errors = 0;
             foreach ($devices as $dev) {
-                $ctx = $service->buildDeviceContext($dev, true);
+                $ctx = $service->forDevice($dev, true);
                 if (! empty($ctx['error'])) {
                     $errors++;
                 } else {

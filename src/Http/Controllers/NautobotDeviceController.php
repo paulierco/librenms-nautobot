@@ -64,9 +64,10 @@ final class NautobotDeviceController
         Gate::authorize('view', $device);
         abort_unless(NautobotServiceProvider::isEnabled(), 403);
 
-        $res = $service->traceInterface($interfaceId);
+        $res = $service->traceInterface($interfaceId, $device);
+        $status = $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 502);
 
-        return response()->json($res, $res['ok'] ? 200 : 502);
+        return response()->json($res, $status);
     }
 
     /** Persist an explicit LibreNMS device_id -> Nautobot UUID binding (admin only). */
@@ -115,11 +116,25 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
-    /** Trigger an allowlisted Nautobot Job for this device. */
+    /** Trigger an allowlisted Nautobot Job for this device (enforces write toggle & safe match checks). */
     public function runJob(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
         Gate::authorize('view', $device);
-        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canRunJobs($request->user()), 403);
+        abort_unless(
+            NautobotServiceProvider::isEnabled()
+                && (bool) SettingsStore::get('enable_write_actions', false)
+                && SettingsStore::canRunJobs($request->user()),
+            403
+        );
+
+        $safety = $service->checkWriteSafety($device);
+        if (! $safety['ok']) {
+            return response()->json([
+                'ok' => false,
+                'message' => $safety['reason'],
+                'confidence' => $safety['confidence'],
+            ], 409);
+        }
 
         $jobId = trim((string) $request->input('job', ''));
         if ($jobId === '') {
@@ -128,8 +143,9 @@ final class NautobotDeviceController
 
         $res = $service->runAllowedJob($jobId, $device);
         $this->audit($request, $device, 'run_job', $jobId, [], ['job' => $jobId], $res);
+        $status = $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : (! empty($res['conflict']) ? 409 : 400));
 
-        return response()->json($res, $res['ok'] ? 200 : 400);
+        return response()->json($res, $status);
     }
 
     /** Load uncabled local interfaces + Nautobot devices for the Connect Cable form. */
@@ -234,9 +250,9 @@ final class NautobotDeviceController
             $request->has('interface_id') ? (string) $request->input('interface_id', '') : null,
             $request->has('value') ? (string) $request->input('value', '') : null
         );
-        $this->audit($request, $device, 'sync_drift', (string) $request->input('interface_id', ''), [], ['field' => $field, 'value' => (string) $request->input('value', '')], $res);
+        $this->audit($request, $device, 'sync_drift', (string) $request->input('interface_id', ''), is_array($res['before'] ?? null) ? $res['before'] : [], ['field' => $field, 'value' => (string) $request->input('value', '')], $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Fetch full cable details including Side A / Side B (and breakout) terminations. */
@@ -244,9 +260,9 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'cables', $service);
 
-        $res = $service->fetchCableDetail($cableId);
+        $res = $service->fetchCableDetail($cableId, $device);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Connect, reassign, or disconnect a single termination slot (Side A/B, connector 1..N) on a Cable. */
@@ -267,10 +283,20 @@ final class NautobotDeviceController
             is_string($termType) ? $termType : null,
             is_string($termId) ? $termId : null,
             is_string($linkId) ? $linkId : null,
-            (int) $device->device_id
+            (int) $device->device_id,
+            $device
+        );
+        $this->audit(
+            $request,
+            $device,
+            'update_cable_termination',
+            $cableId,
+            is_array($res['before'] ?? null) ? $res['before'] : [],
+            ['side' => $side, 'connector' => $connector, 'termination_type' => $termType, 'termination_id' => $termId, 'link_id' => $linkId],
+            $res
         );
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Update a Nautobot Cable's metadata (and optionally interface description). */
@@ -286,11 +312,12 @@ final class NautobotDeviceController
             $request->only(['label', 'label_a', 'label_b', 'type', 'color', 'length', 'length_unit', 'status']),
             $ifId !== '' ? $ifId : null,
             $ifDesc,
-            (int) $device->device_id
+            (int) $device->device_id,
+            $device
         );
-        $this->audit($request, $device, 'update_cable', $cableId, [], $request->only(['label', 'label_a', 'label_b', 'type', 'color', 'length', 'status', 'description']), $res);
+        $this->audit($request, $device, 'update_cable', $cableId, is_array($res['before'] ?? null) ? $res['before'] : [], $request->only(['label', 'label_a', 'label_b', 'type', 'color', 'length', 'status', 'description']), $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Disconnect / delete a Nautobot Cable. */
@@ -298,10 +325,10 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'cables', $service);
 
-        $res = $service->deleteCable($cableId, (int) $device->device_id);
-        $this->audit($request, $device, 'delete_cable', $cableId, ['cable_id' => $cableId], ['deleted' => true], $res);
+        $res = $service->deleteCable($cableId, (int) $device->device_id, $device);
+        $this->audit($request, $device, 'delete_cable', $cableId, is_array($res['before'] ?? null) ? $res['before'] : ['cable_id' => $cableId], ['deleted' => true], $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Update a Device's operational status in Nautobot. */
@@ -354,15 +381,18 @@ final class NautobotDeviceController
         $w = is_array($dims) ? (int) ($dims[0] ?? 0) : 0;
         $h = is_array($dims) ? (int) ($dims[1] ?? 0) : 0;
 
+        $scope = (string) $request->input('scope', 'device');
+        $name = (string) $request->input('name', '');
         $res = $service->uploadImageAttachment(
             $device,
-            (string) $request->input('scope', 'device'),
-            (string) $request->input('name', ''),
+            $scope,
+            $name,
             $bytes,
             (string) $file->getClientOriginalName(),
             $w,
             $h
         );
+        $this->audit($request, $device, 'upload_photo', '', [], ['scope' => $scope, 'name' => $name, 'filename' => (string) $file->getClientOriginalName()], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -372,9 +402,10 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'device_rack', $service);
 
-        $res = $service->deleteImageAttachment($attachmentId, (int) $device->device_id);
+        $res = $service->deleteImageAttachment($attachmentId, (int) $device->device_id, $device);
+        $this->audit($request, $device, 'delete_photo', $attachmentId, is_array($res['before'] ?? null) ? $res['before'] : ['attachment_id' => $attachmentId], ['deleted' => true], $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Update Device physical & operational fields (Rack, U-Position, Face, Serial, Asset Tag, Comments). */
@@ -384,7 +415,7 @@ final class NautobotDeviceController
 
         $payload = $request->only(['rack', 'position', 'face', 'serial', 'asset_tag', 'comments']);
         $res = $service->updateDeviceDetails($device, $payload);
-        $this->audit($request, $device, 'update_device', '', [], $payload, $res);
+        $this->audit($request, $device, 'update_device', (string) ($res['device_uuid'] ?? ''), is_array($res['before'] ?? null) ? $res['before'] : [], $payload, $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -409,6 +440,7 @@ final class NautobotDeviceController
         }
 
         $res = $service->assignContactToDevice($device, $contactId, $roleId);
+        $this->audit($request, $device, 'assign_contact', $contactId, [], ['contact' => $contactId, 'role' => $roleId], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -418,9 +450,10 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'contacts', $service);
 
-        $res = $service->removeContactAssociation($assocId, (int) $device->device_id);
+        $res = $service->removeContactAssociation($assocId, (int) $device->device_id, $device);
+        $this->audit($request, $device, 'remove_contact', $assocId, is_array($res['before'] ?? null) ? $res['before'] : ['assoc_id' => $assocId], ['deleted' => true], $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Update a WAN / ISP Circuit (status, commit_rate, description). */
@@ -428,13 +461,11 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'circuits', $service);
 
-        $res = $service->updateCircuit(
-            $circuitId,
-            $request->only(['status', 'commit_rate', 'description']),
-            (int) $device->device_id
-        );
+        $payload = $request->only(['status', 'commit_rate', 'description']);
+        $res = $service->updateCircuit($circuitId, $payload, (int) $device->device_id, $device);
+        $this->audit($request, $device, 'update_circuit', $circuitId, is_array($res['before'] ?? null) ? $res['before'] : [], $payload, $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Update Device Custom Fields and/or local_config_context_data JSON. */
@@ -446,6 +477,7 @@ final class NautobotDeviceController
         $ctx = $request->has('local_config_context_data') ? (string) $request->input('local_config_context_data', '') : null;
 
         $res = $service->updateCustomFieldsAndContext($device, $cf, $ctx);
+        $this->audit($request, $device, 'update_fields', '', [], ['custom_fields' => $cf, 'local_config_context_data' => $ctx], $res);
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -455,13 +487,11 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'contracts_vpn', $service);
 
-        $res = $service->updateContract(
-            $contractId,
-            $request->only(['number', 'start', 'end', 'comments']),
-            (int) $device->device_id
-        );
+        $payload = $request->only(['number', 'start', 'end', 'comments']);
+        $res = $service->updateContract($contractId, $payload, (int) $device->device_id, $device);
+        $this->audit($request, $device, 'update_contract', $contractId, is_array($res['before'] ?? null) ? $res['before'] : [], $payload, $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     /** Update a Nautobot 3.x VPN Tunnel (status, description). */
@@ -469,13 +499,11 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'contracts_vpn', $service);
 
-        $res = $service->updateVpnTunnel(
-            $tunnelId,
-            $request->only(['status', 'description']),
-            (int) $device->device_id
-        );
+        $payload = $request->only(['status', 'description']);
+        $res = $service->updateVpnTunnel($tunnelId, $payload, (int) $device->device_id, $device);
+        $this->audit($request, $device, 'update_vpn_tunnel', $tunnelId, is_array($res['before'] ?? null) ? $res['before'] : [], $payload, $res);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : 422));
     }
 
     private function authorizeWrite(Device $device, Request $request, string $scope, ?NautobotDataService $service = null, bool $requireSafeMatch = true): void

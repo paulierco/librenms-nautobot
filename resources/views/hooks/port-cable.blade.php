@@ -94,7 +94,14 @@
                             if (!r.ok || !d.ok) throw new Error(d.message || 'Sync failed');
                             window.location.reload();
                         } catch (e) {
-                            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + String(e.message || 'Error') + '</span>'; }
+                            if (msg) {
+                                msg.hidden = false;
+                                msg.textContent = '';
+                                const sp = document.createElement('span');
+                                sp.className = 'text-danger';
+                                sp.textContent = String(e.message || 'Error');
+                                msg.appendChild(sp);
+                            }
                             btn.disabled = false;
                         }
                     });
@@ -268,7 +275,14 @@
                         if (!resp.ok || !data.ok) throw new Error(data.message || 'Update failed');
                         window.location.reload();
                     } catch (e) {
-                        if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + String(e.message || 'Error') + '</span>'; }
+                        if (msg) {
+                            msg.hidden = false;
+                            msg.textContent = '';
+                            const sp = document.createElement('span');
+                            sp.className = 'text-danger';
+                            sp.textContent = String(e.message || 'Error');
+                            msg.appendChild(sp);
+                        }
                     }
                 });
             })();

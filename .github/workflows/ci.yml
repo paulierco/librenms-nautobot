@@ -33,3 +33,18 @@ jobs:
 
       - name: Blade Syntax Checks
         run: php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
+
+  phpstan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: phpstan
+          coverage: none
+
+      - name: Run PHPStan (catches missing methods & undefined symbols)
+        run: phpstan analyse --configuration=phpstan.neon --no-progress

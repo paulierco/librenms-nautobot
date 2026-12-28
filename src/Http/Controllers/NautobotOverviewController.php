@@ -18,7 +18,7 @@ final class NautobotOverviewController
 {
     public function index(Request $request, NautobotDataService $service): mixed
     {
-        abort_unless(NautobotServiceProvider::isEnabled() && $request->user() !== null, 403);
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
 
         $refresh = $request->query('refresh') === '1';
 
@@ -52,28 +52,38 @@ final class NautobotOverviewController
         ]);
     }
 
-    /** Export Hardware EoS / EoL notices as CSV for lifecycle planning. */
+    /** Export Hardware EoS / EoL notices as CSV for lifecycle planning (formula-injection safe). */
     public function exportEolCsv(Request $request, NautobotDataService $service): mixed
     {
-        abort_unless(NautobotServiceProvider::isEnabled() && $request->user() !== null, 403);
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
 
         $fleet = $service->fleetOverview(false);
         $rows = is_array($fleet['hwNotices'] ?? null) ? $fleet['hwNotices'] : [];
 
-        $lines = ["Device Type,End of Sale,End of Support,Days Until EoL,Documentation URL"];
+        $lines = ['Device Type,End of Sale,End of Support,Days Until EoL,Documentation URL'];
         foreach ($rows as $hw) {
             $dt = (string) ($hw['device_type']['model'] ?? $hw['device_type']['display'] ?? '');
             $eosale = (string) ($hw['end_of_sale'] ?? '');
             $eos = (string) ($hw['end_of_support'] ?? '');
             $days = $hw['days_until_eol'] !== null ? (string) $hw['days_until_eol'] : '';
             $url = (string) ($hw['documentation_url'] ?? '');
-            $lines[] = implode(',', array_map(static fn (string $v): string => '"'.str_replace('"', '""', $v).'"', [$dt, $eosale, $eos, $days, $url]));
+            $lines[] = implode(',', array_map([self::class, 'csvCell'], [$dt, $eosale, $eos, $days, $url]));
         }
 
         return response(implode("\n", $lines)."\n", 200, [
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Content-Disposition' => 'attachment; filename="nautobot-lifecycle-eol.csv"',
         ]);
+    }
+
+    /** Quote a CSV cell and neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`). */
+    public static function csvCell(string $value): string
+    {
+        if ($value !== '' && preg_match('/\A[=+\-@\t\r]/', $value)) {
+            $value = "'".$value;
+        }
+
+        return '"'.str_replace('"', '""', $value).'"';
     }
 
     /** 1-click admin action to add a Nautobot Monitoring Gap device directly into LibreNMS. */
@@ -180,7 +190,7 @@ final class NautobotOverviewController
             ['region' => $region, 'count' => $count],
             ['issue' => $issue, 'region' => $region, 'count' => $count, 'notes' => $notes],
             true,
-            "Approved {$issue} ({$count} item(s), {$region})"
+            "Marked reviewed: {$issue} ({$count} item(s), {$region})"
         );
         try {
             Cache::forget('nautobot.fleet.overview');
@@ -193,7 +203,7 @@ final class NautobotOverviewController
     /** Generate a complete offline/printable Site Documentation Package for local IT & field engineers. */
     public function sitePackage(Request $request, NautobotDataService $service): mixed
     {
-        abort_unless(NautobotServiceProvider::isEnabled() && $request->user() !== null, 403);
+        abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
 
         $siteName = trim((string) $request->query('site', ''));
         $fleet = $service->fleetOverview(false);

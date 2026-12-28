@@ -27,7 +27,7 @@
 
 ---
 
-## Feature List (`v1.25.0`)
+## Feature List (`v1.26.0`)
 
 ### 1. Native LibreNMS UI Integration
 - **Device `Nautobot` Tab** with instant sub-tabs (**Overview & Rack**, **Cables & Circuits**, **Compliance & Lifecycle**, **Automation & Activity**, plus a **Show All / Hide All** toggle), URL hash persistence, LibreNMS light & dark theme support, configurable caching (`NAUTOBOT_CACHE_TTL`), **Refresh**, **Open in Nautobot ↗**, and **Settings** deep links.
@@ -82,7 +82,7 @@ Run as the `librenms` user from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.25.0
+./lnms plugin:add community/librenms-nautobot 1.26.0
 ```
 
 Enable **nautobot** in LibreNMS **Plugins → Plugin Admin**, then clear Laravel caches:
@@ -195,11 +195,11 @@ php artisan nautobot:sync-status --unmute-active --max-changes=50 --dry-run
 | **Nautobot** | `2.x` & `3.x` (live-tested on `3.2.x`) | Auto-adapts IPAM lookup, choice formats, GraphQL, and 3.2 breakout cable terminations |
 | **Optional Nautobot Apps** | `nautobot-golden-config`, `nautobot-device-lifecycle-mgmt`, `nautobot-circuit-maintenance` | Auto-detected; zero errors if absent |
 
-## AI & MCP Integration (Read-Only)
+## AI & Tool Integration API (Read-Only, Session-Auth)
 
-Expose 12 read-only operational & reconciliation tools for internal AI troubleshooting agents:
+Expose 12 read-only operational & reconciliation tools (currently behind LibreNMS session auth + CSRF; for external headless agents, front with a reverse proxy/service token):
 - `GET /plugin/nautobot/mcp/tools` — lists tool schemas (`get_device_context`, `get_device_documentation_drift`, `get_cable_trace`, `get_interface_intent`, `get_location_inventory`, `get_monitoring_gaps`, `get_undocumented_devices`, `get_circuit_context`, `get_device_lifecycle`, `get_compliance_status`, `get_redundancy_issues`, `get_site_documentation_score`).
-- `POST /plugin/nautobot/mcp/call` — executes any read-only tool with `{"tool": "...", "arguments": {...}}`.
+- `POST /plugin/nautobot/mcp/call` — executes any read-only tool with `{"tool": "...", "arguments": {...}}` (fleet-wide tools require admin or `global-read`).
 
 ## Running Tests
 

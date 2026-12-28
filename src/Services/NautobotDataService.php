@@ -94,6 +94,26 @@ final class NautobotDataService
     }
 
     /**
+     * Backwards-compatible alias for `forDevice()`.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildDeviceContext(object $lnmsDevice, bool $refresh = false): array
+    {
+        return $this->forDevice($lnmsDevice, $refresh);
+    }
+
+    /**
+     * Backwards-compatible alias for `fleetOverview()`.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildFleetOverview(bool $refresh = false): array
+    {
+        return $this->fleetOverview($refresh);
+    }
+
+    /**
      * Build a compact, cache-backed Nautobot enrichment payload for LibreNMS Alert Templates,
      * Microsoft Teams, Email, ServiceNow incidents, and AI troubleshooting workflows.
      *
@@ -174,10 +194,13 @@ final class NautobotDataService
 
         // Maintenance status (device status = Maintenance or active circuit maintenance)
         $maintenance = 'None';
+        $circuitMaints = is_array($ctx['circuits']['maintenances'] ?? null)
+            ? $ctx['circuits']['maintenances']
+            : (is_array($ctx['circuit_maintenances'] ?? null) ? $ctx['circuit_maintenances'] : []);
         if (strtolower($status) === 'maintenance') {
             $maintenance = 'Active (Device in Maintenance)';
-        } elseif (! empty($ctx['circuit_maintenances']) && is_array($ctx['circuit_maintenances'])) {
-            foreach ($ctx['circuit_maintenances'] as $m) {
+        } elseif ($circuitMaints !== []) {
+            foreach ($circuitMaints as $m) {
                 if (! is_array($m)) {
                     continue;
                 }
@@ -189,10 +212,19 @@ final class NautobotDataService
             }
         }
 
-        // Golden Config compliance
+        // Golden Config compliance (supports both live `goldenConfig` shape and legacy `golden_config` shape)
         $gcLabel = 'N/A';
-        $gc = is_array($ctx['golden_config'] ?? null) ? $ctx['golden_config'] : [];
-        if (! empty($gc['available']) && ! empty($gc['compliance']) && is_array($gc['compliance'])) {
+        $gc = is_array($ctx['goldenConfig'] ?? null)
+            ? $ctx['goldenConfig']
+            : (is_array($ctx['golden_config'] ?? null) ? $ctx['golden_config'] : []);
+        if (! empty($gc['installed']) && array_key_exists('compliant', $gc)) {
+            if ($gc['compliant'] === true) {
+                $gcLabel = 'Compliant';
+            } elseif ($gc['compliant'] === false) {
+                $nc = (int) ($gc['summary']['non_compliant'] ?? 0);
+                $gcLabel = $nc > 0 ? "Non-Compliant ({$nc})" : 'Non-Compliant';
+            }
+        } elseif (! empty($gc['available']) && ! empty($gc['compliance']) && is_array($gc['compliance'])) {
             $nonCompliant = 0;
             foreach ($gc['compliance'] as $row) {
                 if (is_array($row) && isset($row['compliance']) && $row['compliance'] === false) {
@@ -310,11 +342,19 @@ final class NautobotDataService
 
     /**
      * Run Nautobot's native cable/patch-panel trace for a single interface UUID.
+     * When `$lnmsDevice` is provided, verifies the interface belongs to that device in Nautobot.
      *
-     * @return array{ok:bool,hops:list<array<string,string>>,error:string|null}
+     * @return array{ok:bool,hops:list<array<string,string>>,optical_diagnostics?:array<string,mixed>|null,forbidden?:bool,error:string|null}
      */
-    public function traceInterface(string $interfaceId): array
+    public function traceInterface(string $interfaceId, ?object $lnmsDevice = null): array
     {
+        if ($lnmsDevice !== null) {
+            $check = $this->assertObjectOwnedByDevice('interface', $interfaceId, $lnmsDevice);
+            if (! $check['ok']) {
+                return ['ok' => false, 'hops' => [], 'forbidden' => ! empty($check['forbidden']), 'error' => $check['message']];
+            }
+        }
+
         $res = $this->client->get('/api/dcim/interfaces/'.$interfaceId.'/trace/');
         if (! $res['ok'] || ! is_array($res['data'])) {
             return ['ok' => false, 'hops' => [], 'error' => $res['error'] ?? 'Trace unavailable'];
@@ -536,14 +576,24 @@ final class NautobotDataService
 
     /**
      * Public wrapper returning full cable metadata + Side A / Side B terminations for the inline Edit Cable UI.
+     * When `$lnmsDevice` is provided, verifies the cable terminates on that device.
      *
-     * @return array{ok:bool,cable?:array<string,mixed>,message?:string}
+     * @return array{ok:bool,cable?:array<string,mixed>,forbidden?:bool,message?:string}
      */
-    public function fetchCableDetail(string $cableId): array
+    public function fetchCableDetail(string $cableId, ?object $lnmsDevice = null): array
     {
         $detail = $this->loadCableWithTerminations($cableId);
         if ($detail === null) {
             return ['ok' => false, 'message' => 'Could not load cable details from Nautobot.'];
+        }
+        if ($lnmsDevice !== null) {
+            $devMatch = $this->resolveSafeDeviceUuid($lnmsDevice);
+            if (! $devMatch['ok']) {
+                return ['ok' => false, 'forbidden' => true, 'message' => $devMatch['message']];
+            }
+            if (! self::cableDetailBelongsToDevice($detail, $devMatch['uuid'])) {
+                return ['ok' => false, 'forbidden' => true, 'message' => 'Cable does not terminate on this device.'];
+            }
         }
 
         return ['ok' => true, 'cable' => $detail];
@@ -2935,19 +2985,27 @@ GQL;
 
     /**
      * Trigger an allowlisted Nautobot Job for a given LibreNMS device.
+     * Enforces master write toggle and device match safety checks as defense in depth.
      *
-     * @return array{ok:bool,message:string,job_result_url:string}
+     * @return array{ok:bool,message:string,job_result_url:string,forbidden?:bool,conflict?:bool}
      */
     public function runAllowedJob(string $jobIdentifier, object $lnmsDevice): array
     {
+        if (! (bool) SettingsStore::get('enable_write_actions', false)) {
+            return ['ok' => false, 'forbidden' => true, 'message' => 'Write actions are disabled (enable NAUTOBOT_ENABLE_WRITE_ACTIONS to trigger Jobs).', 'job_result_url' => ''];
+        }
+
         $allowed = self::allowedJobs();
         if (! in_array($jobIdentifier, $allowed, true)) {
-            return ['ok' => false, 'message' => 'Job is not in NAUTOBOT_ALLOWED_JOBS allowlist.', 'job_result_url' => ''];
+            return ['ok' => false, 'forbidden' => true, 'message' => 'Job is not in NAUTOBOT_ALLOWED_JOBS allowlist.', 'job_result_url' => ''];
         }
 
         $match = $this->matcher->find($lnmsDevice);
         if ($match['device'] === null) {
             return ['ok' => false, 'message' => 'Device not found in Nautobot.', 'job_result_url' => ''];
+        }
+        if (empty($match['write_safe'])) {
+            return ['ok' => false, 'conflict' => true, 'message' => (string) ($match['confidence_reason'] ?? 'Device match is not verified safe for job execution.'), 'job_result_url' => ''];
         }
 
         $deviceUuid = (string) ($match['device']['id'] ?? '');
@@ -2973,10 +3031,24 @@ GQL;
      * and optionally update the local interface's description.
      *
      * @param array<string, mixed> $input
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function updateCable(string $cableId, array $input, ?string $interfaceId = null, ?string $interfaceDesc = null, int $lnmsDeviceId = 0): array
+    public function updateCable(string $cableId, array $input, ?string $interfaceId = null, ?string $interfaceDesc = null, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = [];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('cable', $cableId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+            if ($interfaceId !== null && $interfaceId !== '') {
+                $ifOwn = $this->assertObjectOwnedByDevice('interface', $interfaceId, $lnmsDevice);
+                if (! $ifOwn['ok']) {
+                    return ['ok' => false, 'forbidden' => ! empty($ifOwn['forbidden']), 'message' => $ifOwn['message']];
+                }
+            }
+        }
         $payload = self::buildCablePatchPayload($input);
         $hasSideLabels = array_key_exists('label_a', $input) || array_key_exists('label_b', $input);
         if ($hasSideLabels) {
@@ -3026,7 +3098,7 @@ GQL;
 
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Cable updated in Nautobot.'];
+        return ['ok' => true, 'message' => 'Cable updated in Nautobot.', 'before' => $before];
     }
 
     /**
@@ -3115,25 +3187,33 @@ GQL;
     }
 
     /**
-     * Delete / disconnect a Cable in Nautobot.
+     * Delete / disconnect a Cable in Nautobot (verifying it terminates on `$lnmsDevice` when provided).
      *
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function deleteCable(string $cableId, int $lnmsDeviceId = 0): array
+    public function deleteCable(string $cableId, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = ['cable_id' => $cableId];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('cable', $cableId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $res = $this->client->delete('/api/dcim/cables/'.rawurlencode($cableId).'/');
         if (! $res['ok']) {
             return ['ok' => false, 'message' => $res['error'] ?? 'Failed to disconnect cable'];
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Cable disconnected in Nautobot.'];
+        return ['ok' => true, 'message' => 'Cable disconnected in Nautobot.', 'before' => $before];
     }
 
     /**
      * Connect, reassign, or disconnect a single termination slot on a Cable (supports both 1:1 and Nautobot 3.2 breakout lanes).
      *
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
     public function updateCableTermination(
         string $cableId,
@@ -3142,8 +3222,17 @@ GQL;
         ?string $termType,
         ?string $termId,
         ?string $linkId = null,
-        int $lnmsDeviceId = 0
+        int $lnmsDeviceId = 0,
+        ?object $lnmsDevice = null
     ): array {
+        $before = [];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('cable', $cableId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $sideLower = strtolower(trim($side)) === 'a' ? 'a' : 'b';
         $sideUpper = strtoupper($sideLower);
         $slot = max(1, $connector);
@@ -3170,7 +3259,7 @@ GQL;
             }
             $this->forgetDeviceCache($lnmsDeviceId);
 
-            return ['ok' => true, 'message' => 'Disconnected '.$sideUpper.$slot.' in Nautobot.'];
+            return ['ok' => true, 'message' => 'Disconnected '.$sideUpper.$slot.' in Nautobot.', 'before' => $before];
         }
 
         // 2. Connect / reassign via Nautobot 3.2 structured `terminations` PATCH first.
@@ -3214,7 +3303,7 @@ GQL;
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Updated '.$sideUpper.$slot.' termination in Nautobot.'];
+        return ['ok' => true, 'message' => 'Updated '.$sideUpper.$slot.' termination in Nautobot.', 'before' => $before];
     }
 
     /**
@@ -3936,6 +4025,10 @@ GQL;
             if ($ifUuid === '') {
                 return ['ok' => false, 'message' => 'Missing Nautobot interface ID.'];
             }
+            $own = $this->assertObjectOwnedByDevice('interface', $ifUuid, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
             $res = $this->client->patch('/api/dcim/interfaces/'.rawurlencode($ifUuid).'/', [
                 'description' => trim((string) $value),
             ]);
@@ -3944,7 +4037,7 @@ GQL;
             }
             $this->forgetDeviceCache($deviceId);
 
-            return ['ok' => true, 'message' => 'Port description synced from LibreNMS to Nautobot.'];
+            return ['ok' => true, 'message' => 'Port description synced from LibreNMS to Nautobot.', 'before' => $own['before']];
         }
 
         return ['ok' => false, 'message' => 'Unsupported drift sync field: '.$field];
@@ -4075,19 +4168,27 @@ GQL;
     }
 
     /**
-     * Delete an ImageAttachment in Nautobot.
+     * Delete an ImageAttachment in Nautobot (verifying it belongs to `$lnmsDevice`, its rack, or its location).
      *
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function deleteImageAttachment(string $attachmentId, int $lnmsDeviceId = 0): array
+    public function deleteImageAttachment(string $attachmentId, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = ['attachment_id' => $attachmentId];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('attachment', $attachmentId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $res = $this->client->delete('/api/extras/image-attachments/'.rawurlencode($attachmentId).'/');
         if (! $res['ok']) {
             return ['ok' => false, 'message' => $res['error'] ?? 'Failed to delete photo'];
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Photo deleted in Nautobot.'];
+        return ['ok' => true, 'message' => 'Photo deleted in Nautobot.', 'before' => $before];
     }
 
     /**
@@ -4103,6 +4204,14 @@ GQL;
             return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
         }
         $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $before = [
+            'rack' => (string) ($match['device']['rack']['id'] ?? ''),
+            'position' => $match['device']['position'] ?? null,
+            'face' => (string) ($match['device']['face']['value'] ?? $match['device']['face'] ?? ''),
+            'serial' => (string) ($match['device']['serial'] ?? ''),
+            'asset_tag' => (string) ($match['device']['asset_tag'] ?? ''),
+            'comments' => (string) ($match['device']['comments'] ?? ''),
+        ];
         $payload = self::buildDevicePatchPayload($input);
         if ($payload === []) {
             return ['ok' => false, 'message' => 'No valid fields to update.'];
@@ -4114,7 +4223,7 @@ GQL;
         }
         $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
 
-        return ['ok' => true, 'message' => 'Device updated in Nautobot.'];
+        return ['ok' => true, 'message' => 'Device updated in Nautobot.', 'before' => $before, 'device_uuid' => $deviceUuid];
     }
 
     /**
@@ -4220,29 +4329,45 @@ GQL;
     }
 
     /**
-     * Remove / unassign a ContactAssociation in Nautobot.
+     * Remove / unassign a ContactAssociation in Nautobot (verifying it belongs to `$lnmsDevice`).
      *
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function removeContactAssociation(string $assocId, int $lnmsDeviceId = 0): array
+    public function removeContactAssociation(string $assocId, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = ['assoc_id' => $assocId];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('contact_assoc', $assocId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $res = $this->client->delete('/api/extras/contact-associations/'.rawurlencode($assocId).'/');
         if (! $res['ok']) {
             return ['ok' => false, 'message' => $res['error'] ?? 'Failed to remove contact association'];
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Contact removed from device in Nautobot.'];
+        return ['ok' => true, 'message' => 'Contact removed from device in Nautobot.', 'before' => $before];
     }
 
     /**
-     * Update a WAN / ISP Circuit (status, commit_rate, description) in Nautobot.
+     * Update a WAN / ISP Circuit (status, commit_rate, description) in Nautobot (verifying it terminates on `$lnmsDevice`).
      *
      * @param array<string, mixed> $input
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function updateCircuit(string $circuitId, array $input, int $lnmsDeviceId = 0): array
+    public function updateCircuit(string $circuitId, array $input, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = [];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('circuit', $circuitId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $payload = self::buildCircuitPatchPayload($input);
         if ($payload === []) {
             return ['ok' => false, 'message' => 'No circuit fields to update.'];
@@ -4253,7 +4378,7 @@ GQL;
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Circuit updated in Nautobot.'];
+        return ['ok' => true, 'message' => 'Circuit updated in Nautobot.', 'before' => $before];
     }
 
     /**
@@ -4320,13 +4445,21 @@ GQL;
     }
 
     /**
-     * Update a DLM Support Contract (number, start, end, comments) in Nautobot.
+     * Update a DLM Support Contract (number, start, end, comments) in Nautobot (verifying device ownership).
      *
      * @param array<string, mixed> $input
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function updateContract(string $contractId, array $input, int $lnmsDeviceId = 0): array
+    public function updateContract(string $contractId, array $input, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = [];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('contract', $contractId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $payload = self::buildContractPatchPayload($input);
         if ($payload === []) {
             return ['ok' => false, 'message' => 'No contract fields to update.'];
@@ -4337,7 +4470,7 @@ GQL;
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'Support contract updated in Nautobot.'];
+        return ['ok' => true, 'message' => 'Support contract updated in Nautobot.', 'before' => $before];
     }
 
     /**
@@ -4366,13 +4499,21 @@ GQL;
     }
 
     /**
-     * Update a Nautobot 3.x VPN Tunnel (status, description).
+     * Update a Nautobot 3.x VPN Tunnel (status, description) (verifying endpoint ownership).
      *
      * @param array<string, mixed> $input
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,forbidden?:bool}
      */
-    public function updateVpnTunnel(string $tunnelId, array $input, int $lnmsDeviceId = 0): array
+    public function updateVpnTunnel(string $tunnelId, array $input, int $lnmsDeviceId = 0, ?object $lnmsDevice = null): array
     {
+        $before = [];
+        if ($lnmsDevice !== null) {
+            $own = $this->assertObjectOwnedByDevice('vpn_tunnel', $tunnelId, $lnmsDevice);
+            if (! $own['ok']) {
+                return ['ok' => false, 'forbidden' => ! empty($own['forbidden']), 'message' => $own['message']];
+            }
+            $before = $own['before'];
+        }
         $payload = [];
         if (array_key_exists('status', $input) && trim((string) $input['status']) !== '') {
             $payload['status'] = trim((string) $input['status']);
@@ -4389,7 +4530,184 @@ GQL;
         }
         $this->forgetDeviceCache($lnmsDeviceId);
 
-        return ['ok' => true, 'message' => 'VPN tunnel updated in Nautobot.'];
+        return ['ok' => true, 'message' => 'VPN tunnel updated in Nautobot.', 'before' => $before];
+    }
+
+    /**
+     * Check whether a device role represents passive/non-pollable infrastructure
+     * that should never be flagged as a LibreNMS Monitoring Gap.
+     */
+    public static function isPassiveRole(string $role): bool
+    {
+        $r = strtolower(trim($role));
+        if ($r === '') {
+            return false;
+        }
+        foreach (['patch panel', 'patch-panel', 'patchpanel', 'pdu', 'passive', 'cabinet', 'rack', 'cable management', 'odf', 'power panel', 'breaker'] as $needle) {
+            if (str_contains($r, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Pure check whether a loaded cable detail array terminates on `$deviceUuid`.
+     *
+     * @param array<string, mixed> $detail
+     */
+    public static function cableDetailBelongsToDevice(array $detail, string $deviceUuid): bool
+    {
+        if ($deviceUuid === '') {
+            return false;
+        }
+        if (isset($detail['side_a']) && is_array($detail['side_a']) && (string) ($detail['side_a']['device_id'] ?? '') === $deviceUuid) {
+            return true;
+        }
+        foreach (($detail['side_b'] ?? []) as $slot) {
+            if (is_array($slot) && (string) ($slot['device_id'] ?? '') === $deviceUuid) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return array{ok:bool,uuid:string,device?:array<string,mixed>,message:string} */
+    private function resolveSafeDeviceUuid(object $lnmsDevice): array
+    {
+        $match = $this->matcher->find($lnmsDevice);
+        if ($match['device'] === null) {
+            return ['ok' => false, 'uuid' => '', 'message' => 'Device not found in Nautobot.'];
+        }
+        $uuid = (string) ($match['device']['id'] ?? '');
+        if ($uuid === '') {
+            return ['ok' => false, 'uuid' => '', 'message' => 'Matched Nautobot device has no UUID.'];
+        }
+
+        return ['ok' => true, 'uuid' => $uuid, 'device' => $match['device'], 'message' => ''];
+    }
+
+    /**
+     * Enforce object-level authorization so a user with access to Device A cannot
+     * read/modify/delete Nautobot objects belonging to Device B by guessing UUIDs.
+     *
+     * @return array{ok:bool,forbidden:bool,before:array<string,mixed>,message:string}
+     */
+    private function assertObjectOwnedByDevice(string $type, string $objectId, object $lnmsDevice): array
+    {
+        $dev = $this->resolveSafeDeviceUuid($lnmsDevice);
+        if (! $dev['ok']) {
+            return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => $dev['message']];
+        }
+        $deviceUuid = $dev['uuid'];
+        $rawDev = $dev['device'] ?? [];
+
+        switch ($type) {
+            case 'interface':
+                $res = $this->client->get('/api/dcim/interfaces/'.rawurlencode($objectId).'/', ['depth' => 1]);
+                if (! $res['ok'] || ! is_array($res['data'])) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Interface not found or inaccessible.'];
+                }
+                if ((string) ($res['data']['device']['id'] ?? '') !== $deviceUuid) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Interface does not belong to this device.'];
+                }
+
+                return ['ok' => true, 'forbidden' => false, 'before' => ['name' => (string) ($res['data']['name'] ?? ''), 'description' => (string) ($res['data']['description'] ?? '')], 'message' => ''];
+
+            case 'cable':
+                $detail = $this->loadCableWithTerminations($objectId);
+                if ($detail === null) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Cable not found or inaccessible.'];
+                }
+                if (! self::cableDetailBelongsToDevice($detail, $deviceUuid)) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Cable does not terminate on this device.'];
+                }
+
+                return ['ok' => true, 'forbidden' => false, 'before' => ['label' => (string) ($detail['label'] ?? ''), 'status' => (string) ($detail['status'] ?? ''), 'type' => (string) ($detail['type'] ?? ''), 'color' => (string) ($detail['color'] ?? '')], 'message' => ''];
+
+            case 'attachment':
+                $res = $this->client->get('/api/extras/image-attachments/'.rawurlencode($objectId).'/', ['depth' => 1]);
+                if (! $res['ok'] || ! is_array($res['data'])) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Image attachment not found or inaccessible.'];
+                }
+                $objId = (string) ($res['data']['object_id'] ?? '');
+                $allowedIds = array_filter([
+                    $deviceUuid,
+                    (string) ($rawDev['rack']['id'] ?? ''),
+                    (string) ($rawDev['location']['id'] ?? ''),
+                ]);
+                if ($objId === '' || ! in_array($objId, $allowedIds, true)) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Image attachment does not belong to this device, rack, or location.'];
+                }
+
+                return ['ok' => true, 'forbidden' => false, 'before' => ['name' => (string) ($res['data']['name'] ?? ''), 'object_id' => $objId], 'message' => ''];
+
+            case 'contact_assoc':
+                $res = $this->client->get('/api/extras/contact-associations/'.rawurlencode($objectId).'/', ['depth' => 1]);
+                if (! $res['ok'] || ! is_array($res['data'])) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Contact association not found or inaccessible.'];
+                }
+                if ((string) ($res['data']['associated_object_id'] ?? '') !== $deviceUuid) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Contact association does not belong to this device.'];
+                }
+
+                return ['ok' => true, 'forbidden' => false, 'before' => ['contact' => (string) ($res['data']['contact']['name'] ?? $res['data']['team']['name'] ?? ''), 'role' => (string) ($res['data']['role']['name'] ?? '')], 'message' => ''];
+
+            case 'circuit':
+                $circuits = $this->fetchCircuits($deviceUuid, $this->client->baseUrl());
+                foreach ($circuits['items'] as $c) {
+                    if ((string) ($c['id'] ?? '') === $objectId) {
+                        return ['ok' => true, 'forbidden' => false, 'before' => ['cid' => (string) ($c['cid'] ?? ''), 'status' => (string) ($c['status'] ?? ''), 'commit_rate' => $c['commit_rate'] ?? null, 'description' => (string) ($c['description'] ?? '')], 'message' => ''];
+                    }
+                }
+
+                return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Circuit does not terminate on this device.'];
+
+            case 'contract':
+                $res = $this->client->get('/api/plugins/nautobot-device-lifecycle-mgmt/contract/'.rawurlencode($objectId).'/', ['depth' => 1]);
+                if (! $res['ok'] || ! is_array($res['data'])) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Support contract not found or inaccessible.'];
+                }
+                $assigned = $res['data']['devices'] ?? [];
+                $foundDev = false;
+                if (is_array($assigned)) {
+                    foreach ($assigned as $ad) {
+                        $adId = is_array($ad) ? (string) ($ad['id'] ?? '') : (string) $ad;
+                        if ($adId === $deviceUuid) {
+                            $foundDev = true;
+                            break;
+                        }
+                    }
+                }
+                if (! $foundDev) {
+                    $lc = $this->fetchLifecycle(DeviceMatcher::normalizeDevice($rawDev, $this->client->baseUrl()), $this->client->baseUrl());
+                    foreach (($lc['contracts'] ?? []) as $c) {
+                        if ((string) ($c['id'] ?? '') === $objectId) {
+                            $foundDev = true;
+                            break;
+                        }
+                    }
+                }
+                if (! $foundDev) {
+                    return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Support contract is not associated with this device.'];
+                }
+
+                return ['ok' => true, 'forbidden' => false, 'before' => ['number' => (string) ($res['data']['number'] ?? ''), 'start' => (string) ($res['data']['start'] ?? ''), 'end' => (string) ($res['data']['end'] ?? ''), 'comments' => (string) ($res['data']['comments'] ?? '')], 'message' => ''];
+
+            case 'vpn_tunnel':
+                $tunnels = $this->fetchVpnTunnels($deviceUuid, $this->client->baseUrl());
+                foreach (($tunnels['items'] ?? []) as $t) {
+                    if ((string) ($t['id'] ?? '') === $objectId) {
+                        return ['ok' => true, 'forbidden' => false, 'before' => ['name' => (string) ($t['name'] ?? ''), 'status' => (string) ($t['status'] ?? ''), 'description' => (string) ($t['description'] ?? '')], 'message' => ''];
+                    }
+                }
+
+                return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'VPN tunnel does not terminate on this device.'];
+        }
+
+        return ['ok' => false, 'forbidden' => true, 'before' => [], 'message' => 'Unsupported object ownership check.'];
     }
 
     /**
@@ -5313,7 +5631,7 @@ GQL;
             if ($nb['domain'] !== '') { $siteAgg[$siteName]['domains'][$nb['domain']] = true; }
             if ($nb['environment'] !== '') { $siteAgg[$siteName]['environments'][$nb['environment']] = true; }
 
-            if (! $isMonitored && strcasecmp((string) $nb['status'], 'Active') === 0) {
+            if (! $isMonitored && strcasecmp((string) $nb['status'], 'Active') === 0 && ! self::isPassiveRole((string) $nb['role'])) {
                 $issues = ['monitoring_gap'];
                 if (! $hasSerial) { $issues[] = 'serial_missing_in_nautobot'; }
                 if (! $hasIp) { $issues[] = 'ip_missing'; }
@@ -5988,12 +6306,26 @@ GQL;
             }
         }
 
+        $normalizedDevices = [];
         $nonActiveDevices = [];
         $filterLocations = [];
         $filterRoles = [];
         $filterTags = [];
         foreach ($devicesRes['items'] as $d) {
             $normD = DeviceMatcher::normalizeDevice($d, $this->client->baseUrl());
+            $normalizedDevices[] = [
+                'id' => $normD['id'],
+                'name' => $normD['name'],
+                'role' => $normD['role'],
+                'model' => $normD['model'],
+                'serial' => $normD['serial'],
+                'primary_ip' => $normD['primary_ip_clean'],
+                'location' => $normD['location'],
+                'rack' => $normD['rack'],
+                'position' => $normD['position_num'],
+                'status' => $normD['status'],
+                'ui_url' => $normD['ui_url'],
+            ];
             if ($normD['location'] !== '') {
                 $filterLocations[$normD['location']] = true;
             }
@@ -6143,6 +6475,7 @@ GQL;
                 'spof_findings' => count($resilienceAudit['findings']),
             ],
             'nonActiveDevices' => array_slice($nonActiveDevices, 0, 25),
+            'devices' => $normalizedDevices,
             'circuits' => array_slice($circuitsRes['items'], 0, 25),
             'circuitHealth' => $circuitHealth,
             'resilienceAudit' => $resilienceAudit,

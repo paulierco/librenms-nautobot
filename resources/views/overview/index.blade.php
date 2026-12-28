@@ -530,7 +530,7 @@
                                                 <button type="button" class="btn btn-primary btn-xs" data-nb-q-preview="{{ $qb['key'] }}">{{ $qb['action_label'] }}</button>
                                                 <button type="button" class="btn btn-default btn-xs" data-nb-q-csv="{{ $qb['key'] }}" title="Export batch CSV"><i class="fa fa-download"></i></button>
                                                 @if(!empty($isAdmin))
-                                                    <button type="button" class="btn btn-success btn-xs" data-nb-q-approve="{{ $qb['key'] }}" data-nb-q-issue="{{ $qb['issue'] }}" title="Approve batch & record in audit history"><i class="fa fa-check"></i> Approve</button>
+                                                    <button type="button" class="btn btn-success btn-xs" data-nb-q-approve="{{ $qb['key'] }}" data-nb-q-issue="{{ $qb['issue'] }}" title="Mark batch reviewed and record in audit history (no Nautobot writes performed)"><i class="fa fa-check"></i> Mark Reviewed</button>
                                                 @endif
                                             </td>
                                         </tr>
@@ -568,10 +568,10 @@
                         </div>
                         @if(!empty($recQueue['approval_history']))
                             <div style="margin-top:10px;border-top:1px solid var(--nb-border);padding-top:8px">
-                                <strong style="font-size:11px;color:var(--nb-muted);display:block;margin-bottom:4px">Recent Batch Approval History</strong>
+                                <strong style="font-size:11px;color:var(--nb-muted);display:block;margin-bottom:4px">Recent Batch Review History</strong>
                                 <div style="max-height:110px;overflow:auto">
                                     <table class="table table-condensed" style="font-size:11px;margin:0">
-                                        <thead><tr><th>Time (UTC)</th><th>Approver</th><th>Batch</th><th>Details</th></tr></thead>
+                                        <thead><tr><th>Time (UTC)</th><th>Reviewer</th><th>Batch</th><th>Details</th></tr></thead>
                                         <tbody>
                                             @foreach($recQueue['approval_history'] as $ah)
                                                 <tr>
@@ -1220,6 +1220,12 @@
     }
     qRegSel?.addEventListener('change', filterQueueByRegion);
 
+    function csvCell(v) {
+        let s = String(v ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return '"' + s.replace(/"/g, '""') + '"';
+    }
+
     function exportQueueCsv(batchKey) {
         if (!qRoot) return;
         const lines = ['Batch,Device,Site,Region,Owner,Current_State,Proposed_Change'];
@@ -1231,7 +1237,7 @@
             d.querySelectorAll('[data-nb-q-item]').forEach((tr) => {
                 if (tr.style.display === 'none') return;
                 const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim());
-                lines.push([bk, ...tds].map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(','));
+                lines.push([bk, ...tds].map(csvCell).join(','));
             });
         });
         const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
@@ -1261,7 +1267,7 @@
             const row = qRoot.querySelector('[data-nb-q-batch="' + key + '"]');
             const cnt = Number(row?.querySelector('[data-nb-q-count]')?.textContent || '0');
             const reg = (qRegSel?.value || '').trim() || 'All Regions';
-            const notes = window.prompt('Optional approval / change ticket note for "' + issue + '" (' + cnt + ' items, ' + reg + '):', '');
+            const notes = window.prompt('Optional review / ticket note for "' + issue + '" (' + cnt + ' items, ' + reg + '):', '');
             if (notes === null) return;
             appBtn.disabled = true;
             const resp = await fetch(@json(route('nautobot.queue.approve')), {
@@ -1299,7 +1305,7 @@
         document.querySelectorAll('[data-nb-fw-row]').forEach((r) => {
             if (r.style.display === 'none') return;
             const cells = [r.dataset.fwDevice, r.dataset.fwSite, r.dataset.fwModel, r.dataset.fwCur, r.dataset.fwTgt]
-                .map((v) => '"' + String(v || '').replace(/"/g, '""') + '"');
+                .map(csvCell);
             lines.push(cells.join(','));
         });
         const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });

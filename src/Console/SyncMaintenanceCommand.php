@@ -120,15 +120,21 @@ final class SyncMaintenanceCommand extends Command
         }
 
         // Phase 2: Apply planned changes.
-        $now = gmdate('Y-m-d H:i:s');
-        $end = gmdate('Y-m-d H:i:s', time() + ($hours * 3600));
+        // AlertSchedule::setStartAttribute()/setEndAttribute() parse naive strings in config('app.timezone')
+        // before converting to UTC, so always pass explicit UTC ISO-8601 ('Z') strings to the model setters,
+        // and keep raw UTC 'Y-m-d H:i:s' for query-builder updates that bypass mutators.
+        $window = self::buildUtcWindow(time(), $hours);
+        $nowSql = $window['now_sql'];
+        $startIso = $window['start_iso'];
+        $endIso = $window['end_iso'];
+        $endLabel = $window['end_label'];
         $synced = 0;
         $expired = 0;
 
         foreach ($planSync as $device) {
             $title = '[Nautobot Auto] '.$device->hostname;
             if ($dryRun) {
-                $this->line("DRY-RUN: would schedule maintenance for {$device->hostname} (#{$device->device_id}) until {$end} UTC");
+                $this->line("DRY-RUN: would schedule maintenance for {$device->hostname} (#{$device->device_id}) until {$endLabel} UTC");
                 $synced++;
                 continue;
             }
@@ -140,8 +146,8 @@ final class SyncMaintenanceCommand extends Command
                 $schedule->notes = 'Automatically synced from Nautobot Maintenance status.';
                 $schedule->recurring = 0;
             }
-            $schedule->start = $now;
-            $schedule->end = $end;
+            $schedule->start = $startIso;
+            $schedule->end = $endIso;
             $schedule->save();
 
             DB::table('alert_schedulables')->updateOrInsert([
@@ -153,9 +159,9 @@ final class SyncMaintenanceCommand extends Command
                 (int) $device->device_id,
                 SuppressionStateStore::REASON_MAINTENANCE,
                 (bool) ($device->disable_notify ?? false),
-                ['schedule_title' => $title, 'end' => $end]
+                ['schedule_title' => $title, 'end' => $endIso]
             );
-            $this->info("Synced maintenance window for {$device->hostname} until {$end} UTC");
+            $this->info("Synced maintenance window for {$device->hostname} until {$endLabel} UTC");
             $synced++;
         }
 
@@ -170,8 +176,8 @@ final class SyncMaintenanceCommand extends Command
             if ($title !== '') {
                 AlertSchedule::query()
                     ->where('title', $title)
-                    ->where('end', '>', $now)
-                    ->update(['end' => $now]);
+                    ->where('end', '>', $nowSql)
+                    ->update(['end' => $nowSql]);
             }
             SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_MAINTENANCE);
             $this->info("Expired [Nautobot Auto] maintenance window for device #{$deviceId}");
@@ -181,6 +187,23 @@ final class SyncMaintenanceCommand extends Command
         $this->info("Done. Synced: {$synced}, Expired: {$expired}, Skipped ambiguous: {$skippedAmbiguous}.");
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Build timezone-safe UTC window timestamps for LibreNMS AlertSchedule.
+     *
+     * @return array{start_iso:string,end_iso:string,now_sql:string,end_label:string}
+     */
+    public static function buildUtcWindow(int $nowTs, int $hours): array
+    {
+        $endTs = $nowTs + (max(1, $hours) * 3600);
+
+        return [
+            'start_iso' => gmdate('Y-m-d\TH:i:s\Z', $nowTs),
+            'end_iso' => gmdate('Y-m-d\TH:i:s\Z', $endTs),
+            'now_sql' => gmdate('Y-m-d H:i:s', $nowTs),
+            'end_label' => gmdate('Y-m-d H:i:s', $endTs),
+        ];
     }
 
     /** @return array{device:?Device,ambiguous:bool} */

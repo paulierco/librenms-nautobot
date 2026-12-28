@@ -68,8 +68,11 @@
                     </div>
                     <div class="col-md-4">
                         <div class="form-group">
-                            <label for="nb-webhook-secret">Webhook HMAC-SHA512 Secret <small class="text-muted">(optional)</small></label>
-                            <input type="password" class="form-control" id="nb-webhook-secret" name="webhook_secret" value="{{ $settings['webhook_secret'] ?? '' }}" autocomplete="new-password" placeholder="Optional — enables /plugin/nautobot/webhook">
+                            <label for="nb-webhook-secret">Webhook HMAC-SHA512 Secret <small class="text-muted">(encrypted at rest)</small></label>
+                            <input type="password" class="form-control" id="nb-webhook-secret" name="webhook_secret" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_webhook_secret']) ? '•••••••• (saved in DB — leave blank to keep)' : (!empty($settings['webhook_secret']) ? 'Using NAUTOBOT_WEBHOOK_SECRET from .env' : 'Optional — enables /plugin/nautobot/webhook') }}">
+                            @if(!empty($settings['has_db_webhook_secret']))
+                                <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_webhook_secret" value="1"> Clear saved webhook secret</label>
+                            @endif
                         </div>
                     </div>
                 </div>

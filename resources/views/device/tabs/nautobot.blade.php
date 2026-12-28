@@ -44,6 +44,7 @@
     $wCircuits = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'circuits');
     $wNotes = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'notes_fields');
     $wContractsVpn = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contracts_vpn');
+    $wJobs = $writeSafe && (bool) \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('enable_write_actions', false) && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canRunJobs($u);
 @endphp
 <div class="row" data-nautobot-root>
     <div class="col-md-12">
@@ -887,8 +888,19 @@
                                     @endif
                                 </span>
                                 <div style="display:flex;gap:6px;flex-wrap:wrap">
-                                    @if($gc['compliant'] === false && count($allowedJobs) > 0)
-                                        <button type="button" class="btn btn-warning btn-xs" data-nb-run-job="{{ $allowedJobs[0] }}"><i class="fa fa-play"></i> Run {{ $allowedJobs[0] }}</button>
+                                    @php
+                                        $gcRemediationJob = null;
+                                        if ($gc['compliant'] === false && $wJobs) {
+                                            foreach ($allowedJobs as $aj) {
+                                                if (preg_match('/golden|config|compliance|remediat/i', (string) $aj) === 1) {
+                                                    $gcRemediationJob = (string) $aj;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    @endphp
+                                    @if($gcRemediationJob !== null)
+                                        <button type="button" class="btn btn-warning btn-xs" data-nb-run-job="{{ $gcRemediationJob }}"><i class="fa fa-play"></i> Run {{ $gcRemediationJob }}</button>
                                     @endif
                                     @if(!empty($gc['ui_url']))
                                         <a href="{{ $gc['ui_url'] }}" target="_blank" rel="noopener" class="btn btn-default btn-xs">View in Nautobot ↗</a>
@@ -1797,7 +1809,7 @@
                                 </div>
                             @endif
 
-                            @if(count($allowedJobs) > 0)
+                            @if(count($allowedJobs) > 0 && $wJobs)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4><span><i class="fa fa-play-circle-o"></i> Trigger Nautobot Jobs</span></h4>
                                     <p class="text-muted" style="font-size:12px;margin:0 0 8px">Run an admin-approved Nautobot Job against <strong>{{ $nb['name'] }}</strong>:</p>
@@ -1901,7 +1913,11 @@
     if (csvBtn) {
         csvBtn.addEventListener('click', () => {
             const rows = getVisibleCableRows();
-            const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+            const q = (v) => {
+                let s = String(v ?? '');
+                if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+                return '"' + s.replace(/"/g, '""') + '"';
+            };
             const lines = [['Device', 'Location', 'Rack', 'Interface', 'Description', 'Cable', 'Color', 'Type / Length', 'Connected Endpoint'].map(q).join(',')];
             rows.forEach((r) => {
                 lines.push([patchMeta.device, patchMeta.location, patchMeta.rack, r.iface, r.desc, r.cable, r.color ? '#' + r.color : '', r.type, r.peer].map(q).join(','));

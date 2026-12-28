@@ -1,0 +1,12 @@
+parameters:
+    level: 2
+    paths:
+        - src
+        - config
+        - routes
+    ignoreErrors:
+        # LibreNMS host application classes (not bundled in this standalone plugin repo).
+        - '#Class (App|LibreNMS\\Interfaces|LibreNMS\\Enum|Illuminate|Carbon|Date)#'
+        - '#unknown class (App|LibreNMS\\Interfaces|LibreNMS\\Enum|Illuminate|Carbon|Date)#'
+        - '#Function (config|env|url|route|view|abort|abort_unless|response|redirect|auth|app|storage_path|session) not found#'
+    reportUnmatchedIgnoredErrors: false

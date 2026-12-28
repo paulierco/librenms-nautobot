@@ -41,15 +41,22 @@ final class NautobotSettingsController
             ->with($saved ? 'nb_ok' : 'nb_err', $saved ? 'Nautobot settings saved.' : 'Could not save settings to plugins table.');
     }
 
-    /** Test connection using submitted form values (falling back to saved token if token field is blank). */
+    /** Test connection using submitted form values (only reuses saved token when URL matches configured origin). */
     public function testConnection(Request $request): JsonResponse
     {
         $this->authorizeAdmin($request);
 
         $current = SettingsStore::all(true);
-        $url = trim((string) $request->input('url', $current['url'] ?? ''));
+        $savedUrl = (string) ($current['url'] ?? '');
+        $url = trim((string) $request->input('url', $savedUrl));
         $token = trim((string) $request->input('token', ''));
         if ($token === '') {
+            if ($savedUrl === '' || ! NautobotClient::matchesOrigin($savedUrl, $url)) {
+                return response()->json([
+                    'ok' => false,
+                    'error' => 'Enter an API token when testing a different Nautobot origin URL (saved token is never sent to another host/scheme/port).',
+                ], 422);
+            }
             $token = (string) ($current['token'] ?? '');
         }
         $verifySsl = $request->has('verify_ssl')
@@ -110,7 +117,7 @@ final class NautobotSettingsController
         try {
             $fleet = Cache::get('nautobot.fleet.overview');
             if (is_array($fleet) && is_array($fleet['audit'] ?? null)) {
-                $unresolvedCount = count($fleet['audit']['shadow_devices'] ?? []) + count($fleet['audit']['ambiguous_matches'] ?? []);
+                $unresolvedCount = count($fleet['audit']['shadowDevices'] ?? []) + count($fleet['audit']['ambiguousDevices'] ?? []);
             }
         } catch (\Throwable) {
         }

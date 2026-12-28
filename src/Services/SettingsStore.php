@@ -72,6 +72,7 @@ final class SettingsStore
             'custom_links' => (string) config('nautobot.custom_links', '[]'),
             'has_db_token' => false,
             'has_db_write_token' => false,
+            'has_db_webhook_secret' => false,
         ];
 
         $stored = self::readRawDbSettings();
@@ -94,6 +95,13 @@ final class SettingsStore
             if ($decryptedWrite !== '') {
                 $defaults['write_token'] = $decryptedWrite;
                 $defaults['has_db_write_token'] = true;
+            }
+        }
+        if (! empty($stored['webhook_secret_encrypted']) && is_string($stored['webhook_secret_encrypted'])) {
+            $decryptedHook = self::decryptToken($stored['webhook_secret_encrypted']);
+            if ($decryptedHook !== '') {
+                $defaults['webhook_secret'] = $decryptedHook;
+                $defaults['has_db_webhook_secret'] = true;
             }
         }
 
@@ -139,7 +147,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'webhook_secret', 'ownership_matrix', 'doc_weights'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -216,14 +224,18 @@ final class SettingsStore
             if (array_key_exists('ca_bundle', $input)) {
                 $next['ca_bundle'] = trim((string) $input['ca_bundle']);
             }
-            if (array_key_exists('webhook_secret', $input)) {
-                $next['webhook_secret'] = trim((string) $input['webhook_secret']);
-            }
             if (array_key_exists('ownership_matrix', $input)) {
                 $next['ownership_matrix'] = trim((string) $input['ownership_matrix']);
             }
             if (array_key_exists('doc_weights', $input)) {
                 $next['doc_weights'] = trim((string) $input['doc_weights']);
+            }
+
+            if (! empty($input['clear_webhook_secret'])) {
+                unset($next['webhook_secret_encrypted'], $next['webhook_secret']);
+            } elseif (isset($input['webhook_secret']) && trim((string) $input['webhook_secret']) !== '') {
+                $next['webhook_secret_encrypted'] = self::encryptToken(trim((string) $input['webhook_secret']));
+                unset($next['webhook_secret']);
             }
 
             if (! empty($input['clear_token'])) {
@@ -405,6 +417,28 @@ final class SettingsStore
         }
 
         return isset($user->level) && is_numeric($user->level) && (int) $user->level >= 10;
+    }
+
+    /**
+     * Check whether a LibreNMS User may view fleet-wide Nautobot data (Overview, Site Packages, CSV exports, fleet MCP tools).
+     * Requires administrator or LibreNMS `global-read` (matching DevicePolicy semantics).
+     */
+    public static function canViewFleet(?object $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+        if (self::isAdmin($user)) {
+            return true;
+        }
+        if (method_exists($user, 'can') && $user->can('global-read')) {
+            return true;
+        }
+        if (method_exists($user, 'hasRole') && $user->hasRole('global-read')) {
+            return true;
+        }
+
+        return isset($user->level) && is_numeric($user->level) && (int) $user->level >= 5;
     }
 
     /**

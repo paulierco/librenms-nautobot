@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.26.0 (2026-12-28)
+
+### Fixed (Critical Runtime Bugs)
+- Added missing `NautobotDataService::buildDeviceContext()` and `buildFleetOverview()` aliases (and switched internal callers to `forDevice()` / `fleetOverview()`), fixing crashes in alert context, device JSON API, change impact, `nautobot:sync-cache`, and 11/12 read-only tool endpoints.
+- Fixed mismatched context keys (`goldenConfig`, `circuits.maintenances`, `resilienceAudit`, `hardwareReplacement`, `lldpAudit`, `confidence`, `shadowDevices`, `ambiguousDevices`) across `formatAlertContext()`, `NautobotMcpController`, and the API Health Dashboard.
+- Fixed `SyncMaintenanceCommand` timezone shift by passing explicit UTC ISO-8601 (`Z`) timestamps to LibreNMS `AlertSchedule::setStartAttribute()`/`setEndAttribute()`.
+- Populated `devices` in `fleetOverview()` so offline Site Documentation Packages and `get_location_inventory` include full site inventories.
+- Fixed `NautobotClient::resolveSameOriginNext()` doubling base URL path prefixes when Nautobot is hosted under a subpath (e.g. `/nautobot`).
+- Excluded passive infrastructure roles (patch panels, PDUs, cabinets, racks, ODFs) from `monitoringGaps`.
+
+### Security
+- Enforced `enable_write_actions` and `checkWriteSafety()` on `runJob` (controller & service) and stopped the Golden Config button from blindly running `$allowedJobs[0]`.
+- Added strict object-level device ownership verification across traces, cables, cable terminations, image attachments, contact associations, circuits, support contracts, VPN tunnels, and interface descriptions (returning HTTP 403 on cross-device UUID access).
+- Restricted Fleet Overview, Site Documentation Packages, EoL CSV export, and fleet-wide tool endpoints to admin or LibreNMS `global-read` (`SettingsStore::canViewFleet()`).
+- Closed all 9 missing write audit log entries (`update_cable_termination`, `upload_photo`, `delete_photo`, `assign_contact`, `remove_contact`, `update_circuit`, `update_fields`, `update_contract`, `update_vpn_tunnel`) and populated `before` snapshots.
+- Encrypted `webhook_secret` at rest (`webhook_secret_encrypted`) and stopped echoing it into Settings HTML.
+- Prevented Settings `testConnection` from sending saved tokens to a different origin URL.
+- Escaped error messages in `port-cable.blade.php` using `textContent` (fixed XSS).
+- Neutralized spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`) across all PHP and JS CSV exports.
+- Renamed queue "Approve" action to **Mark Reviewed** to reflect its actual audit-only behavior.
+
+### Tests & CI
+- Added `phpstan.neon` and a PHPStan CI job plus regression tests for every bug and security fix above.
+
 ## v1.25.0 (2026-12-12)
 
 - Offline Site Packages, Spare Equipment Planning, Change Impact & Site Readiness.
