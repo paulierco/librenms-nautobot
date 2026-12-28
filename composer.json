@@ -1,6 +1,6 @@
 {
     "name": "community/librenms-nautobot",
-    "description": "Network Source-of-Truth reconciliation, infrastructure compliance, and operational context plugin for LibreNMS and Nautobot 2.x/3.x.",
+    "description": "See Nautobot data inside LibreNMS, and find where your documentation and your live network disagree.",
     "type": "library",
     "license": "MIT",
     "require": {

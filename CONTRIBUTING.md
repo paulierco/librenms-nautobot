@@ -4,10 +4,11 @@ Thank you for contributing to `paulierco/librenms-nautobot`!
 
 ## Design Principles
 
-1. **Zero Custom Database Migrations:** Persist plugin configuration in LibreNMS's `plugins.settings` JSON column (`SettingsStore`) and operational state/history in `storage/app/nautobot-*/`.
+1. **Keep Storage Simple:** Persist plugin configuration in LibreNMS's `plugins.settings` JSON column (`SettingsStore`). State that commands update at the same time belongs in the plugin's own database tables. Never edit a migration that has been released.
 2. **Never Duplicate IPAM/VRF/VLAN/BGP Management:** Keep LibreNMS focused on operational context, reconciliation, physical/cabling visibility, compliance, lifecycle, and automation.
 3. **Read-Only by Default:** All write features must be opt-in, permission-gated (`SettingsStore::canWrite`), audit-logged (`WriteAuditStore`), and blocked on ambiguous device matches.
 4. **Nautobot 2.x & 3.x Compatibility:** Keep version-specific API behavior encapsulated in `src/Adapters/`.
+5. **Keep the README Short:** It covers what the plugin does, how to install it and basic troubleshooting. Put new details in `docs/`.
 
 ## Local Verification Checklist
 

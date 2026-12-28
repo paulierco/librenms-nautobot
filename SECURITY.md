@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| `1.27.2+` | Yes |
-| `< 1.27.2` | Upgrade to `1.27.2` (fixes Bearer API route model binding, legacy mute ownership migration, `link_id` & Side A cable ownership checks, image proxy scoping, topology `last_discovered` gating, MCP JSON-RPC 2.0 compliance, explicit Golden Config remediation job, and fleet menu authorization) |
+| Latest release | Yes |
+| Older releases | Please upgrade |
 
 ## Security Model & Hardening Controls
 

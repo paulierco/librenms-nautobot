@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.27.6 (2026-12-29)
+
+- New, shorter README. Details moved to `docs/`.
+- Fixed `NAUTOBOT_STATUS_MATRIX`, which had no effect. Unknown values are now ignored and logged.
+
 ## v1.27.5 (2026-12-28)
 
 ### Fixed (Bug Fixes Only)
