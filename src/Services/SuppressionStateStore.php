@@ -668,7 +668,7 @@ final class SuppressionStateStore
         }
     }
 
-    /** @return array{devices:array<string, array<string, mixed>>} */
+    /** @return array{devices:array<int|string, array<string, mixed>>} */
     private static function load(?string $pathOverride = null): array
     {
         $path = $pathOverride ?? self::defaultPath();
@@ -687,7 +687,7 @@ final class SuppressionStateStore
         return ['devices' => []];
     }
 
-    /** @param array{devices:array<string, array<string, mixed>>} $state */
+    /** @param array{devices:array<int|string, array<string, mixed>>} $state */
     private static function save(array $state, ?string $pathOverride = null): void
     {
         $path = $pathOverride ?? self::defaultPath();

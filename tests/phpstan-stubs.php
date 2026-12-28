@@ -60,6 +60,7 @@ namespace Illuminate\Support\Facades {
         public static function dropIfExists(string $table): void {}
     }
     class Log {
+        public static function warning(string $message, array $context = []): void {}
         public static function error(string $message, array $context = []): void {}
         public static function __callStatic(string $n, array $a): void {}
     }
@@ -76,6 +77,7 @@ namespace Illuminate\Support\Facades {
     }
     class DB {
         public static function table(string $table): mixed { return null; }
+        public static function transaction(callable $callback, int $attempts = 1): mixed { return $callback(); }
         public static function __callStatic(string $n, array $a): mixed { return null; }
     }
     class Gate {
