@@ -1630,4 +1630,14 @@ ok($badLinkRes['ok'] === false && ! empty($badLinkRes['forbidden'])
     && $goodCableRes['ok'] === true && count($mockCabClient->writes) === 1,
     'updateCableTermination (foreign link_id / invalid slot) and createCable (Side A ownership/type) block writes cleanly');
 
+// Fleet overview cleanup: repeated Firmware, CVE, and Spares sections removed while cards & EoL stay.
+$ovCleanTpl = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+ok(! str_contains($ovCleanTpl, 'nb-fw-campaign')
+    && ! str_contains($ovCleanTpl, 'applyFwCampaign')
+    && ! str_contains($ovCleanTpl, 'Prioritized CVE Exposure')
+    && str_contains($ovCleanTpl, 'nb-needs-action')
+    && str_contains($ovCleanTpl, 'Hardware Lifecycle')
+    && str_contains($sparesTpl, "\$m['deficit']"),
+    'Fleet overview removes duplicate Firmware/CVE/Spares sections while keeping needs-action cards, Hardware Lifecycle, and spares deficit');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

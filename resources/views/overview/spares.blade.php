@@ -73,7 +73,7 @@
                                     <td>{{ $m['region'] }}</td>
                                     <td class="text-right">{{ (int) $m['deployed'] }}</td>
                                     <td class="text-right">{{ (int) $m['spares'] }}</td>
-                                    <td class="text-right">{{ (int) $m['recommended_spares'] }}</td>
+                                    <td class="text-right">{{ (int) $m['recommended_spares'] }}@if(!empty($m['deficit']) && (int) $m['deficit'] > 0) <span class="text-danger">(-{{ (int) $m['deficit'] }})</span>@endif</td>
                                     <td><span class="label {{ $mCls }}">{{ $m['status'] }}</span></td>
                                 </tr>
                                 @endforeach
