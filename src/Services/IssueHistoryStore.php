@@ -359,11 +359,6 @@ final class IssueHistoryStore
         return StateTableHelper::hasTable(self::TABLE) && StateTableHelper::hasTable(self::METRICS_TABLE);
     }
 
-    public static function countOpenIssues(): int
-    {
-        return (int) DB::table(self::TABLE)->whereNull('gone_at')->count();
-    }
-
     public static function typeLabel(string $issueType): string
     {
         return self::TYPE_LABELS[$issueType] ?? ucfirst(str_replace('_', ' ', $issueType));
@@ -615,8 +610,10 @@ final class IssueHistoryStore
         ];
     }
 
-    private static function clip(string $value, int $max): string
+    public static function clip(string $value, int $max): string
     {
-        return strlen($value) > $max ? substr($value, 0, $max) : $value;
+        $clean = mb_scrub($value, 'UTF-8');
+
+        return mb_strlen($clean, 'UTF-8') > $max ? mb_substr($clean, 0, $max, 'UTF-8') : $clean;
     }
 }

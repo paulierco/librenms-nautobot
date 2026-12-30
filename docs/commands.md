@@ -74,7 +74,7 @@ Tracks new and no longer reported fleet reconciliation issues for the **Last 24 
 
 - The first run records all current issues as a baseline so nothing is shown as new on day one.
 - An issue is marked no longer reported only after two consecutive runs without it, avoiding false alarms from a single bad poll.
-- Runs abort without writing if Nautobot is unreachable, stale cached data is returned, the Devices list is truncated, or either side reports zero devices while open issues exist.
+- Runs abort without writing if Nautobot is unreachable, stale cached data is returned, the Devices list is truncated, or either side reports zero devices.
 - Closed entries older than 90 days are deleted automatically.
 
 ## Faster pages

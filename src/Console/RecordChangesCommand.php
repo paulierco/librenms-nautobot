@@ -55,51 +55,64 @@ final class RecordChangesCommand extends Command
         try {
             $fleet = $service->fleetOverview(true);
 
-            if (empty($fleet['connected']) || ! empty($fleet['error'])) {
-                $err = trim((string) ($fleet['error'] ?? 'Nautobot is not connected.'));
-                $this->error('Cannot record changes: '.$err);
-
-                return self::FAILURE;
-            }
-
-            if (! empty($fleet['stale'])) {
-                $reason = trim((string) ($fleet['stale_reason'] ?? ''));
-                $this->error('Cannot record changes: Fleet overview returned stale cached data'.($reason !== '' ? ' ('.$reason.')' : '.'));
-
-                return self::FAILURE;
-            }
-
-            if (IssueHistoryStore::isDevicesDatasetTruncated($fleet)) {
-                $this->error('Cannot record changes: Nautobot Devices dataset is truncated (pagination cap reached).');
-
-                return self::FAILURE;
-            }
-
-            $devCounts = IssueHistoryStore::fleetDeviceCounts($fleet);
-            $openStored = IssueHistoryStore::countOpenIssues();
-            if (($devCounts['nautobot'] === 0 || $devCounts['librenms'] === 0) && $openStored > 0) {
-                $side = $devCounts['nautobot'] === 0 ? 'Nautobot' : 'LibreNMS';
-                $this->error("Cannot record changes: {$side} returned zero devices while {$openStored} open issue(s) are stored.");
-
-                return self::FAILURE;
-            }
-
-            $res = IssueHistoryStore::recordFromFleet($fleet, $dryRun);
-            $prefix = $dryRun ? '[DRY-RUN] ' : '';
-
-            if ($res['first_run']) {
-                $this->info("{$prefix}Baseline recorded: {$res['baselined']} issue(s) stored as baseline (0 shown as new).");
-            } else {
-                $this->info(
-                    "{$prefix}Recorded changes at {$res['checked_at']} UTC: "
-                    ."new={$res['new']}, reopened={$res['reopened']}, still_open={$res['still_open']}, "
-                    ."pending_gone={$res['pending_gone']}, no_longer_reported={$res['gone']}, pruned={$res['pruned']}."
-                );
-            }
-
-            return self::SUCCESS;
+            return $this->recordFleet($fleet, $dryRun);
         } finally {
             SuppressionStateStore::releaseLock($lock);
         }
+    }
+
+    /**
+     * Validate a `fleetOverview()` snapshot and record changes (or preview on `$dryRun = true`).
+     *
+     * @param array<string, mixed> $fleet
+     */
+    public function recordFleet(array $fleet, bool $dryRun = false): int
+    {
+        if (empty($fleet['connected']) || ! empty($fleet['error'])) {
+            $err = trim((string) ($fleet['error'] ?? 'Nautobot is not connected.'));
+            $this->error('Cannot record changes: '.$err);
+
+            return self::FAILURE;
+        }
+
+        if (! empty($fleet['stale'])) {
+            $reason = trim((string) ($fleet['stale_reason'] ?? ''));
+            $this->error('Cannot record changes: Fleet overview returned stale cached data'.($reason !== '' ? ' ('.$reason.')' : '.'));
+
+            return self::FAILURE;
+        }
+
+        if (IssueHistoryStore::isDevicesDatasetTruncated($fleet)) {
+            $this->error('Cannot record changes: Nautobot Devices dataset is truncated (pagination cap reached).');
+
+            return self::FAILURE;
+        }
+
+        $devCounts = IssueHistoryStore::fleetDeviceCounts($fleet);
+        if ($devCounts['nautobot'] === 0) {
+            $this->error('Cannot record changes: Nautobot returned zero devices. Check the API token permissions.');
+
+            return self::FAILURE;
+        }
+        if ($devCounts['librenms'] === 0) {
+            $this->error('Cannot record changes: LibreNMS returned zero devices.');
+
+            return self::FAILURE;
+        }
+
+        $res = IssueHistoryStore::recordFromFleet($fleet, $dryRun);
+        $prefix = $dryRun ? '[DRY-RUN] ' : '';
+
+        if ($res['first_run']) {
+            $this->info("{$prefix}Baseline recorded: {$res['baselined']} issue(s) stored as baseline (0 shown as new).");
+        } else {
+            $this->info(
+                "{$prefix}Recorded changes at {$res['checked_at']} UTC: "
+                ."new={$res['new']}, reopened={$res['reopened']}, still_open={$res['still_open']}, "
+                ."pending_gone={$res['pending_gone']}, no_longer_reported={$res['gone']}, pruned={$res['pruned']}."
+            );
+        }
+
+        return self::SUCCESS;
     }
 }

@@ -1892,6 +1892,26 @@ $dPrune = IssueHistoryStore::reconcileSnapshot($ihState, [
 ok($dPrune['delete_keys'] === ['old_gone:9'] && $dPrune['stats']['pruned'] === 1,
     'IssueHistoryStore::reconcileSnapshot prunes gone_at rows older than 90 days and keeps recent ones');
 
+// Last 24 hours: UTF-8 clipping & invalid UTF-8 scrubbing.
+$longRoName = str_repeat('ș', 300);
+$longRoExtracted = IssueHistoryStore::extractIssuesFromFleet([
+    'audit' => [
+        'monitoringGaps' => [
+            ['id' => 'uuid-utf8-long', 'name' => $longRoName, 'ui_url' => 'https://nb.example.com/d/1'],
+            ['id' => 'uuid-utf8-bad', 'name' => "sw-\xC3\x28-bad-\xFF", 'ui_url' => 'https://nb.example.com/d/2'],
+        ],
+    ],
+]);
+$clippedRo = $longRoExtracted['monitoring_gap:uuid-utf8-long']['subject'] ?? '';
+$scrubbedBad = $longRoExtracted['monitoring_gap:uuid-utf8-bad']['subject'] ?? '';
+ok(mb_check_encoding($clippedRo, 'UTF-8') === true
+    && mb_strlen($clippedRo, 'UTF-8') === 255
+    && $clippedRo === str_repeat('ș', 255),
+    'IssueHistoryStore clips 300 x "ș" to 255 valid UTF-8 characters without splitting a character');
+ok(mb_check_encoding($scrubbedBad, 'UTF-8') === true
+    && str_starts_with($scrubbedBad, 'sw-'),
+    'IssueHistoryStore scrubs invalid UTF-8 input into valid UTF-8 output');
+
 // Last 24 hours UI card & migration checks.
 ok(str_contains($ovCleanTpl, 'nb-last-24h')
     && str_contains($ovCleanTpl, 'Last 24 hours')

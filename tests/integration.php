@@ -1914,7 +1914,62 @@ try {
         "exit={$dryFirstExit} snap=".json_encode($dryFirstSnap)
     );
 
-    // First run stores baseline issues and shows nothing as new.
+    // First run with zero Nautobot devices (real run and --dry-run): non-zero exit, no rows, no marker.
+    $nbZeroDevices = true;
+    $zeroFirstDryExit = Artisan::call('nautobot:record-changes', ['--dry-run' => true]);
+    $zeroFirstDryOut = Artisan::output();
+    $zeroFirstExit = Artisan::call('nautobot:record-changes');
+    $zeroFirstOut = Artisan::output();
+    $zeroFirstSnap = $snapshotIssuesDb();
+    $nbZeroDevices = false;
+    $check(
+        $zeroFirstDryExit !== 0
+        && $zeroFirstExit !== 0
+        && str_contains($zeroFirstDryOut, 'Nautobot returned zero devices')
+        && str_contains($zeroFirstOut, 'Nautobot returned zero devices')
+        && str_contains($zeroFirstOut, 'API token permissions')
+        && $zeroFirstSnap['rows'] === []
+        && $zeroFirstSnap['marker'] === null,
+        'last-24h: first run with zero Nautobot devices exits non-zero (real & --dry-run) with no rows and no marker',
+        "dryExit={$zeroFirstDryExit} exit={$zeroFirstExit} out=".trim($zeroFirstOut).' snap='.json_encode($zeroFirstSnap)
+    );
+
+    // First run with zero LibreNMS devices (tested via RecordChangesCommand::recordFleet with a zero-LibreNMS fleet result): non-zero exit, no rows, no marker.
+    $zeroLnmsFleet = [
+        'configured' => true,
+        'connected' => true,
+        'error' => null,
+        'stale' => false,
+        'truncatedDatasets' => [],
+        'devices' => [['id' => $l24GapBase['id'], 'name' => $l24GapBase['name']]],
+        'counts' => ['devices' => 1, 'matched_devices' => 0, 'shadow_devices' => 0, 'ambiguous_devices' => 0],
+        'audit' => [
+            'matchedCount' => 0,
+            'shadowDevices' => [],
+            'ambiguousDevices' => [],
+            'monitoringGaps' => [['id' => $l24GapBase['id'], 'name' => $l24GapBase['name'], 'ui_url' => $nbUrl.'/dcim/devices/'.$l24GapBase['id'].'/']],
+            'driftDevices' => [],
+        ],
+    ];
+    $rcCmd = new \LibreNMS\Plugins\Nautobot\Console\RecordChangesCommand();
+    $rcBuf = new \Symfony\Component\Console\Output\BufferedOutput();
+    $rcCmd->setOutput(new \Illuminate\Console\OutputStyle(new \Symfony\Component\Console\Input\ArrayInput([]), $rcBuf));
+    $zeroLnmsDryExit = $rcCmd->recordFleet($zeroLnmsFleet, true);
+    $zeroLnmsExit = $rcCmd->recordFleet($zeroLnmsFleet, false);
+    $zeroLnmsOut = $rcBuf->fetch();
+    $zeroLnmsSnap = $snapshotIssuesDb();
+    $check(
+        $zeroLnmsDryExit !== 0
+        && $zeroLnmsExit !== 0
+        && str_contains($zeroLnmsOut, 'LibreNMS returned zero devices')
+        && ! str_contains($zeroLnmsOut, 'API token permissions')
+        && $zeroLnmsSnap['rows'] === []
+        && $zeroLnmsSnap['marker'] === null,
+        'last-24h: first run with zero LibreNMS devices exits non-zero (real & --dry-run) with no rows and no marker',
+        "dryExit={$zeroLnmsDryExit} exit={$zeroLnmsExit} out=".trim($zeroLnmsOut).' snap='.json_encode($zeroLnmsSnap)
+    );
+
+    // Next normal run after zero-device aborts is STILL the baseline, and overview shows nothing as new.
     $firstExit = Artisan::call('nautobot:record-changes');
     $firstSnap = $snapshotIssuesDb();
     $baseKey = 'monitoring_gap:'.$l24GapBase['id'];
@@ -2062,6 +2117,76 @@ try {
         'last-24h: zero Nautobot devices while open issues exist exits non-zero and changes no database rows',
         "zeroExit={$zeroExit} out=".trim($zeroOut)
     );
+
+    // UTF-8 device name (200 x "ș", 400 bytes) is recorded without error and stored identically.
+    $utf8LongName = str_repeat('ș', 200);
+    $utf8GapId = '77770099-1111-4111-8111-111111111111';
+    $nbExtraDevices = [
+        $l24GapBase,
+        [
+            'id' => $utf8GapId,
+            'name' => $utf8LongName,
+            'status' => ['name' => 'Active', 'color' => '22c55e'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+            'serial' => 'SN-UTF8',
+            'primary_ip4' => ['address' => '10.99.0.99/24'],
+        ],
+    ];
+    $utf8Exit = Artisan::call('nautobot:record-changes');
+    $utf8Row = DB::table('nautobot_issues')->where('issue_key', 'monitoring_gap:'.$utf8GapId)->first();
+    $utf8Stored = $utf8Row !== null ? (string) $utf8Row->subject : '';
+    $check(
+        $utf8Exit === 0
+        && $utf8Row !== null
+        && $utf8Stored === $utf8LongName
+        && mb_check_encoding($utf8Stored, 'UTF-8') === true
+        && mb_strlen($utf8Stored, 'UTF-8') === 200,
+        'last-24h: device name of 200 x "ș" is recorded without error and stored identically',
+        "exit={$utf8Exit} len=".mb_strlen($utf8Stored, 'UTF-8').' validUtf8='.var_export(mb_check_encoding($utf8Stored, 'UTF-8'), true)
+    );
+
+    // 12 new issues: New group shows 12, lists 10 items, and says "and 2 more".
+    DB::table('nautobot_issues')->where('issue_key', 'monitoring_gap:'.$utf8GapId)->delete();
+    $twelveGaps = [$l24GapBase];
+    for ($i = 1; $i <= 12; $i++) {
+        $num = str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+        $twelveGaps[] = [
+            'id' => "777701{$num}-1111-4111-8111-111111111111",
+            'name' => "sw-many-{$num}",
+            'status' => ['name' => 'Active', 'color' => '22c55e'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+            'serial' => "SN-M{$num}",
+            'primary_ip4' => ['address' => "10.99.1.{$i}/24"],
+        ];
+    }
+    $nbExtraDevices = $twelveGaps;
+    $twelveExit = Artisan::call('nautobot:record-changes');
+    $rL24Twelve = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $newTwelveGrp = $extractByXPath((string) $rL24Twelve->getContent(), '//*[@id="nb-last-24h"]//*[@data-nb-l24-group="new"]');
+    $twelveLiCount = 0;
+    if ($newTwelveGrp !== null) {
+        $dom12 = new \DOMDocument();
+        $prev12 = libxml_use_internal_errors(true);
+        $dom12->loadHTML('<?xml encoding="utf-8" ?>'.$newTwelveGrp);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prev12);
+        $xp12 = new \DOMXPath($dom12);
+        $liNodes = $xp12->query('//li');
+        $twelveLiCount = $liNodes !== false ? $liNodes->length : 0;
+    }
+    $check(
+        $twelveExit === 0
+        && $rL24Twelve->getStatusCode() === 200
+        && $newTwelveGrp !== null
+        && str_contains($newTwelveGrp, '<div class="nb-kpi-num">12</div>')
+        && $twelveLiCount === 10
+        && str_contains($newTwelveGrp, 'and 2 more'),
+        'last-24h: 12 new issues show count 12, list 10 items, and display "and 2 more"',
+        "exit={$twelveExit} liCount={$twelveLiCount} grp=".(string) $newTwelveGrp
+    );
+    $nbExtraDevices = [$l24GapBase];
 
     // Restricted user without fleet access still gets 403 on overview.
     $rL24Forbidden = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $restricted);
