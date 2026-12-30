@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore;
+use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 use LibreNMS\Plugins\Nautobot\Services\WriteAuditStore;
@@ -26,6 +27,7 @@ final class NautobotOverviewController
 
         return view('nautobot::overview.index', [
             'fleet' => $service->fleetOverview($refresh),
+            'last24Hours' => IssueHistoryStore::last24HoursSummary(),
             'eolWindow' => (int) $request->query('eol_days', 0),
             'filterLocation' => trim((string) $request->query('location', '')),
             'filterRole' => trim((string) $request->query('role', '')),

@@ -10,6 +10,7 @@ Run them as the `librenms` user in `/opt/librenms`. **Always try `--dry-run` fir
 | `nautobot:sync-status` | Mutes alerts for devices that are not in service |
 | `nautobot:sync-locations` | Copies locations and map coordinates to devices |
 | `nautobot:record-topology` | Records when neighbours appear or disappear |
+| `nautobot:record-changes` | Records newly detected and no longer reported fleet issues for the Last 24 hours card |
 | `nautobot:sync-cache` | Loads Nautobot data in advance so pages open faster |
 | `nautobot:import-legacy-state` | Retries importing files from versions before 1.27 |
 
@@ -63,6 +64,19 @@ php artisan nautobot:record-topology --dry-run
 
 LibreNMS finds neighbours during discovery, every 6 hours by default. Running this hourly is enough. A neighbour counts as gone after two missed discoveries.
 
+## Fleet change history
+
+```bash
+php artisan nautobot:record-changes --dry-run
+```
+
+Tracks new and no longer reported fleet reconciliation issues for the **Last 24 hours** card on the Fleet Overview. Run it hourly.
+
+- The first run records all current issues as a baseline so nothing is shown as new on day one.
+- An issue is marked no longer reported only after two consecutive runs without it, avoiding false alarms from a single bad poll.
+- Runs abort without writing if Nautobot is unreachable, stale cached data is returned, the Devices list is truncated, or either side reports zero devices while open issues exist.
+- Closed entries older than 90 days are deleted automatically.
+
 ## Faster pages
 
 ```bash
@@ -81,6 +95,7 @@ Save as `/etc/cron.d/librenms-nautobot` and remove what you do not need:
 */15 * * * * librenms cd /opt/librenms && php artisan nautobot:sync-maintenance --hours=4 --expire-finished >> logs/nautobot.log 2>&1
 5-59/15 * * * * librenms cd /opt/librenms && php artisan nautobot:sync-status --unmute-active >> logs/nautobot.log 2>&1
 20 * * * * librenms cd /opt/librenms && php artisan nautobot:record-topology >> logs/nautobot.log 2>&1
+40 * * * * librenms cd /opt/librenms && php artisan nautobot:record-changes >> logs/nautobot.log 2>&1
 30 2 * * * librenms cd /opt/librenms && php artisan nautobot:sync-locations >> logs/nautobot.log 2>&1
 ```
 

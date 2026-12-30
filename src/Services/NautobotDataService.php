@@ -5772,6 +5772,7 @@ GQL;
                 if (! $hasIp) { $issues[] = 'ip_missing'; }
                 if (! $hasRack) { $issues[] = 'rack_missing'; }
                 $monitoringGaps[] = [
+                    'id' => $nb['id'],
                     'name' => $nb['name'],
                     'role' => $nb['role'],
                     'region' => $nb['region'],

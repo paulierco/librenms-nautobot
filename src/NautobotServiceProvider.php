@@ -11,6 +11,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\Nautobot\Console\ImportLegacyStateCommand;
+use LibreNMS\Plugins\Nautobot\Console\RecordChangesCommand;
 use LibreNMS\Plugins\Nautobot\Console\RecordTopologyHistoryCommand;
 use LibreNMS\Plugins\Nautobot\Console\SyncCacheCommand;
 use LibreNMS\Plugins\Nautobot\Console\SyncLocationsCommand;
@@ -62,6 +63,7 @@ final class NautobotServiceProvider extends ServiceProvider
                 SyncStatusCommand::class,
                 SyncCacheCommand::class,
                 RecordTopologyHistoryCommand::class,
+                RecordChangesCommand::class,
                 ImportLegacyStateCommand::class,
             ]);
         }
