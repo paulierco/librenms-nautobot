@@ -30,7 +30,12 @@ final class NautobotTab implements DeviceTab
         abort_unless($this->visible($device), 403);
 
         $refresh = $request->query('refresh') === '1';
+        $data = app(NautobotDataService::class)->forDevice($device, $refresh);
+        // Load per-user neighbours outside the shared Nautobot cache.
+        if (! empty($data['found'])) {
+            $data['connectedDevices'] = app(NautobotDataService::class)->connectedDevicesForUser($device, $request->user());
+        }
 
-        return app(NautobotDataService::class)->forDevice($device, $refresh);
+        return $data;
     }
 }

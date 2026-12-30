@@ -452,6 +452,69 @@ final class NautobotDataService
     }
 
     /**
+     * Load directly connected LibreNMS neighbours visible to `$user` (never cached globally).
+     * Mirrors `countDependentDevices()` conditions (`active = 1`, `remote_device_id > 0`, distinct)
+     * and excludes the device itself. Fails closed for missing/non-User callers and reports DB errors.
+     *
+     * @return array{ok:bool,items:list<array{device_id:int,hostname:string}>,error:?string}
+     */
+    public function connectedDevicesForUser(object $lnmsDevice, mixed $user = null): array
+    {
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($deviceId <= 0 || ! class_exists(\App\Models\Link::class) || ! class_exists(\App\Models\Device::class)) {
+            return ['ok' => true, 'items' => [], 'error' => null];
+        }
+        if (! class_exists(\App\Models\User::class) || ! $user instanceof \App\Models\User) {
+            return ['ok' => true, 'items' => [], 'error' => null];
+        }
+
+        try {
+            $peerIds = \App\Models\Link::query()
+                ->where('local_device_id', $deviceId)
+                ->where('active', 1)
+                ->where('remote_device_id', '>', 0)
+                ->where('remote_device_id', '!=', $deviceId)
+                ->distinct()
+                ->pluck('remote_device_id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->filter(static fn (int $id): bool => $id > 0)
+                ->values()
+                ->all();
+
+            if ($peerIds === []) {
+                return ['ok' => true, 'items' => [], 'error' => null];
+            }
+
+            $items = [];
+            $devices = \App\Models\Device::query()
+                ->hasAccess($user)
+                ->whereIn('device_id', $peerIds)
+                ->orderBy('hostname')
+                ->get(['device_id', 'hostname']);
+            foreach ($devices as $peer) {
+                $items[] = [
+                    'device_id' => (int) $peer->device_id,
+                    'hostname' => (string) $peer->hostname,
+                ];
+            }
+
+            return ['ok' => true, 'items' => $items, 'error' => null];
+        } catch (Throwable $e) {
+            if (class_exists(\Illuminate\Support\Facades\Log::class)) {
+                try {
+                    \Illuminate\Support\Facades\Log::warning('Nautobot connected devices query failed', [
+                        'device_id' => $deviceId,
+                        'error' => $e->getMessage(),
+                    ]);
+                } catch (Throwable) {
+                }
+            }
+
+            return ['ok' => false, 'items' => [], 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
      * Run Nautobot's native cable/patch-panel trace for a single interface UUID.
      * When `$lnmsDevice` is provided, verifies the interface belongs to that device in Nautobot.
      *
@@ -1504,7 +1567,7 @@ final class NautobotDataService
                     }
                 }
                 unset($gcItem);
-                $cables = ['enabled' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables, $lnmsDeviceId)];
+                $cables = ['enabled' => true, 'complete' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables, $lnmsDeviceId)];
             } else {
                 $restCables = $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
                 $restCables['items'] = $this->enrichCablesWithLocalLinks($restCables['items'], $lnmsDeviceId);
@@ -1821,12 +1884,13 @@ GQL;
         return $items;
     }
 
-    /** @return array{enabled:bool,items:list<array<string,mixed>>,maintenances:list<array<string,mixed>>} */
+    /** @return array{enabled:bool,complete:bool,items:list<array<string,mixed>>,maintenances:list<array<string,mixed>>} */
     private function fetchCircuits(string $deviceUuid, string $baseUrl): array
     {
         // Nautobot 3 does not populate Interface.connected_endpoint for circuit terminations,
         // so resolve the termination from the interface cable instead.
         $ifRes = $this->listInterfaces($deviceUuid);
+        $complete = ! empty($ifRes['available']) && empty($ifRes['truncated']);
 
         $circuits = [];
         $circuitIds = [];
@@ -1838,6 +1902,7 @@ GQL;
 
             $tRes = $this->client->get('/api/circuits/circuit-terminations/'.$termId.'/', ['depth' => 2]);
             if (! $tRes['ok'] || ! is_array($tRes['data'])) {
+                $complete = false;
                 continue;
             }
             $ep = $tRes['data'];
@@ -1850,6 +1915,7 @@ GQL;
                 }
             }
             if ($circuitObj === null) {
+                $complete = false;
                 continue;
             }
 
@@ -1902,13 +1968,14 @@ GQL;
             }
         }
 
-        return ['enabled' => true, 'items' => $circuits, 'maintenances' => $maintenances];
+        return ['enabled' => true, 'complete' => $complete, 'items' => $circuits, 'maintenances' => $maintenances];
     }
 
-    /** @return array{enabled:bool,items:list<array<string,mixed>>} */
+    /** @return array{enabled:bool,complete:bool,items:list<array<string,mixed>>} */
     private function fetchCabledInterfaces(string $deviceUuid, string $baseUrl): array
     {
         $res = $this->listInterfaces($deviceUuid, 200);
+        $complete = ! empty($res['available']) && empty($res['truncated']);
 
         $items = [];
         foreach ($res['items'] as $iface) {
@@ -1968,7 +2035,7 @@ GQL;
             ];
         }
 
-        return ['enabled' => true, 'items' => $items];
+        return ['enabled' => true, 'complete' => $complete, 'items' => $items];
     }
 
     /** @return array{type:string,id:string,label:string} */
@@ -2069,7 +2136,7 @@ GQL;
         return '';
     }
 
-    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null} */
+    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,truncated?:bool,error:string|null} */
     private function listInterfaces(string $deviceUuid, int $limit = 200): array
     {
         $pageSize = max(50, min(250, $limit));

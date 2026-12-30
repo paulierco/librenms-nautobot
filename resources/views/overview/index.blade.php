@@ -596,47 +596,6 @@
                     </div>
                 @endif
 
-                {{-- 10. Spare Equipment Planning (Deployed vs Available Spares & EoL per Region) --}}
-                @php
-                    $sparePlan = is_array($audit['sparePlan'] ?? null) ? $audit['sparePlan'] : [];
-                @endphp
-                @if(count($sparePlan) > 0)
-                    <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px">
-                        <strong style="font-size:14px;display:block;margin-bottom:8px"><i class="fa fa-cubes"></i> Spare Equipment Planning ({{ count($sparePlan) }} hardware models across regions)</strong>
-                        <div class="table-responsive" style="max-height:240px;overflow:auto">
-                            <table class="table table-condensed" style="font-size:12px;margin:0">
-                                <thead>
-                                    <tr>
-                                        <th>Region</th>
-                                        <th>Vendor</th>
-                                        <th>Hardware Model</th>
-                                        <th class="text-right">Deployed</th>
-                                        <th class="text-right">Available Spares</th>
-                                        <th class="text-right">Recommended (5%)</th>
-                                        <th>Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach(array_slice($sparePlan, 0, 40) as $sp)
-                                        @php
-                                            $spCls = $sp['status'] === 'Approaching EoL' ? 'label-danger' : ($sp['status'] === 'Spare Shortage' ? 'label-warning' : 'label-success');
-                                        @endphp
-                                        <tr>
-                                            <td>{{ $sp['region'] }}</td>
-                                            <td>{{ $sp['vendor'] }}</td>
-                                            <td><strong>{{ $sp['model'] }}</strong></td>
-                                            <td class="text-right">{{ (int) $sp['deployed'] }}</td>
-                                            <td class="text-right">{{ (int) $sp['spares'] }}</td>
-                                            <td class="text-right">{{ (int) $sp['recommended_spares'] }}@if($sp['deficit'] > 0) <span class="text-danger">(-{{ (int) $sp['deficit'] }})</span>@endif</td>
-                                            <td><span class="label {{ $spCls }}" style="font-size:11px">{{ $sp['status'] }}</span></td>
-                                        </tr>
-                                    @endforeach
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                @endif
-
                 {{-- Sync & Drift Audit Report --}}
                 @if(count($gapsFiltered) > 0 || count($audit['shadowDevices']) > 0 || count($audit['driftDevices']) > 0 || count($ambiguousDevices) > 0)
                     <h4 class="nb-section-title"><i class="fa fa-balance-scale"></i> Sync &amp; Drift Audit (Nautobot vs. LibreNMS)</h4>
@@ -888,78 +847,6 @@
                                     @endforeach
                                 </div>
                             @endif
-                        </div>
-                    </div>
-                @endif
-
-                {{-- 4.2 Firmware Upgrade Campaign Planner --}}
-                @if(count($firmwareCampaign) > 0)
-                    <div class="nb-card" id="nb-fw-campaign">
-                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-                            <h4 class="nb-section-title"><i class="fa fa-rocket"></i> Firmware Upgrade Campaign Planner (<span id="nb-fw-count">{{ count(array_filter($firmwareCampaign, static fn (array $r): bool => empty($r['approved']))) }}</span> upgrades)</h4>
-                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px">
-                                <input type="search" id="nb-fw-search" class="form-control input-sm" placeholder="Filter model, country, site…" style="width:200px">
-                                <label style="margin:0;font-weight:normal"><input type="checkbox" id="nb-fw-unapproved" checked> Unapproved only</label>
-                                <label style="margin:0;font-weight:normal"><input type="checkbox" id="nb-fw-no-maint" checked> Exclude maintenance sites</label>
-                                <button type="button" class="btn btn-success btn-xs" id="nb-fw-export-csv"><i class="fa fa-download"></i> Export CSV</button>
-                            </div>
-                        </div>
-                        <div class="table-responsive">
-                            <table class="table table-condensed" style="font-size:12px;margin:0">
-                                <thead><tr><th>Device</th><th>Site / Country</th><th>Model</th><th>Current FW</th><th>Target Preferred FW</th><th>CVEs</th><th>Status</th></tr></thead>
-                                <tbody>
-                                    @foreach($firmwareCampaign as $fw)
-                                        <tr data-nb-fw-row
-                                            data-fw-approved="{{ !empty($fw['approved']) ? '1' : '0' }}"
-                                            data-fw-maint="{{ !empty($fw['in_maintenance']) ? '1' : '0' }}"
-                                            data-fw-device="{{ $fw['name'] }}"
-                                            data-fw-site="{{ $fw['location'] }}"
-                                            data-fw-model="{{ $fw['model'] }}"
-                                            data-fw-cur="{{ $fw['current_fw'] }}"
-                                            data-fw-tgt="{{ $fw['target_fw'] }}">
-                                            <td>@if(!empty($fw['url']))<a href="{{ $fw['url'] }}" target="_blank" rel="noopener"><strong>{{ $fw['name'] }}</strong> ↗</a>@else<strong>{{ $fw['name'] }}</strong>@endif</td>
-                                            <td>{{ trim(($fw['location'] ?: '').($fw['country'] ? ' ('.$fw['country'].')' : '')) ?: '—' }}</td>
-                                            <td>{{ trim(($fw['vendor'] ?: '').' '.($fw['model'] ?: '')) ?: '—' }}</td>
-                                            <td><code>{{ $fw['current_fw'] }}</code></td>
-                                            <td><code>{{ $fw['target_fw'] }}</code></td>
-                                            <td>@if($fw['cve_count'] > 0)<span class="label label-danger">{{ $fw['cve_count'] }}</span>@else<span class="text-muted">0</span>@endif</td>
-                                            <td>
-                                                @if(!empty($fw['in_maintenance']))<span class="label label-default">Maintenance</span>@endif
-                                                <span class="label {{ !empty($fw['approved']) ? 'label-success' : 'label-warning' }}">{{ !empty($fw['approved']) ? 'Approved' : 'Upgrade Needed' }}</span>
-                                            </td>
-                                        </tr>
-                                    @endforeach
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                @endif
-
-                {{-- 4.3 Prioritized CVE Exposure --}}
-                @if(count($cveExposure) > 0)
-                    <div class="nb-card">
-                        <h4 class="nb-section-title"><i class="fa fa-bug"></i> Prioritized CVE Exposure ({{ count($cveExposure) }})</h4>
-                        <div class="table-responsive">
-                            <table class="table table-condensed" style="font-size:12px;margin:0">
-                                <thead><tr><th>Priority</th><th>Score</th><th>CVE</th><th>CVSS</th><th>Affected Device</th><th>Role / Env</th><th>Risk Factors</th><th>Fix</th></tr></thead>
-                                <tbody>
-                                    @foreach($cveExposure as $ce)
-                                        @php
-                                            $pCls = str_starts_with($ce['priority'], 'P0') ? 'label-danger' : (str_starts_with($ce['priority'], 'P1') ? 'label-warning' : (str_starts_with($ce['priority'], 'P2') ? 'label-info' : 'label-default'));
-                                        @endphp
-                                        <tr>
-                                            <td><span class="label {{ $pCls }}">{{ $ce['priority'] }}</span></td>
-                                            <td><strong>{{ $ce['score'] }}</strong>/100</td>
-                                            <td><code>{{ $ce['cve'] }}</code></td>
-                                            <td>{{ number_format((float) $ce['cvss'], 1) }}</td>
-                                            <td>@if(!empty($ce['device_url']))<a href="{{ $ce['device_url'] }}" target="_blank" rel="noopener"><strong>{{ $ce['device'] }}</strong></a>@else<strong>{{ $ce['device'] }}</strong>@endif</td>
-                                            <td>{{ $ce['role'] }} · {{ $ce['environment'] }}</td>
-                                            <td><small class="text-muted">{{ implode(' · ', $ce['factors'] ?? []) }}</small></td>
-                                            <td><span class="label {{ !empty($ce['fix_available']) ? 'label-success' : 'label-default' }}">{{ !empty($ce['fix_available']) ? 'Available' : 'None' }}</span></td>
-                                        </tr>
-                                    @endforeach
-                                </tbody>
-                            </table>
                         </div>
                     </div>
                 @endif
@@ -1286,42 +1173,6 @@
             else appBtn.disabled = false;
         }
     });
-
-    // 4.2 Firmware Upgrade Campaign live filter + CSV export
-    function applyFwCampaign() {
-        const q = (document.getElementById('nb-fw-search')?.value || '').trim().toLowerCase();
-        const unapp = !!document.getElementById('nb-fw-unapproved')?.checked;
-        const noMaint = !!document.getElementById('nb-fw-no-maint')?.checked;
-        let visible = 0;
-        document.querySelectorAll('[data-nb-fw-row]').forEach((row) => {
-            let show = true;
-            if (unapp && row.dataset.fwApproved === '1') show = false;
-            if (noMaint && row.dataset.fwMaint === '1') show = false;
-            if (show && q !== '' && !row.textContent.toLowerCase().includes(q)) show = false;
-            row.style.display = show ? '' : 'none';
-            if (show) visible++;
-        });
-        const cntEl = document.getElementById('nb-fw-count');
-        if (cntEl) cntEl.textContent = String(visible);
-    }
-    document.getElementById('nb-fw-search')?.addEventListener('input', applyFwCampaign);
-    document.getElementById('nb-fw-unapproved')?.addEventListener('change', applyFwCampaign);
-    document.getElementById('nb-fw-no-maint')?.addEventListener('change', applyFwCampaign);
-    document.getElementById('nb-fw-export-csv')?.addEventListener('click', () => {
-        const lines = ['Device,Site,Model,Current_FW,Target_FW'];
-        document.querySelectorAll('[data-nb-fw-row]').forEach((r) => {
-            if (r.style.display === 'none') return;
-            const cells = [r.dataset.fwDevice, r.dataset.fwSite, r.dataset.fwModel, r.dataset.fwCur, r.dataset.fwTgt]
-                .map(csvCell);
-            lines.push(cells.join(','));
-        });
-        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'nautobot-firmware-campaign.csv';
-        a.click();
-    });
-    applyFwCampaign();
 
     document.addEventListener('click', async (e) => {
         const btn = e.target.closest ? e.target.closest('[data-nb-add-device]') : null;
