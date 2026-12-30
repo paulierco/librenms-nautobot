@@ -129,6 +129,92 @@
                         <span class="nb-action-sub">Hardware models &amp; EoL exposure →</span>
                     </a>
                 </div>
+                @php
+                    $l24 = is_array($last24Hours ?? null) ? $last24Hours : ['available' => false, 'recorded' => false];
+                    $l24Available = !empty($l24['available']);
+                    $l24Recorded = !empty($l24['recorded']);
+                    $l24ShowCard = $l24Available && ($l24Recorded || !empty($isAdmin));
+                @endphp
+                @if($l24ShowCard)
+                    <div class="nb-card" id="nb-last-24h">
+                        <h4>
+                            <span><i class="fa fa-clock-o"></i> Last 24 hours</span>
+                            @if($l24Recorded && !empty($l24['last_checked_at']))
+                                <span class="text-muted" style="font-size:12px;font-weight:400">Last checked: {{ $l24['last_checked_at'] }}</span>
+                            @endif
+                        </h4>
+                        @if(!$l24Recorded)
+                            <div class="text-muted" style="font-size:12px">
+                                No change history recorded yet. Schedule <code>php artisan nautobot:record-changes</code> hourly (for example <code>40 * * * *</code> in <code>/etc/cron.d/librenms-nautobot</code>; see <code>docs/commands.md</code>) to track new and no longer reported fleet issues here.
+                            </div>
+                        @else
+                            @if(!empty($l24['stale']))
+                                <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
+                                    <i class="fa fa-exclamation-triangle"></i>
+                                    Last check was more than 3 hours ago. The scheduled <code>nautobot:record-changes</code> command does not appear to be running.
+                                </div>
+                            @endif
+                            @php
+                                $l24NewCount = (int) ($l24['new_count'] ?? 0);
+                                $l24NewItems = is_array($l24['new_items'] ?? null) ? $l24['new_items'] : [];
+                                $l24GoneCount = (int) ($l24['gone_count'] ?? 0);
+                                $l24GoneItems = is_array($l24['gone_items'] ?? null) ? $l24['gone_items'] : [];
+                            @endphp
+                            @if($l24NewCount === 0 && $l24GoneCount === 0)
+                                <div class="text-muted" style="font-size:12px">No changes in the last 24 hours</div>
+                            @else
+                                <div class="nb-grid" style="margin-bottom:0">
+                                    <div class="nb-kpi {{ $l24NewCount > 0 ? 'is-warn' : '' }}" data-nb-l24-group="new">
+                                        <div class="nb-kpi-lbl">New</div>
+                                        <div class="nb-kpi-num">{{ $l24NewCount }}</div>
+                                        @if(count($l24NewItems) === 0)
+                                            <div class="nb-kpi-sub">None in the last 24 hours</div>
+                                        @else
+                                            <ul style="list-style:none;margin:6px 0 0;padding-left:0;font-size:12px">
+                                                @foreach($l24NewItems as $item)
+                                                    <li style="margin-bottom:3px">
+                                                        @if(!empty($item['url']))
+                                                            <a href="{{ str_starts_with($item['url'], 'http') ? $item['url'] : url($item['url']) }}"@if(str_starts_with($item['url'], 'http')) target="_blank" rel="noopener"@endif>{{ $item['subject'] }}</a>
+                                                        @else
+                                                            {{ $item['subject'] }}
+                                                        @endif
+                                                        <span class="text-muted">· {{ $item['type_label'] }}</span>
+                                                    </li>
+                                                @endforeach
+                                            </ul>
+                                            @if($l24NewCount > count($l24NewItems))
+                                                <div class="nb-kpi-sub" style="margin-top:4px">and {{ $l24NewCount - count($l24NewItems) }} more</div>
+                                            @endif
+                                        @endif
+                                    </div>
+                                    <div class="nb-kpi {{ $l24GoneCount > 0 ? 'is-ok' : '' }}" data-nb-l24-group="gone">
+                                        <div class="nb-kpi-lbl">No longer reported</div>
+                                        <div class="nb-kpi-num">{{ $l24GoneCount }}</div>
+                                        @if(count($l24GoneItems) === 0)
+                                            <div class="nb-kpi-sub">None in the last 24 hours</div>
+                                        @else
+                                            <ul style="list-style:none;margin:6px 0 0;padding-left:0;font-size:12px">
+                                                @foreach($l24GoneItems as $item)
+                                                    <li style="margin-bottom:3px">
+                                                        @if(!empty($item['url']))
+                                                            <a href="{{ str_starts_with($item['url'], 'http') ? $item['url'] : url($item['url']) }}"@if(str_starts_with($item['url'], 'http')) target="_blank" rel="noopener"@endif>{{ $item['subject'] }}</a>
+                                                        @else
+                                                            {{ $item['subject'] }}
+                                                        @endif
+                                                        <span class="text-muted">· {{ $item['type_label'] }}</span>
+                                                    </li>
+                                                @endforeach
+                                            </ul>
+                                            @if($l24GoneCount > count($l24GoneItems))
+                                                <div class="nb-kpi-sub" style="margin-top:4px">and {{ $l24GoneCount - count($l24GoneItems) }} more</div>
+                                            @endif
+                                        @endif
+                                    </div>
+                                </div>
+                            @endif
+                        @endif
+                    </div>
+                @endif
                 {{-- Infrastructure Reconciliation & Documentation Quality Dashboard --}}
                 <div class="nb-card">
                     <h4 class="nb-section-title"><i class="fa fa-check-circle"></i> Infrastructure Reconciliation &amp; Documentation Quality</h4>

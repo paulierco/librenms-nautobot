@@ -12,11 +12,13 @@ require_once __DIR__.'/../src/Services/SecurityCampaignService.php';
 require_once __DIR__.'/../src/Http/Middleware/NautobotApiAuth.php';
 require_once __DIR__.'/../src/Services/SettingsStore.php';
 require_once __DIR__.'/../src/Services/DocumentationScoreStore.php';
+require_once __DIR__.'/../src/Services/IssueHistoryStore.php';
 require_once __DIR__.'/../src/Services/NautobotClient.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
 require_once __DIR__.'/../src/Services/NautobotDataService.php';
 
 use LibreNMS\Plugins\Nautobot\Services\DeviceMatcher;
+use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
@@ -1260,10 +1262,23 @@ ok($wScore['overall'] === 83
 // 14: Centralized Bulk Reconciliation Work Queue (regional breakdown, confidence levels, expiring exceptions).
 $qRes = NautobotDataService::buildReconciliationQueue([
     'driftDevices' => [
-        ['name' => 'sw-ro-1', 'location' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'issue_types' => 'serial_missing_in_nautobot,software_version_mismatch', 'fields' => 'Serial, Software', 'device_id' => 1],
+        [
+            'hostname' => 'sw-ro-1',
+            'nautobot_name' => 'sw-ro-1',
+            'ui_url' => 'https://nb.local/dcim/devices/1/',
+            'location' => 'Bocsig',
+            'region' => 'EMEA',
+            'responsible' => 'Alice',
+            'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+            'drifts' => [
+                ['field' => 'Serial Number', 'category' => 'serial_missing_in_nautobot', 'nautobot' => 'Missing in Nautobot', 'librenms' => 'SN-999', 'severity' => 'warning'],
+                ['field' => 'Software Version', 'category' => 'software_version_mismatch', 'nautobot' => '8.10.90', 'librenms' => '8.10.93', 'severity' => 'info'],
+            ],
+            'device_id' => 1,
+        ],
     ],
     'monitoringGaps' => [
-        ['name' => 'sw-de-2', 'location' => 'Munich', 'region' => 'EMEA', 'responsible' => 'Bob', 'ip' => '10.1.1.2', 'url' => 'https://nb.local/d/2'],
+        ['name' => 'sw-de-2', 'location' => 'Munich', 'region' => 'EMEA', 'responsible' => 'Bob', 'primary_ip' => '10.1.1.2', 'ui_url' => 'https://nb.local/d/2'],
     ],
     'shadowDevices' => [
         ['hostname' => 'unknown-01', 'os' => 'iosxe', 'device_id' => 9],
@@ -1278,7 +1293,11 @@ $qRes = NautobotDataService::buildReconciliationQueue([
         'exceptions' => ['all' => [['target' => 'lab-sw1', 'category' => 'Rack', 'owner' => 'Alice', 'status' => 'expiring', 'expires_at' => '2026-12-20']]],
     ],
 ]);
-$qKeys = array_column($qRes['batches'], 'key');
+$qByKey = [];
+foreach ($qRes['batches'] as $qb) {
+    $qByKey[$qb['key']] = $qb;
+}
+$qKeys = array_keys($qByKey);
 ok(in_array('serial_missing_in_nautobot', $qKeys, true)
     && in_array('software_version_mismatch', $qKeys, true)
     && in_array('monitoring_gap', $qKeys, true)
@@ -1286,8 +1305,88 @@ ok(in_array('serial_missing_in_nautobot', $qKeys, true)
     && in_array('ambiguous_match', $qKeys, true)
     && in_array('rack_missing', $qKeys, true)
     && in_array('expiring_exception', $qKeys, true)
-    && in_array('EMEA', $qRes['regions'], true),
+    && in_array('EMEA', $qRes['regions'], true)
+    && ($qByKey['software_version_mismatch']['items'][0]['device'] ?? '') === 'sw-ro-1'
+    && ($qByKey['software_version_mismatch']['items'][0]['current'] ?? '') === 'Software Version: Nautobot 8.10.90 / LibreNMS 8.10.93'
+    && ($qByKey['serial_missing_in_nautobot']['items'][0]['device'] ?? '') === 'sw-ro-1'
+    && ($qByKey['serial_missing_in_nautobot']['items'][0]['current'] ?? '') === 'Serial Number: Nautobot Missing in Nautobot / LibreNMS SN-999'
+    && ($qByKey['monitoring_gap']['items'][0]['device'] ?? '') === 'sw-de-2'
+    && ($qByKey['monitoring_gap']['items'][0]['proposed'] ?? '') === 'Add to LibreNMS (10.1.1.2)'
+    && ($qByKey['monitoring_gap']['items'][0]['url'] ?? '') === 'https://nb.local/d/2',
     'NautobotDataService::buildReconciliationQueue groups fleet drift, gaps, ambiguity, rack issues & expiring exceptions by region');
+
+// 14b: Real buildFleetAudit() output passed into buildReconciliationQueue() must produce populated device names,
+// batch-filtered drift current state, and monitoring gap IP/URL.
+$realAudit = NautobotDataService::buildFleetAudit(
+    [
+        [
+            'id' => 'uuid-sw-1',
+            'name' => 'sw-arad-01',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Arad'],
+            'device_type' => ['id' => 'dt-1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']],
+            'software_version' => ['version' => '8.10.90.R01'],
+            'serial' => '',
+            'primary_ip4' => ['address' => '10.20.0.1/24'],
+        ],
+        [
+            'id' => 'uuid-gap-1',
+            'name' => 'sw-gap-01',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Arad'],
+            'device_type' => ['id' => 'dt-1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']],
+            'serial' => 'SN-GAP-1',
+            'primary_ip4' => ['address' => '10.20.0.99/24'],
+        ],
+        [
+            'id' => 'uuid-dup-a',
+            'name' => 'dup-sw',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Arad'],
+            'serial' => 'SN-D1',
+        ],
+        [
+            'id' => 'uuid-dup-b',
+            'name' => 'dup-sw',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-de', 'name' => 'Munich'],
+            'serial' => 'SN-D2',
+        ],
+    ],
+    [
+        (object) ['device_id' => 101, 'hostname' => 'sw-arad-01.lab', 'sysName' => 'sw-arad-01', 'os' => 'aos', 'ip' => '10.20.0.1', 'serial' => 'SN-101', 'version' => '8.10.93.R03', 'status' => 1],
+        (object) ['device_id' => 102, 'hostname' => 'shadow-01.lab', 'sysName' => 'shadow-01', 'os' => 'iosxe', 'ip' => '10.20.0.2', 'serial' => 'SN-102', 'version' => '17.9.4a', 'status' => 1],
+        (object) ['device_id' => 103, 'hostname' => 'dup-sw', 'sysName' => 'dup-sw', 'os' => 'aos', 'ip' => '10.20.0.3', 'serial' => '', 'version' => '', 'status' => 1],
+    ],
+    'https://nb.example.com',
+    ['locationHierarchy' => ['loc-ro' => ['region' => 'EMEA', 'country' => 'Romania']]]
+);
+$realQueue = NautobotDataService::buildReconciliationQueue($realAudit);
+$emptyNames = [];
+$realQByKey = [];
+foreach ($realQueue['batches'] as $rb) {
+    $realQByKey[$rb['key']] = $rb;
+    foreach ($rb['items'] as $ri) {
+        if (trim((string) ($ri['device'] ?? '')) === '') {
+            $emptyNames[] = $rb['key'];
+        }
+    }
+}
+ok($emptyNames === []
+    && isset($realQByKey['software_version_mismatch'], $realQByKey['serial_missing_in_nautobot'], $realQByKey['monitoring_gap'], $realQByKey['missing_in_nautobot'], $realQByKey['ambiguous_match'])
+    && $realQByKey['software_version_mismatch']['items'][0]['device'] === 'sw-arad-01.lab'
+    && $realQByKey['software_version_mismatch']['items'][0]['current'] === 'Software Version: Nautobot 8.10.90.R01 / LibreNMS 8.10.93.R03'
+    && ! str_contains($realQByKey['software_version_mismatch']['items'][0]['current'], 'Serial Number')
+    && $realQByKey['serial_missing_in_nautobot']['items'][0]['device'] === 'sw-arad-01.lab'
+    && $realQByKey['serial_missing_in_nautobot']['items'][0]['current'] === 'Serial Number: Nautobot Missing in Nautobot / LibreNMS SN-101'
+    && $realQByKey['monitoring_gap']['items'][0]['device'] === 'sw-gap-01'
+    && $realQByKey['monitoring_gap']['items'][0]['proposed'] === 'Add to LibreNMS (10.20.0.99)'
+    && $realQByKey['monitoring_gap']['items'][0]['url'] === 'https://nb.example.com/dcim/devices/uuid-gap-1/',
+    'buildFleetAudit() -> buildReconciliationQueue() populates device names, category-scoped drift state, and monitoring gap IP/URL');
 
 // 15: Spare Equipment Planning, Site Readiness Assessment & Pre-Change Impact Comparison.
 $spPlan = NautobotDataService::buildSpareEquipmentPlan(
@@ -1639,5 +1738,187 @@ ok(! str_contains($ovCleanTpl, 'nb-fw-campaign')
     && str_contains($ovCleanTpl, 'Hardware Lifecycle')
     && str_contains($sparesTpl, "\$m['deficit']"),
     'Fleet overview removes duplicate Firmware/CVE/Spares sections while keeping needs-action cards, Hardware Lifecycle, and spares deficit');
+
+// Last 24 hours: pure issue extraction & snapshot reconciliation (first run, new, still there, missing once, missing twice, came back, 90d prune).
+$ihAudit = NautobotDataService::buildFleetAudit(
+    [
+        [
+            'id' => 'uuid-drift-1',
+            'name' => 'sw-drift-1',
+            'status' => ['name' => 'Offline'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-1', 'name' => 'HQ'],
+            'serial' => 'SN-DUP',
+            'software_version' => ['version' => '8.10.90.R01'],
+            'primary_ip4' => ['address' => '10.0.0.1/24'],
+        ],
+        [
+            'id' => 'uuid-snmp-na',
+            'name' => 'sw-snmp-na',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-1', 'name' => 'HQ'],
+            'serial' => 'SN-DUP',
+            'primary_ip4' => ['address' => '10.0.0.2/24'],
+        ],
+        [
+            'id' => 'uuid-gap-only',
+            'name' => 'sw-gap-only',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-1', 'name' => 'HQ'],
+            'serial' => '',
+        ],
+    ],
+    [
+        (object) ['device_id' => 51, 'hostname' => 'sw-drift-1', 'sysName' => 'sw-drift-1', 'os' => 'aos', 'ip' => '10.0.0.99', 'serial' => 'SN-OTHER', 'version' => '8.10.93.R03', 'status' => 1],
+        (object) ['device_id' => 52, 'hostname' => 'sw-snmp-na', 'sysName' => 'sw-snmp-na', 'os' => 'aos', 'ip' => '10.0.0.2', 'serial' => '', 'version' => '', 'status' => 1],
+        (object) ['device_id' => 53, 'hostname' => 'sw-shadow', 'sysName' => 'sw-shadow', 'os' => 'iosxe', 'ip' => '10.0.0.3', 'serial' => 'SN-S3', 'version' => '', 'status' => 1],
+    ],
+    'https://nb.example.com'
+);
+$extractedIssues = IssueHistoryStore::extractIssuesFromFleet(['audit' => $ihAudit]);
+ok(isset($extractedIssues['missing_in_nautobot:53'])
+    && isset($extractedIssues['monitoring_gap:uuid-gap-only'])
+    && isset($extractedIssues['hardware_replacement_suspected:51'])
+    && isset($extractedIssues['duplicate_serial:51'])
+    && isset($extractedIssues['primary_ip_mismatch:51'])
+    && isset($extractedIssues['software_version_mismatch:51'])
+    && isset($extractedIssues['status_reconciliation:51'])
+    && isset($extractedIssues['duplicate_serial:52'])
+    && ! isset($extractedIssues['serial_unavailable_snmp:52'])
+    && ! isset($extractedIssues['serial_missing_in_nautobot:uuid-gap-only'])
+    && ! isset($extractedIssues['ip_missing:uuid-gap-only'])
+    && ! isset($extractedIssues['rack_missing:uuid-gap-only'])
+    && ($ihAudit['monitoringGaps'][0]['id'] ?? '') === 'uuid-gap-only',
+    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys and ignores serial_unavailable_snmp & extra monitoringGap types');
+
+$mkCur = static fn (string $k, string $t, string $s, ?int $did = null): array => [
+    'issue_key' => $k, 'issue_type' => $t, 'subject' => $s, 'device_id' => $did, 'url' => $did !== null ? "/device/device={$did}/tab=nautobot/" : null,
+];
+$applyDiff = static function (array $state, array $diff): array {
+    foreach ($diff['inserts'] as $row) {
+        $state[$row['issue_key']] = $row;
+    }
+    foreach ($diff['updates'] as $row) {
+        $state[$row['issue_key']] = $row;
+    }
+    foreach ($diff['delete_keys'] as $dk) {
+        unset($state[$dk]);
+    }
+
+    return $state;
+};
+
+// 1. First run stores everything with baseline=true.
+$dFirst = IssueHistoryStore::reconcileSnapshot([], [
+    'missing_in_nautobot:1' => $mkCur('missing_in_nautobot:1', 'missing_in_nautobot', 'sw-1', 1),
+], '2026-12-30 10:00:00', true);
+$ihState = $applyDiff([], $dFirst);
+ok($dFirst['stats']['first_run'] === true
+    && $dFirst['stats']['baselined'] === 1
+    && $dFirst['stats']['new'] === 0
+    && $ihState['missing_in_nautobot:1']['baseline'] === true
+    && $ihState['missing_in_nautobot:1']['first_seen_at'] === '2026-12-30 10:00:00'
+    && $ihState['missing_in_nautobot:1']['gone_at'] === null,
+    'IssueHistoryStore::reconcileSnapshot marks first-run issues as baseline=true');
+
+// 2. Second run: existing stays open (preserves first_seen_at & baseline), new issue inserted with baseline=false.
+$dNew = IssueHistoryStore::reconcileSnapshot($ihState, [
+    'missing_in_nautobot:1' => $mkCur('missing_in_nautobot:1', 'missing_in_nautobot', 'sw-1', 1),
+    'software_version_mismatch:2' => $mkCur('software_version_mismatch:2', 'software_version_mismatch', 'sw-2', 2),
+], '2026-12-30 11:00:00', false);
+$ihState = $applyDiff($ihState, $dNew);
+ok($dNew['stats']['still_open'] === 1
+    && $dNew['stats']['new'] === 1
+    && $ihState['missing_in_nautobot:1']['baseline'] === true
+    && $ihState['missing_in_nautobot:1']['first_seen_at'] === '2026-12-30 10:00:00'
+    && $ihState['missing_in_nautobot:1']['last_seen_at'] === '2026-12-30 11:00:00'
+    && $ihState['missing_in_nautobot:1']['miss_count'] === 0
+    && $ihState['software_version_mismatch:2']['baseline'] === false
+    && $ihState['software_version_mismatch:2']['first_seen_at'] === '2026-12-30 11:00:00',
+    'IssueHistoryStore::reconcileSnapshot handles still-there and new non-baseline issues');
+
+// 3. Missing once: miss_count increments to 1, gone_at stays null.
+$dMiss1 = IssueHistoryStore::reconcileSnapshot($ihState, [
+    'missing_in_nautobot:1' => $mkCur('missing_in_nautobot:1', 'missing_in_nautobot', 'sw-1', 1),
+], '2026-12-30 12:00:00', false);
+$ihState = $applyDiff($ihState, $dMiss1);
+ok($dMiss1['stats']['pending_gone'] === 1
+    && $dMiss1['stats']['gone'] === 0
+    && $ihState['software_version_mismatch:2']['miss_count'] === 1
+    && $ihState['software_version_mismatch:2']['gone_at'] === null,
+    'IssueHistoryStore::reconcileSnapshot increments miss_count on first miss without setting gone_at');
+
+// 4. Missing twice in a row: miss_count=2 and gone_at is set.
+$dMiss2 = IssueHistoryStore::reconcileSnapshot($ihState, [
+    'missing_in_nautobot:1' => $mkCur('missing_in_nautobot:1', 'missing_in_nautobot', 'sw-1', 1),
+], '2026-12-30 13:00:00', false);
+$ihState = $applyDiff($ihState, $dMiss2);
+ok($dMiss2['stats']['gone'] === 1
+    && $ihState['software_version_mismatch:2']['miss_count'] === 2
+    && $ihState['software_version_mismatch:2']['gone_at'] === '2026-12-30 13:00:00',
+    'IssueHistoryStore::reconcileSnapshot sets gone_at on second consecutive miss');
+
+// 5. Came back after gone_at: first_seen_at=now, gone_at=null, baseline=false, miss_count=0.
+$ihState['missing_in_nautobot:1']['gone_at'] = '2026-12-30 12:30:00'; // Even a previously baseline issue that went gone and came back becomes baseline=false.
+$dBack = IssueHistoryStore::reconcileSnapshot($ihState, [
+    'missing_in_nautobot:1' => $mkCur('missing_in_nautobot:1', 'missing_in_nautobot', 'sw-1', 1),
+    'software_version_mismatch:2' => $mkCur('software_version_mismatch:2', 'software_version_mismatch', 'sw-2', 2),
+], '2026-12-30 14:00:00', false);
+$ihState = $applyDiff($ihState, $dBack);
+ok($dBack['stats']['reopened'] === 2
+    && $ihState['software_version_mismatch:2']['first_seen_at'] === '2026-12-30 14:00:00'
+    && $ihState['software_version_mismatch:2']['gone_at'] === null
+    && $ihState['software_version_mismatch:2']['baseline'] === false
+    && $ihState['software_version_mismatch:2']['miss_count'] === 0
+    && $ihState['missing_in_nautobot:1']['baseline'] === false
+    && $ihState['missing_in_nautobot:1']['first_seen_at'] === '2026-12-30 14:00:00',
+    'IssueHistoryStore::reconcileSnapshot reopens issues that come back after gone_at');
+
+// 6. Prunes rows with gone_at older than 90 days while retaining newer closed rows.
+$ihState['old_gone:9'] = [
+    'issue_key' => 'old_gone:9', 'issue_type' => 'missing_in_nautobot', 'subject' => 'old-sw', 'device_id' => 9, 'url' => null,
+    'baseline' => false, 'miss_count' => 2, 'first_seen_at' => '2026-09-01 00:00:00', 'last_seen_at' => '2026-09-01 00:00:00', 'gone_at' => '2026-09-15 00:00:00',
+];
+$ihState['recent_gone:10'] = [
+    'issue_key' => 'recent_gone:10', 'issue_type' => 'missing_in_nautobot', 'subject' => 'recent-sw', 'device_id' => 10, 'url' => null,
+    'baseline' => false, 'miss_count' => 2, 'first_seen_at' => '2026-12-10 00:00:00', 'last_seen_at' => '2026-12-10 00:00:00', 'gone_at' => '2026-12-15 00:00:00',
+];
+$dPrune = IssueHistoryStore::reconcileSnapshot($ihState, [
+    'missing_in_nautobot:1' => $mkCur('missing_in_nautobot:1', 'missing_in_nautobot', 'sw-1', 1),
+    'software_version_mismatch:2' => $mkCur('software_version_mismatch:2', 'software_version_mismatch', 'sw-2', 2),
+], '2026-12-30 15:00:00', false);
+ok($dPrune['delete_keys'] === ['old_gone:9'] && $dPrune['stats']['pruned'] === 1,
+    'IssueHistoryStore::reconcileSnapshot prunes gone_at rows older than 90 days and keeps recent ones');
+
+// Last 24 hours: UTF-8 clipping & invalid UTF-8 scrubbing.
+$longRoName = str_repeat('ș', 300);
+$longRoExtracted = IssueHistoryStore::extractIssuesFromFleet([
+    'audit' => [
+        'monitoringGaps' => [
+            ['id' => 'uuid-utf8-long', 'name' => $longRoName, 'ui_url' => 'https://nb.example.com/d/1'],
+            ['id' => 'uuid-utf8-bad', 'name' => "sw-\xC3\x28-bad-\xFF", 'ui_url' => 'https://nb.example.com/d/2'],
+        ],
+    ],
+]);
+$clippedRo = $longRoExtracted['monitoring_gap:uuid-utf8-long']['subject'] ?? '';
+$scrubbedBad = $longRoExtracted['monitoring_gap:uuid-utf8-bad']['subject'] ?? '';
+ok(mb_check_encoding($clippedRo, 'UTF-8') === true
+    && mb_strlen($clippedRo, 'UTF-8') === 255
+    && $clippedRo === str_repeat('ș', 255),
+    'IssueHistoryStore clips 300 x "ș" to 255 valid UTF-8 characters without splitting a character');
+ok(mb_check_encoding($scrubbedBad, 'UTF-8') === true
+    && str_starts_with($scrubbedBad, 'sw-'),
+    'IssueHistoryStore scrubs invalid UTF-8 input into valid UTF-8 output');
+
+// Last 24 hours UI card & migration checks.
+ok(str_contains($ovCleanTpl, 'nb-last-24h')
+    && str_contains($ovCleanTpl, 'Last 24 hours')
+    && str_contains($ovCleanTpl, 'No longer reported')
+    && str_contains($ovCleanTpl, 'No changes in the last 24 hours')
+    && str_contains($ovCleanTpl, 'Last checked:')
+    && is_file(__DIR__.'/../database/migrations/2026_12_30_000003_create_nautobot_issues_table.php'),
+    'Overview template includes Last 24 hours card and migration 2026_12_30_000003 exists');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

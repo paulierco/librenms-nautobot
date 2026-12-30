@@ -61,7 +61,9 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotMenu;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
+use LibreNMS\Plugins\Nautobot\Services\StateTableHelper;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 use LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore;
 
@@ -94,7 +96,7 @@ if (! in_array('--no-fresh', $argv, true)) {
         exit(1);
     }
 } else {
-    foreach (['devices_perms', 'links', 'ports', 'devices', 'users', 'model_has_roles', 'model_has_permissions', 'nautobot_api_metrics', 'nautobot_api_samples', 'nautobot_suppression_state', 'nautobot_topology_state', 'nautobot_topology_events', 'nautobot_topology_meta'] as $tbl) {
+    foreach (['devices_perms', 'links', 'ports', 'devices', 'users', 'model_has_roles', 'model_has_permissions', 'nautobot_api_metrics', 'nautobot_api_samples', 'nautobot_suppression_state', 'nautobot_topology_state', 'nautobot_topology_events', 'nautobot_topology_meta', 'nautobot_issues'] as $tbl) {
         if (Schema::hasTable($tbl)) {
             DB::table($tbl)->delete();
         }
@@ -116,8 +118,12 @@ try {
 $pluginRoot = __DIR__.'/..';
 $m1 = $pluginRoot.'/database/migrations/2026_12_28_000001_create_nautobot_state_tables.php';
 $m2 = $pluginRoot.'/database/migrations/2026_12_28_000002_import_legacy_json_state.php';
+$m3 = $pluginRoot.'/database/migrations/2026_12_30_000003_create_nautobot_issues_table.php';
 if (is_file($m1) && ! Schema::hasTable('nautobot_api_metrics')) {
     (require $m1)->up();
+}
+if (is_file($m3) && ! Schema::hasTable('nautobot_issues')) {
+    (require $m3)->up();
 }
 
 // Seed plugin row and users.
@@ -284,6 +290,8 @@ $nbStatusOverrides = [];
 $nbLocationOverrides = [];
 $nbOmitDevices = [];
 $nbForceTruncated = false;
+$nbStatus500 = false;
+$nbZeroDevices = false;
 $nbInterfacesOverride = null;
 $nbGraphql500 = false;
 $nbCircuitTermOverrides = [];
@@ -327,6 +335,7 @@ $nbDeviceB = [
 
 Http::fake(function (ClientRequest $req) use (
     &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated,
+    &$nbStatus500, &$nbZeroDevices,
     &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides,
     &$nbLocationsList, &$nbExtraDevices, $nbUrl, $tinyPng,
     $nbDeviceA, $nbDeviceB, $d1Uuid, $d2Uuid, $d1IfUuid, $d2IfUuid,
@@ -364,12 +373,19 @@ Http::fake(function (ClientRequest $req) use (
         return Http::response($body, $st);
     }
     if ($path === '/api/status/') {
+        if ($nbStatus500) {
+            return Http::response(['detail' => 'simulated status 500'], 500);
+        }
+
         return Http::response(['nautobot-version' => '3.2.11', 'nautobot-apps' => ['nautobot_golden_config' => '2.0.0']], 200);
     }
     if ($path === '/api/dcim/locations/') {
         return Http::response(['count' => count($nbLocationsList), 'next' => null, 'results' => $nbLocationsList], 200);
     }
     if ($path === '/api/dcim/devices/') {
+        if ($nbZeroDevices) {
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
         $devA = $nbDeviceA;
         if (isset($nbStatusOverrides['sw-alpha'])) {
             $devA['status'] = ['name' => $nbStatusOverrides['sw-alpha'], 'color' => 'f59e0b'];
@@ -1815,6 +1831,402 @@ try {
     $nbrAllowed->delete();
     $nbrSecret->delete();
     $nbrInactive->delete();
+    $setPluginSettings();
+}
+
+echo "\n=== LAST 24 HOURS: nautobot:record-changes & FLEET OVERVIEW CARD ===\n";
+$l24GapBase = [
+    'id' => '77770001-1111-4111-8111-111111111111',
+    'name' => 'sw-gap-base',
+    'status' => ['name' => 'Active', 'color' => '22c55e'],
+    'role' => ['name' => 'Switch'],
+    'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+    'serial' => 'SN-GAP-B',
+    'primary_ip4' => ['address' => '10.99.0.1/24'],
+];
+$l24GapNew = [
+    'id' => '77770002-2222-4222-8222-222222222222',
+    'name' => 'sw-gap-new',
+    'status' => ['name' => 'Active', 'color' => '22c55e'],
+    'role' => ['name' => 'Switch'],
+    'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+    'serial' => 'SN-GAP-N',
+    'primary_ip4' => ['address' => '10.99.0.2/24'],
+];
+$snapshotIssuesDb = static function (): array {
+    $rows = [];
+    foreach (DB::table('nautobot_issues')->orderBy('issue_key')->get() as $r) {
+        $rows[$r->issue_key] = [
+            'issue_type' => (string) $r->issue_type,
+            'subject' => (string) $r->subject,
+            'device_id' => $r->device_id !== null ? (int) $r->device_id : null,
+            'url' => $r->url !== null ? (string) $r->url : null,
+            'baseline' => (int) $r->baseline,
+            'miss_count' => (int) $r->miss_count,
+            'first_seen_at' => (string) $r->first_seen_at,
+            'last_seen_at' => (string) $r->last_seen_at,
+            'gone_at' => $r->gone_at !== null ? (string) $r->gone_at : null,
+        ];
+    }
+    $mk = DB::table('nautobot_api_metrics')->where('metric_key', IssueHistoryStore::MARKER_KEY)->first();
+
+    return [
+        'rows' => $rows,
+        'marker' => $mk !== null ? ['int_val' => (int) $mk->int_val, 'text_val' => (string) $mk->text_val] : null,
+    ];
+};
+
+try {
+    DB::table('nautobot_issues')->delete();
+    DB::table('nautobot_api_metrics')->where('metric_key', IssueHistoryStore::MARKER_KEY)->delete();
+    $setPluginSettings(['cache_ttl' => 60]);
+    try {
+        Cache::forget('nautobot.circuit_breaker');
+        Cache::flush();
+    } catch (Throwable) {
+    }
+    StateTableHelper::resetCache();
+    $nbExtraDevices = [$l24GapBase];
+
+    // Never recorded: admin sees schedule hint, non-admin global-read does not see the card.
+    $rL24NeverAdmin = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $rL24NeverGlobal = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $globalRead);
+    $boxNeverAdmin = $extractByXPath((string) $rL24NeverAdmin->getContent(), '//*[@id="nb-last-24h"]');
+    $boxNeverGlobal = $extractByXPath((string) $rL24NeverGlobal->getContent(), '//*[@id="nb-last-24h"]');
+    $check(
+        $rL24NeverAdmin->getStatusCode() === 200
+        && $rL24NeverGlobal->getStatusCode() === 200
+        && $boxNeverAdmin !== null
+        && str_contains($boxNeverAdmin, 'nautobot:record-changes')
+        && $boxNeverGlobal === null,
+        'last-24h: before first run, admin sees scheduling hint and non-admin global-read does not see the card',
+        'adminStatus='.$rL24NeverAdmin->getStatusCode().' globalStatus='.$rL24NeverGlobal->getStatusCode().' boxAdmin='.var_export($boxNeverAdmin !== null, true).' boxGlobal='.var_export($boxNeverGlobal !== null, true)
+    );
+
+    // --dry-run on first run must change nothing (neither nautobot_issues nor first-run marker).
+    $dryFirstExit = Artisan::call('nautobot:record-changes', ['--dry-run' => true]);
+    $dryFirstSnap = $snapshotIssuesDb();
+    $check(
+        $dryFirstExit === 0
+        && $dryFirstSnap['rows'] === []
+        && $dryFirstSnap['marker'] === null,
+        'last-24h: --dry-run before first run writes nothing (including first-run marker)',
+        "exit={$dryFirstExit} snap=".json_encode($dryFirstSnap)
+    );
+
+    // First run with zero Nautobot devices (real run and --dry-run): non-zero exit, no rows, no marker.
+    $nbZeroDevices = true;
+    $zeroFirstDryExit = Artisan::call('nautobot:record-changes', ['--dry-run' => true]);
+    $zeroFirstDryOut = Artisan::output();
+    $zeroFirstExit = Artisan::call('nautobot:record-changes');
+    $zeroFirstOut = Artisan::output();
+    $zeroFirstSnap = $snapshotIssuesDb();
+    $nbZeroDevices = false;
+    $check(
+        $zeroFirstDryExit !== 0
+        && $zeroFirstExit !== 0
+        && str_contains($zeroFirstDryOut, 'Nautobot returned zero devices')
+        && str_contains($zeroFirstOut, 'Nautobot returned zero devices')
+        && str_contains($zeroFirstOut, 'API token permissions')
+        && $zeroFirstSnap['rows'] === []
+        && $zeroFirstSnap['marker'] === null,
+        'last-24h: first run with zero Nautobot devices exits non-zero (real & --dry-run) with no rows and no marker',
+        "dryExit={$zeroFirstDryExit} exit={$zeroFirstExit} out=".trim($zeroFirstOut).' snap='.json_encode($zeroFirstSnap)
+    );
+
+    // First run with zero LibreNMS devices (tested via RecordChangesCommand::recordFleet with a zero-LibreNMS fleet result): non-zero exit, no rows, no marker.
+    $zeroLnmsFleet = [
+        'configured' => true,
+        'connected' => true,
+        'error' => null,
+        'stale' => false,
+        'truncatedDatasets' => [],
+        'devices' => [['id' => $l24GapBase['id'], 'name' => $l24GapBase['name']]],
+        'counts' => ['devices' => 1, 'matched_devices' => 0, 'shadow_devices' => 0, 'ambiguous_devices' => 0],
+        'audit' => [
+            'matchedCount' => 0,
+            'shadowDevices' => [],
+            'ambiguousDevices' => [],
+            'monitoringGaps' => [['id' => $l24GapBase['id'], 'name' => $l24GapBase['name'], 'ui_url' => $nbUrl.'/dcim/devices/'.$l24GapBase['id'].'/']],
+            'driftDevices' => [],
+        ],
+    ];
+    $rcCmd = new \LibreNMS\Plugins\Nautobot\Console\RecordChangesCommand();
+    $rcBuf = new \Symfony\Component\Console\Output\BufferedOutput();
+    $rcCmd->setOutput(new \Illuminate\Console\OutputStyle(new \Symfony\Component\Console\Input\ArrayInput([]), $rcBuf));
+    $zeroLnmsDryExit = $rcCmd->recordFleet($zeroLnmsFleet, true);
+    $zeroLnmsExit = $rcCmd->recordFleet($zeroLnmsFleet, false);
+    $zeroLnmsOut = $rcBuf->fetch();
+    $zeroLnmsSnap = $snapshotIssuesDb();
+    $check(
+        $zeroLnmsDryExit !== 0
+        && $zeroLnmsExit !== 0
+        && str_contains($zeroLnmsOut, 'LibreNMS returned zero devices')
+        && ! str_contains($zeroLnmsOut, 'API token permissions')
+        && $zeroLnmsSnap['rows'] === []
+        && $zeroLnmsSnap['marker'] === null,
+        'last-24h: first run with zero LibreNMS devices exits non-zero (real & --dry-run) with no rows and no marker',
+        "dryExit={$zeroLnmsDryExit} exit={$zeroLnmsExit} out=".trim($zeroLnmsOut).' snap='.json_encode($zeroLnmsSnap)
+    );
+
+    // Next normal run after zero-device aborts is STILL the baseline, and overview shows nothing as new.
+    $firstExit = Artisan::call('nautobot:record-changes');
+    $firstSnap = $snapshotIssuesDb();
+    $baseKey = 'monitoring_gap:'.$l24GapBase['id'];
+    $rL24First = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $boxFirst = $extractByXPath((string) $rL24First->getContent(), '//*[@id="nb-last-24h"]');
+    $check(
+        $firstExit === 0
+        && isset($firstSnap['rows'][$baseKey])
+        && $firstSnap['rows'][$baseKey]['baseline'] === 1
+        && $firstSnap['rows'][$baseKey]['gone_at'] === null
+        && $firstSnap['marker'] !== null
+        && $rL24First->getStatusCode() === 200
+        && $boxFirst !== null
+        && str_contains($boxFirst, 'No changes in the last 24 hours')
+        && str_contains($boxFirst, 'Last checked:')
+        && ! str_contains($boxFirst, 'sw-gap-base'),
+        'last-24h: first run stores baseline=1 with marker and shows nothing as new',
+        "exit={$firstExit} snap=".json_encode($firstSnap).' box='.(string) $boxFirst
+    );
+
+    // Second run with a new issue: appears under New (baseline=0); --dry-run afterwards changes nothing.
+    $nbExtraDevices = [$l24GapBase, $l24GapNew];
+    $newExit = Artisan::call('nautobot:record-changes');
+    $newSnap = $snapshotIssuesDb();
+    $newKey = 'monitoring_gap:'.$l24GapNew['id'];
+    $rL24New = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $boxNew = $extractByXPath((string) $rL24New->getContent(), '//*[@id="nb-last-24h"]');
+    $newGrp = $extractByXPath((string) $rL24New->getContent(), '//*[@id="nb-last-24h"]//*[@data-nb-l24-group="new"]');
+    $check(
+        $newExit === 0
+        && isset($newSnap['rows'][$newKey])
+        && $newSnap['rows'][$newKey]['baseline'] === 0
+        && $newSnap['rows'][$newKey]['gone_at'] === null
+        && $rL24New->getStatusCode() === 200
+        && $boxNew !== null
+        && $newGrp !== null
+        && str_contains($newGrp, '<div class="nb-kpi-num">1</div>')
+        && str_contains($newGrp, 'sw-gap-new')
+        && str_contains($newGrp, 'Monitoring gap')
+        && ! str_contains($newGrp, 'sw-gap-base')
+        && ! str_contains($boxNew, 'Fixed'),
+        'last-24h: new issue appears under New with readable type while baseline stays hidden',
+        "exit={$newExit} newGrp=".(string) $newGrp
+    );
+
+    // Remove the new issue: --dry-run leaves DB untouched; 1st real run sets miss_count=1 (not gone); 2nd sets gone_at and shows under No longer reported.
+    $nbExtraDevices = [$l24GapBase];
+    $dryMidExit = Artisan::call('nautobot:record-changes', ['--dry-run' => true]);
+    $dryMidSnap = $snapshotIssuesDb();
+    $miss1Exit = Artisan::call('nautobot:record-changes');
+    $miss1Snap = $snapshotIssuesDb();
+    $miss2Exit = Artisan::call('nautobot:record-changes');
+    $miss2Snap = $snapshotIssuesDb();
+    $rL24Gone = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $boxGone = $extractByXPath((string) $rL24Gone->getContent(), '//*[@id="nb-last-24h"]');
+    $goneNewGrp = $extractByXPath((string) $rL24Gone->getContent(), '//*[@id="nb-last-24h"]//*[@data-nb-l24-group="new"]');
+    $goneGrp = $extractByXPath((string) $rL24Gone->getContent(), '//*[@id="nb-last-24h"]//*[@data-nb-l24-group="gone"]');
+    $check(
+        $dryMidExit === 0
+        && $dryMidSnap === $newSnap
+        && $miss1Exit === 0
+        && ($miss1Snap['rows'][$newKey]['miss_count'] ?? -1) === 1
+        && array_key_exists($newKey, $miss1Snap['rows'])
+        && $miss1Snap['rows'][$newKey]['gone_at'] === null
+        && $miss2Exit === 0
+        && ($miss2Snap['rows'][$newKey]['miss_count'] ?? -1) === 2
+        && ($miss2Snap['rows'][$newKey]['gone_at'] ?? null) !== null
+        && $rL24Gone->getStatusCode() === 200
+        && $boxGone !== null
+        && $goneGrp !== null
+        && $goneNewGrp !== null
+        && str_contains($goneNewGrp, '<div class="nb-kpi-num">0</div>')
+        && str_contains($goneGrp, '<div class="nb-kpi-num">1</div>')
+        && str_contains($goneGrp, 'sw-gap-new')
+        && str_contains($goneGrp, 'Monitoring gap')
+        && str_contains($boxGone, 'No longer reported')
+        && ! str_contains($boxGone, 'Fixed'),
+        'last-24h: --dry-run changes nothing; 1st miss leaves gone_at null; 2nd miss moves issue to No longer reported',
+        "dryExit={$dryMidExit} m1Exit={$miss1Exit} m2Exit={$miss2Exit} m1=".json_encode($miss1Snap['rows'][$newKey] ?? null).' m2='.json_encode($miss2Snap['rows'][$newKey] ?? null).' goneGrp='.(string) $goneGrp
+    );
+
+    // Stale >3h warning check when marker is older than 3 hours.
+    $oldTs = time() - (4 * 3600);
+    $oldIso = gmdate('Y-m-d H:i:s', $oldTs);
+    DB::table('nautobot_api_metrics')->where('metric_key', IssueHistoryStore::MARKER_KEY)->update(['int_val' => $oldTs, 'text_val' => $oldIso]);
+    $rL24Stale = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $boxStale = $extractByXPath((string) $rL24Stale->getContent(), '//*[@id="nb-last-24h"]');
+    $check(
+        $rL24Stale->getStatusCode() === 200
+        && $boxStale !== null
+        && str_contains($boxStale, 'more than 3 hours ago'),
+        'last-24h: overview shows stale warning when Last checked is older than 3 hours',
+        'boxStale='.(string) $boxStale
+    );
+    // Restore marker via a good run so stale cache is definitely populated before 500 test.
+    $nbExtraDevices = [$l24GapBase];
+    $prepExit = Artisan::call('nautobot:record-changes');
+    $staleFilled = Cache::has('nautobot.fleet.overview.stale');
+    $snapBeforeErrors = $snapshotIssuesDb();
+
+    // After a good run with stale cache filled, Nautobot 500 must exit non-zero and change no rows.
+    $nbStatus500 = true;
+    $err500Exit = Artisan::call('nautobot:record-changes');
+    $err500Out = Artisan::output();
+    $snapAfter500 = $snapshotIssuesDb();
+    $nbStatus500 = false;
+    try {
+        Cache::forget('nautobot.circuit_breaker');
+    } catch (Throwable) {
+    }
+    $check(
+        $prepExit === 0
+        && $staleFilled === true
+        && $err500Exit !== 0
+        && str_contains(strtolower($err500Out), 'stale')
+        && $snapAfter500 === $snapBeforeErrors,
+        'last-24h: Nautobot 500 with stale cache filled exits non-zero and changes no database rows',
+        "prepExit={$prepExit} staleFilled=".var_export($staleFilled, true)." err500Exit={$err500Exit} out=".trim($err500Out)
+    );
+
+    // Truncated Devices dataset must exit non-zero and change no rows.
+    $nbForceTruncated = true;
+    $truncExit = Artisan::call('nautobot:record-changes');
+    $truncOut = Artisan::output();
+    $snapAfterTrunc = $snapshotIssuesDb();
+    $nbForceTruncated = false;
+    $check(
+        $truncExit !== 0
+        && str_contains(strtolower($truncOut), 'truncated')
+        && $snapAfterTrunc === $snapBeforeErrors,
+        'last-24h: truncated Devices dataset exits non-zero and changes no database rows',
+        "truncExit={$truncExit} out=".trim($truncOut)
+    );
+
+    // Zero Nautobot devices while open issues are stored must exit non-zero and change no rows.
+    $nbZeroDevices = true;
+    $zeroExit = Artisan::call('nautobot:record-changes');
+    $zeroOut = Artisan::output();
+    $snapAfterZero = $snapshotIssuesDb();
+    $nbZeroDevices = false;
+    $check(
+        $zeroExit !== 0
+        && str_contains(strtolower($zeroOut), 'zero devices')
+        && $snapAfterZero === $snapBeforeErrors,
+        'last-24h: zero Nautobot devices while open issues exist exits non-zero and changes no database rows',
+        "zeroExit={$zeroExit} out=".trim($zeroOut)
+    );
+
+    // UTF-8 device name (200 x "ș", 400 bytes) is recorded without error and stored identically.
+    $utf8LongName = str_repeat('ș', 200);
+    $utf8GapId = '77770099-1111-4111-8111-111111111111';
+    $nbExtraDevices = [
+        $l24GapBase,
+        [
+            'id' => $utf8GapId,
+            'name' => $utf8LongName,
+            'status' => ['name' => 'Active', 'color' => '22c55e'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+            'serial' => 'SN-UTF8',
+            'primary_ip4' => ['address' => '10.99.0.99/24'],
+        ],
+    ];
+    $utf8Exit = Artisan::call('nautobot:record-changes');
+    $utf8Row = DB::table('nautobot_issues')->where('issue_key', 'monitoring_gap:'.$utf8GapId)->first();
+    $utf8Stored = $utf8Row !== null ? (string) $utf8Row->subject : '';
+    $check(
+        $utf8Exit === 0
+        && $utf8Row !== null
+        && $utf8Stored === $utf8LongName
+        && mb_check_encoding($utf8Stored, 'UTF-8') === true
+        && mb_strlen($utf8Stored, 'UTF-8') === 200,
+        'last-24h: device name of 200 x "ș" is recorded without error and stored identically',
+        "exit={$utf8Exit} len=".mb_strlen($utf8Stored, 'UTF-8').' validUtf8='.var_export(mb_check_encoding($utf8Stored, 'UTF-8'), true)
+    );
+
+    // 12 new issues: New group shows 12, lists 10 items, and says "and 2 more".
+    DB::table('nautobot_issues')->where('issue_key', 'monitoring_gap:'.$utf8GapId)->delete();
+    $twelveGaps = [$l24GapBase];
+    for ($i = 1; $i <= 12; $i++) {
+        $num = str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+        $twelveGaps[] = [
+            'id' => "777701{$num}-1111-4111-8111-111111111111",
+            'name' => "sw-many-{$num}",
+            'status' => ['name' => 'Active', 'color' => '22c55e'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+            'serial' => "SN-M{$num}",
+            'primary_ip4' => ['address' => "10.99.1.{$i}/24"],
+        ];
+    }
+    $nbExtraDevices = $twelveGaps;
+    $twelveExit = Artisan::call('nautobot:record-changes');
+    $rL24Twelve = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $newTwelveGrp = $extractByXPath((string) $rL24Twelve->getContent(), '//*[@id="nb-last-24h"]//*[@data-nb-l24-group="new"]');
+    $twelveLiCount = 0;
+    if ($newTwelveGrp !== null) {
+        $dom12 = new \DOMDocument();
+        $prev12 = libxml_use_internal_errors(true);
+        $dom12->loadHTML('<?xml encoding="utf-8" ?>'.$newTwelveGrp);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prev12);
+        $xp12 = new \DOMXPath($dom12);
+        $liNodes = $xp12->query('//li');
+        $twelveLiCount = $liNodes !== false ? $liNodes->length : 0;
+    }
+    $check(
+        $twelveExit === 0
+        && $rL24Twelve->getStatusCode() === 200
+        && $newTwelveGrp !== null
+        && str_contains($newTwelveGrp, '<div class="nb-kpi-num">12</div>')
+        && $twelveLiCount === 10
+        && str_contains($newTwelveGrp, 'and 2 more'),
+        'last-24h: 12 new issues show count 12, list 10 items, and display "and 2 more"',
+        "exit={$twelveExit} liCount={$twelveLiCount} grp=".(string) $newTwelveGrp
+    );
+    $nbExtraDevices = [$l24GapBase];
+
+    // Restricted user without fleet access still gets 403 on overview.
+    $rL24Forbidden = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $restricted);
+    $check(
+        $rL24Forbidden->getStatusCode() === 403,
+        'last-24h: user without fleet access still gets 403 on fleet overview',
+        "status={$rL24Forbidden->getStatusCode()}"
+    );
+
+    // With nautobot_issues table missing: command exits non-zero mentioning migrate, overview returns 200.
+    Schema::dropIfExists('nautobot_issues');
+    StateTableHelper::resetCache();
+    $missingTblExit = Artisan::call('nautobot:record-changes');
+    $missingTblOut = Artisan::output();
+    $rL24NoTbl = $send('GET', '/plugin/nautobot', ['Accept' => 'text/html'], null, $admin);
+    $boxNoTbl = $extractByXPath((string) $rL24NoTbl->getContent(), '//*[@id="nb-last-24h"]');
+    $check(
+        $missingTblExit !== 0
+        && str_contains($missingTblOut, 'migrate')
+        && $rL24NoTbl->getStatusCode() === 200
+        && $boxNoTbl === null,
+        'last-24h: missing nautobot_issues table causes non-zero command exit (with migrate hint) and overview still returns 200',
+        "exit={$missingTblExit} out=".trim($missingTblOut)." status={$rL24NoTbl->getStatusCode()}"
+    );
+} finally {
+    $nbStatus500 = false;
+    $nbZeroDevices = false;
+    $nbForceTruncated = false;
+    $nbExtraDevices = [];
+    if (! Schema::hasTable('nautobot_issues') && is_file($m3)) {
+        (require $m3)->up();
+    }
+    StateTableHelper::resetCache();
+    DB::table('nautobot_issues')->delete();
+    DB::table('nautobot_api_metrics')->where('metric_key', IssueHistoryStore::MARKER_KEY)->delete();
+    try {
+        Cache::forget('nautobot.circuit_breaker');
+        Cache::flush();
+    } catch (Throwable) {
+    }
     $setPluginSettings();
 }
 
