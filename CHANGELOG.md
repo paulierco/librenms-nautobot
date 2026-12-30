@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.29.0 (2026-12-30)
+
+### Added
+- Last 24 hours: the fleet overview shows which problems are new and which are no longer reported. Needs the new hourly command `nautobot:record-changes`.
+- Impact box on the device tab: circuits, cables and connected devices affected if the device goes offline. It says so when Nautobot data could not be loaded.
+
+### Changed
+- The fleet overview no longer repeats the Firmware, CVE and Spare Planning tables. They stay on their own pages.
+
+### Fixed
+- The work queue showed empty device names for serial and firmware mismatches, and no link or IP address for monitoring gaps.
+
+### Upgrade
+- Run `./lnms migrate`. This version adds the table `nautobot_issues`.
+- Add the hourly `nautobot:record-changes` line from `docs/commands.md` to your cron file. Without it, the card stays empty.
+- The first run only saves the starting point, so nothing is shown as new at first.
+
 ## v1.28.0 (2026-12-29)
 
 ### Changed

@@ -14,7 +14,7 @@ A LibreNMS plugin that shows Nautobot data next to your live monitoring, and hig
 | **Port page** | The documented cable, its far end, and differences from the live port |
 | **Fleet overview** | Devices missing from either system, serial, IP and version mismatches, end-of-life dates |
 | **Alerts** | Location, rack, contact and contract details in your alert templates |
-| **Scheduled commands** | Copy maintenance windows, device status and locations from Nautobot |
+| **Scheduled commands** | Copy maintenance windows, device status and locations from Nautobot, and record what changed |
 
 It is **read-only by default**. Editing Nautobot from LibreNMS is optional and must be switched on.
 
@@ -34,7 +34,7 @@ Run as the `librenms` user in `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.28.0
+./lnms plugin:add community/librenms-nautobot 1.29.0
 ./lnms migrate
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
