@@ -284,6 +284,10 @@ $nbStatusOverrides = [];
 $nbLocationOverrides = [];
 $nbOmitDevices = [];
 $nbForceTruncated = false;
+$nbInterfacesOverride = null;
+$nbGraphql500 = false;
+$nbCircuitTermOverrides = [];
+$nbCircuitOverrides = [];
 $nbLocationsList = [
     ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ', 'latitude' => 46.1866, 'longitude' => 21.3123],
     ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2', 'latitude' => null, 'longitude' => null],
@@ -322,7 +326,9 @@ $nbDeviceB = [
 ];
 
 Http::fake(function (ClientRequest $req) use (
-    &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated, &$nbLocationsList, &$nbExtraDevices, $nbUrl, $tinyPng,
+    &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated,
+    &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides,
+    &$nbLocationsList, &$nbExtraDevices, $nbUrl, $tinyPng,
     $nbDeviceA, $nbDeviceB, $d1Uuid, $d2Uuid, $d1IfUuid, $d2IfUuid,
     $ownCableUuid, $foreignCableUuid, $foreignLinkUuid,
     $d1RackUuid, $d1LocUuid, $d1AttUuid, $d1RackAttUuid, $d1LocAttUuid, $otherAttUuid
@@ -336,6 +342,27 @@ Http::fake(function (ClientRequest $req) use (
         $writes[] = ['method' => $method, 'path' => $path, 'data' => $req->data()];
     }
 
+    if ($path === '/api/graphql/' && $nbGraphql500) {
+        return Http::response(['detail' => 'simulated GraphQL 500'], 500);
+    }
+    if ($path === '/api/dcim/interfaces/' && $nbInterfacesOverride !== null) {
+        if ($nbInterfacesOverride === '500') {
+            return Http::response(['detail' => 'simulated interfaces 500'], 500);
+        }
+        if (is_array($nbInterfacesOverride)) {
+            return Http::response(['count' => count($nbInterfacesOverride), 'next' => null, 'results' => $nbInterfacesOverride], 200);
+        }
+    }
+    if (preg_match('#^/api/circuits/circuit-terminations/([^/]+)/$#', $path, $tm) === 1 && isset($nbCircuitTermOverrides[$tm[1]])) {
+        [$st, $body] = $nbCircuitTermOverrides[$tm[1]];
+
+        return Http::response($body, $st);
+    }
+    if (preg_match('#^/api/circuits/circuits/([^/]+)/$#', $path, $cm) === 1 && isset($nbCircuitOverrides[$cm[1]])) {
+        [$st, $body] = $nbCircuitOverrides[$cm[1]];
+
+        return Http::response($body, $st);
+    }
     if ($path === '/api/status/') {
         return Http::response(['nautobot-version' => '3.2.11', 'nautobot-apps' => ['nautobot_golden_config' => '2.0.0']], 200);
     }
@@ -1600,7 +1627,177 @@ try {
         $rf = $send('GET', $fleetUri, ['Accept' => 'text/html'], null, $admin);
         $check($rf->getStatusCode() === 200, "fleet-pages: {$fleetUri} returns 200", "status={$rf->getStatusCode()}");
     }
+
+    // Impact box error / empty / partial-circuit / no-accessible-neighbour tests (refresh=1).
+    $resetNbFailState = static function (): void {
+        try {
+            Cache::forget('nautobot.circuit_breaker');
+            Cache::flush();
+        } catch (Throwable) {
+        }
+    };
+
+    // 1. /api/dcim/interfaces/ and /api/graphql/ return 500: page 200, both groups show "Could not load from Nautobot", no "None documented in Nautobot".
+    $resetNbFailState();
+    $setPluginSettings(['enable_circuits' => true, 'enable_cables' => true, 'use_graphql' => true, 'cache_ttl' => 0]);
+    $nbGraphql500 = true;
+    $nbInterfacesOverride = '500';
+    $r500 = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $html500 = (string) $r500->getContent();
+    $box500 = $extractByXPath($html500, '//*[@id="nb-impact-box"]');
+    $circ500 = $extractByXPath($html500, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="circuits"]');
+    $cab500 = $extractByXPath($html500, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="cables"]');
+    $check(
+        $r500->getStatusCode() === 200
+        && $box500 !== null
+        && $circ500 !== null
+        && $cab500 !== null
+        && str_contains($circ500, '<div class="nb-kpi-num">—</div>')
+        && str_contains($circ500, 'Could not load from Nautobot')
+        && str_contains($cab500, '<div class="nb-kpi-num">—</div>')
+        && str_contains($cab500, 'Could not load from Nautobot')
+        && ! str_contains($box500, 'None documented in Nautobot'),
+        'impact-box: HTTP 500 on interfaces & GraphQL shows "Could not load from Nautobot" (no "None documented in Nautobot")',
+        "status={$r500->getStatusCode()} circ=".(string) $circ500.' cab='.(string) $cab500
+    );
+
+    // 2. Interfaces return empty list with 200: both groups show "None documented in Nautobot".
+    $nbGraphql500 = false;
+    $nbInterfacesOverride = [];
+    $resetNbFailState();
+    $setPluginSettings(['enable_circuits' => true, 'enable_cables' => true, 'use_graphql' => false, 'cache_ttl' => 0]);
+    $rEmpty = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $htmlEmpty = (string) $rEmpty->getContent();
+    $boxEmpty = $extractByXPath($htmlEmpty, '//*[@id="nb-impact-box"]');
+    $circEmpty = $extractByXPath($htmlEmpty, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="circuits"]');
+    $cabEmpty = $extractByXPath($htmlEmpty, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="cables"]');
+    $check(
+        $rEmpty->getStatusCode() === 200
+        && $boxEmpty !== null
+        && $circEmpty !== null
+        && $cabEmpty !== null
+        && str_contains($circEmpty, '<div class="nb-kpi-num">0</div>')
+        && str_contains($circEmpty, 'None documented in Nautobot')
+        && str_contains($cabEmpty, '<div class="nb-kpi-num">0</div>')
+        && str_contains($cabEmpty, 'None documented in Nautobot')
+        && ! str_contains($boxEmpty, 'Could not load from Nautobot')
+        && ! str_contains($boxEmpty, 'List may be incomplete'),
+        'impact-box: empty 200 interfaces list shows "None documented in Nautobot" for both circuits and cables',
+        "status={$rEmpty->getStatusCode()} circ=".(string) $circEmpty.' cab='.(string) $cabEmpty
+    );
+
+    // 3. Two circuits, one termination returns 500: working circuit listed + "List may be incomplete".
+    $resetNbFailState();
+    $nbInterfacesOverride = [
+        [
+            'id' => 'if-cir-1',
+            'name' => '1/1/1',
+            'cable' => [
+                'id' => 'cab-cir-1',
+                'label' => 'ISP-A',
+                'termination_a_type' => 'dcim.interface',
+                'termination_a_id' => 'if-cir-1',
+                'termination_b_type' => 'circuits.circuittermination',
+                'termination_b_id' => 'term-ok-1',
+            ],
+        ],
+        [
+            'id' => 'if-cir-2',
+            'name' => '1/1/2',
+            'cable' => [
+                'id' => 'cab-cir-2',
+                'label' => 'ISP-B',
+                'termination_a_type' => 'dcim.interface',
+                'termination_a_id' => 'if-cir-2',
+                'termination_b_type' => 'circuits.circuittermination',
+                'termination_b_id' => 'term-fail-2',
+            ],
+        ],
+    ];
+    $nbCircuitTermOverrides = [
+        'term-ok-1' => [200, [
+            'id' => 'term-ok-1',
+            'term_side' => 'A',
+            'port_speed' => 1000000,
+            'circuit' => ['id' => 'cir-ok-1', 'cid' => 'CID-OK-100', 'provider' => ['name' => 'Provider Alpha']],
+        ]],
+        'term-fail-2' => [500, ['detail' => 'simulated termination 500']],
+    ];
+    $nbCircuitOverrides = [
+        'cir-ok-1' => [200, [
+            'id' => 'cir-ok-1',
+            'cid' => 'CID-OK-100',
+            'commit_rate' => 500000,
+            'provider' => ['name' => 'Provider Alpha'],
+            'circuit_type' => ['name' => 'DIA'],
+            'status' => ['name' => 'Active'],
+        ]],
+    ];
+    $rPartial = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $htmlPartial = (string) $rPartial->getContent();
+    $circPartial = $extractByXPath($htmlPartial, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="circuits"]');
+    $check(
+        $rPartial->getStatusCode() === 200
+        && $circPartial !== null
+        && str_contains($circPartial, '<div class="nb-kpi-num">1</div>')
+        && str_contains($circPartial, 'CID-OK-100')
+        && str_contains($circPartial, 'Provider Alpha')
+        && str_contains($circPartial, 'List may be incomplete'),
+        'impact-box: partial circuit failure lists working circuit and shows "List may be incomplete"',
+        "status={$rPartial->getStatusCode()} circ=".(string) $circPartial
+    );
+
+    // 4. Restricted user with access to device but NONE of its neighbours sees "No monitored neighbours to show" and no neighbour hostname.
+    $nbInterfacesOverride = [];
+    $nbCircuitTermOverrides = [];
+    $nbCircuitOverrides = [];
+    $resetNbFailState();
+    $restrictedNone = $makeUser('nb_restricted_none', 'user');
+    if (Schema::hasTable('devices_perms')) {
+        DB::table('devices_perms')->insert([
+            'user_id' => $restrictedNone->user_id,
+            'device_id' => $d1->device_id,
+        ]);
+        if (class_exists(\Permissions::class)) {
+            \Permissions::invalidateCache();
+        }
+    }
+    try {
+        $rNoNbr = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $restrictedNone);
+        $htmlNoNbr = (string) $rNoNbr->getContent();
+        $boxNoNbr = $extractByXPath($htmlNoNbr, '//*[@id="nb-impact-box"]');
+        $nbrNoNbr = $extractByXPath($htmlNoNbr, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="neighbours"]');
+        $check(
+            $rNoNbr->getStatusCode() === 200
+            && $boxNoNbr !== null
+            && $nbrNoNbr !== null
+            && str_contains($nbrNoNbr, '<div class="nb-kpi-num">0</div>')
+            && str_contains($nbrNoNbr, 'No monitored neighbours to show')
+            && ! str_contains($nbrNoNbr, 'None discovered')
+            && ! str_contains($boxNoNbr, 'nbr-allowed.example.com')
+            && ! str_contains($boxNoNbr, 'nbr-secret.example.com'),
+            'impact-box: restricted user with no accessible neighbours sees "No monitored neighbours to show" and no neighbour hostnames',
+            "status={$rNoNbr->getStatusCode()} nbr=".(string) $nbrNoNbr
+        );
+    } finally {
+        if (Schema::hasTable('devices_perms')) {
+            DB::table('devices_perms')->where('user_id', $restrictedNone->user_id)->delete();
+            if (class_exists(\Permissions::class)) {
+                \Permissions::invalidateCache();
+            }
+        }
+        $restrictedNone->delete();
+    }
 } finally {
+    $nbGraphql500 = false;
+    $nbInterfacesOverride = null;
+    $nbCircuitTermOverrides = [];
+    $nbCircuitOverrides = [];
+    try {
+        Cache::forget('nautobot.circuit_breaker');
+        Cache::flush();
+    } catch (Throwable) {
+    }
     foreach ($impLinks as $lk) {
         $lk->delete();
     }

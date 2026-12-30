@@ -558,7 +558,9 @@
                     <div class="nb-pane" data-nb-pane="overview">
                     @php
                         $impCircuits = is_array($circuits['items'] ?? null) ? $circuits['items'] : [];
+                        $impCircuitsComplete = !array_key_exists('complete', $circuits) || !empty($circuits['complete']);
                         $impCables = is_array($cables['items'] ?? null) ? $cables['items'] : [];
+                        $impCablesComplete = !array_key_exists('complete', $cables) || !empty($cables['complete']);
                         $impConn = is_array($data['connectedDevices'] ?? null) ? $data['connectedDevices'] : ['ok' => true, 'items' => []];
                         $impConnOk = !array_key_exists('ok', $impConn) || !empty($impConn['ok']);
                         $impConnItems = is_array($impConn['items'] ?? null) ? $impConn['items'] : [];
@@ -569,22 +571,30 @@
                             @if(!empty($circuits['enabled']))
                                 <div class="nb-kpi" data-nb-impact-group="circuits">
                                     <div class="nb-kpi-lbl">Circuits</div>
-                                    <div class="nb-kpi-num">{{ count($impCircuits) }}</div>
-                                    @if(count($impCircuits) === 0)
-                                        <div class="nb-kpi-sub" style="margin-top:4px">None documented in Nautobot</div>
+                                    @if(!$impCircuitsComplete && count($impCircuits) === 0)
+                                        <div class="nb-kpi-num">—</div>
+                                        <div class="nb-kpi-sub" style="margin-top:4px">Could not load from Nautobot</div>
                                     @else
-                                        <ul style="margin:6px 0 0;padding-left:16px;font-size:12px">
-                                            @foreach(array_slice($impCircuits, 0, 10) as $ic)
-                                                <li>
-                                                    <strong>{{ $ic['cid'] ?? '—' }}</strong>
-                                                    @if(!empty($ic['provider']))
-                                                        <span class="text-muted">· {{ $ic['provider'] }}</span>
-                                                    @endif
-                                                </li>
-                                            @endforeach
-                                        </ul>
-                                        @if(count($impCircuits) > 10)
-                                            <div class="nb-kpi-sub" style="margin-top:4px">and {{ count($impCircuits) - 10 }} more</div>
+                                        <div class="nb-kpi-num">{{ count($impCircuits) }}</div>
+                                        @if(count($impCircuits) === 0)
+                                            <div class="nb-kpi-sub" style="margin-top:4px">None documented in Nautobot</div>
+                                        @else
+                                            <ul style="margin:6px 0 0;padding-left:0;list-style:none;font-size:12px">
+                                                @foreach(array_slice($impCircuits, 0, 10) as $ic)
+                                                    <li>
+                                                        <strong>{{ $ic['cid'] ?? '—' }}</strong>
+                                                        @if(!empty($ic['provider']))
+                                                            <span class="text-muted">· {{ $ic['provider'] }}</span>
+                                                        @endif
+                                                    </li>
+                                                @endforeach
+                                            </ul>
+                                            @if(count($impCircuits) > 10)
+                                                <div class="nb-kpi-sub" style="margin-top:4px">and {{ count($impCircuits) - 10 }} more</div>
+                                            @endif
+                                        @endif
+                                        @if(!$impCircuitsComplete)
+                                            <div class="nb-kpi-sub" style="margin-top:4px">List may be incomplete</div>
                                         @endif
                                     @endif
                                 </div>
@@ -593,20 +603,28 @@
                             @if(!empty($cables['enabled']))
                                 <div class="nb-kpi" data-nb-impact-group="cables">
                                     <div class="nb-kpi-lbl">Documented cables</div>
-                                    <div class="nb-kpi-num">{{ count($impCables) }}</div>
-                                    @if(count($impCables) === 0)
-                                        <div class="nb-kpi-sub" style="margin-top:4px">None documented in Nautobot</div>
+                                    @if(!$impCablesComplete && count($impCables) === 0)
+                                        <div class="nb-kpi-num">—</div>
+                                        <div class="nb-kpi-sub" style="margin-top:4px">Could not load from Nautobot</div>
                                     @else
-                                        <ul style="margin:6px 0 0;padding-left:16px;font-size:12px">
-                                            @foreach(array_slice($impCables, 0, 10) as $cb)
-                                                <li>
-                                                    <code>{{ $cb['name'] ?? '—' }}</code>
-                                                    <span class="text-muted">→ {{ ($cb['remote'] ?? '') !== '' ? $cb['remote'] : '—' }}</span>
-                                                </li>
-                                            @endforeach
-                                        </ul>
-                                        @if(count($impCables) > 10)
-                                            <div class="nb-kpi-sub" style="margin-top:4px">and {{ count($impCables) - 10 }} more</div>
+                                        <div class="nb-kpi-num">{{ count($impCables) }}</div>
+                                        @if(count($impCables) === 0)
+                                            <div class="nb-kpi-sub" style="margin-top:4px">None documented in Nautobot</div>
+                                        @else
+                                            <ul style="margin:6px 0 0;padding-left:0;list-style:none;font-size:12px">
+                                                @foreach(array_slice($impCables, 0, 10) as $cb)
+                                                    <li>
+                                                        <code>{{ $cb['name'] ?? '—' }}</code>
+                                                        <span class="text-muted">→ {{ ($cb['remote'] ?? '') !== '' ? $cb['remote'] : '—' }}</span>
+                                                    </li>
+                                                @endforeach
+                                            </ul>
+                                            @if(count($impCables) > 10)
+                                                <div class="nb-kpi-sub" style="margin-top:4px">and {{ count($impCables) - 10 }} more</div>
+                                            @endif
+                                        @endif
+                                        @if(!$impCablesComplete)
+                                            <div class="nb-kpi-sub" style="margin-top:4px">List may be incomplete</div>
                                         @endif
                                     @endif
                                 </div>
@@ -620,9 +638,9 @@
                                 @else
                                     <div class="nb-kpi-num">{{ count($impConnItems) }}</div>
                                     @if(count($impConnItems) === 0)
-                                        <div class="nb-kpi-sub" style="margin-top:4px">None discovered</div>
+                                        <div class="nb-kpi-sub" style="margin-top:4px">No monitored neighbours to show</div>
                                     @else
-                                        <ul style="margin:6px 0 0;padding-left:16px;font-size:12px">
+                                        <ul style="margin:6px 0 0;padding-left:0;list-style:none;font-size:12px">
                                             @foreach(array_slice($impConnItems, 0, 10) as $peer)
                                                 <li><a href="{{ url('/device/device='.$peer['device_id'].'/') }}">{{ $peer['hostname'] }}</a></li>
                                             @endforeach

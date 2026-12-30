@@ -1567,7 +1567,7 @@ final class NautobotDataService
                     }
                 }
                 unset($gcItem);
-                $cables = ['enabled' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables, $lnmsDeviceId)];
+                $cables = ['enabled' => true, 'complete' => true, 'items' => $this->enrichCablesWithLocalLinks($gqlCables, $lnmsDeviceId)];
             } else {
                 $restCables = $this->fetchCabledInterfaces($deviceUuid, $baseUrl);
                 $restCables['items'] = $this->enrichCablesWithLocalLinks($restCables['items'], $lnmsDeviceId);
@@ -1884,12 +1884,13 @@ GQL;
         return $items;
     }
 
-    /** @return array{enabled:bool,items:list<array<string,mixed>>,maintenances:list<array<string,mixed>>} */
+    /** @return array{enabled:bool,complete:bool,items:list<array<string,mixed>>,maintenances:list<array<string,mixed>>} */
     private function fetchCircuits(string $deviceUuid, string $baseUrl): array
     {
         // Nautobot 3 does not populate Interface.connected_endpoint for circuit terminations,
         // so resolve the termination from the interface cable instead.
         $ifRes = $this->listInterfaces($deviceUuid);
+        $complete = ! empty($ifRes['available']) && empty($ifRes['truncated']);
 
         $circuits = [];
         $circuitIds = [];
@@ -1901,6 +1902,7 @@ GQL;
 
             $tRes = $this->client->get('/api/circuits/circuit-terminations/'.$termId.'/', ['depth' => 2]);
             if (! $tRes['ok'] || ! is_array($tRes['data'])) {
+                $complete = false;
                 continue;
             }
             $ep = $tRes['data'];
@@ -1913,6 +1915,7 @@ GQL;
                 }
             }
             if ($circuitObj === null) {
+                $complete = false;
                 continue;
             }
 
@@ -1965,13 +1968,14 @@ GQL;
             }
         }
 
-        return ['enabled' => true, 'items' => $circuits, 'maintenances' => $maintenances];
+        return ['enabled' => true, 'complete' => $complete, 'items' => $circuits, 'maintenances' => $maintenances];
     }
 
-    /** @return array{enabled:bool,items:list<array<string,mixed>>} */
+    /** @return array{enabled:bool,complete:bool,items:list<array<string,mixed>>} */
     private function fetchCabledInterfaces(string $deviceUuid, string $baseUrl): array
     {
         $res = $this->listInterfaces($deviceUuid, 200);
+        $complete = ! empty($res['available']) && empty($res['truncated']);
 
         $items = [];
         foreach ($res['items'] as $iface) {
@@ -2031,7 +2035,7 @@ GQL;
             ];
         }
 
-        return ['enabled' => true, 'items' => $items];
+        return ['enabled' => true, 'complete' => $complete, 'items' => $items];
     }
 
     /** @return array{type:string,id:string,label:string} */
@@ -2132,7 +2136,7 @@ GQL;
         return '';
     }
 
-    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null} */
+    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,truncated?:bool,error:string|null} */
     private function listInterfaces(string $deviceUuid, int $limit = 200): array
     {
         $pageSize = max(50, min(250, $limit));
