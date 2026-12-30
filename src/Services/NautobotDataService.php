@@ -6156,20 +6156,38 @@ GQL;
             $types = is_array($rawTypes)
                 ? array_values(array_filter(array_map('trim', array_map('strval', $rawTypes))))
                 : array_values(array_filter(array_map('trim', explode(',', (string) $rawTypes))));
-            $rawFields = $d['fields'] ?? '';
-            $fields = is_array($rawFields) ? implode(', ', array_map('strval', $rawFields)) : (string) $rawFields;
+            $drifts = is_array($d['drifts'] ?? null) ? $d['drifts'] : [];
+            $deviceName = trim((string) ($d['hostname'] ?? ''));
+            if ($deviceName === '') {
+                $deviceName = trim((string) ($d['nautobot_name'] ?? ''));
+            }
             foreach ($types as $t) {
                 if (! isset($defs[$t])) {
                     continue;
                 }
+                $matchingParts = [];
+                foreach ($drifts as $dr) {
+                    if (! is_array($dr) || (string) ($dr['category'] ?? '') !== $t) {
+                        continue;
+                    }
+                    $field = trim((string) ($dr['field'] ?? ''));
+                    $nbVal = trim((string) ($dr['nautobot'] ?? ''));
+                    $lnmsVal = trim((string) ($dr['librenms'] ?? ''));
+                    $label = $field !== '' ? $field : $t;
+                    if ($nbVal !== '' || $lnmsVal !== '') {
+                        $matchingParts[] = $label.': Nautobot '.($nbVal !== '' ? $nbVal : '—').' / LibreNMS '.($lnmsVal !== '' ? $lnmsVal : '—');
+                    } else {
+                        $matchingParts[] = $label;
+                    }
+                }
                 $push($t, [
-                    'device' => (string) ($d['name'] ?? ''),
+                    'device' => $deviceName,
                     'site' => (string) ($d['location'] ?? ''),
                     'region' => (string) ($d['region'] ?? ''),
                     'owner' => (string) ($d['responsible'] ?? ''),
-                    'current' => $fields !== '' ? $fields : $t,
+                    'current' => $matchingParts !== [] ? implode('; ', $matchingParts) : $t,
                     'proposed' => 'Reconcile via LibreNMS / Nautobot',
-                    'url' => ! empty($d['device_id']) ? '/device/device='.((int) $d['device_id']).'/tab=nautobot/' : (string) ($d['url'] ?? ''),
+                    'url' => ! empty($d['device_id']) ? '/device/device='.((int) $d['device_id']).'/tab=nautobot/' : (string) ($d['ui_url'] ?? ''),
                 ]);
             }
         }
@@ -6179,14 +6197,15 @@ GQL;
             if (! is_array($g)) {
                 continue;
             }
+            $gapIp = trim((string) ($g['primary_ip'] ?? ''));
             $push('monitoring_gap', [
                 'device' => (string) ($g['name'] ?? ''),
                 'site' => (string) ($g['location'] ?? ''),
                 'region' => (string) ($g['region'] ?? ''),
                 'owner' => (string) ($g['responsible'] ?? ''),
                 'current' => 'Not monitored in LibreNMS',
-                'proposed' => 'Add to LibreNMS ('.((string) ($g['ip'] ?? '') ?: 'by hostname').')',
-                'url' => (string) ($g['url'] ?? ''),
+                'proposed' => 'Add to LibreNMS ('.($gapIp !== '' ? $gapIp : 'by hostname').')',
+                'url' => (string) ($g['ui_url'] ?? ''),
             ]);
         }
 

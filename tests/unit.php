@@ -1260,10 +1260,23 @@ ok($wScore['overall'] === 83
 // 14: Centralized Bulk Reconciliation Work Queue (regional breakdown, confidence levels, expiring exceptions).
 $qRes = NautobotDataService::buildReconciliationQueue([
     'driftDevices' => [
-        ['name' => 'sw-ro-1', 'location' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'issue_types' => 'serial_missing_in_nautobot,software_version_mismatch', 'fields' => 'Serial, Software', 'device_id' => 1],
+        [
+            'hostname' => 'sw-ro-1',
+            'nautobot_name' => 'sw-ro-1',
+            'ui_url' => 'https://nb.local/dcim/devices/1/',
+            'location' => 'Bocsig',
+            'region' => 'EMEA',
+            'responsible' => 'Alice',
+            'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+            'drifts' => [
+                ['field' => 'Serial Number', 'category' => 'serial_missing_in_nautobot', 'nautobot' => 'Missing in Nautobot', 'librenms' => 'SN-999', 'severity' => 'warning'],
+                ['field' => 'Software Version', 'category' => 'software_version_mismatch', 'nautobot' => '8.10.90', 'librenms' => '8.10.93', 'severity' => 'info'],
+            ],
+            'device_id' => 1,
+        ],
     ],
     'monitoringGaps' => [
-        ['name' => 'sw-de-2', 'location' => 'Munich', 'region' => 'EMEA', 'responsible' => 'Bob', 'ip' => '10.1.1.2', 'url' => 'https://nb.local/d/2'],
+        ['name' => 'sw-de-2', 'location' => 'Munich', 'region' => 'EMEA', 'responsible' => 'Bob', 'primary_ip' => '10.1.1.2', 'ui_url' => 'https://nb.local/d/2'],
     ],
     'shadowDevices' => [
         ['hostname' => 'unknown-01', 'os' => 'iosxe', 'device_id' => 9],
@@ -1278,7 +1291,11 @@ $qRes = NautobotDataService::buildReconciliationQueue([
         'exceptions' => ['all' => [['target' => 'lab-sw1', 'category' => 'Rack', 'owner' => 'Alice', 'status' => 'expiring', 'expires_at' => '2026-12-20']]],
     ],
 ]);
-$qKeys = array_column($qRes['batches'], 'key');
+$qByKey = [];
+foreach ($qRes['batches'] as $qb) {
+    $qByKey[$qb['key']] = $qb;
+}
+$qKeys = array_keys($qByKey);
 ok(in_array('serial_missing_in_nautobot', $qKeys, true)
     && in_array('software_version_mismatch', $qKeys, true)
     && in_array('monitoring_gap', $qKeys, true)
@@ -1286,8 +1303,88 @@ ok(in_array('serial_missing_in_nautobot', $qKeys, true)
     && in_array('ambiguous_match', $qKeys, true)
     && in_array('rack_missing', $qKeys, true)
     && in_array('expiring_exception', $qKeys, true)
-    && in_array('EMEA', $qRes['regions'], true),
+    && in_array('EMEA', $qRes['regions'], true)
+    && ($qByKey['software_version_mismatch']['items'][0]['device'] ?? '') === 'sw-ro-1'
+    && ($qByKey['software_version_mismatch']['items'][0]['current'] ?? '') === 'Software Version: Nautobot 8.10.90 / LibreNMS 8.10.93'
+    && ($qByKey['serial_missing_in_nautobot']['items'][0]['device'] ?? '') === 'sw-ro-1'
+    && ($qByKey['serial_missing_in_nautobot']['items'][0]['current'] ?? '') === 'Serial Number: Nautobot Missing in Nautobot / LibreNMS SN-999'
+    && ($qByKey['monitoring_gap']['items'][0]['device'] ?? '') === 'sw-de-2'
+    && ($qByKey['monitoring_gap']['items'][0]['proposed'] ?? '') === 'Add to LibreNMS (10.1.1.2)'
+    && ($qByKey['monitoring_gap']['items'][0]['url'] ?? '') === 'https://nb.local/d/2',
     'NautobotDataService::buildReconciliationQueue groups fleet drift, gaps, ambiguity, rack issues & expiring exceptions by region');
+
+// 14b: Real buildFleetAudit() output passed into buildReconciliationQueue() must produce populated device names,
+// batch-filtered drift current state, and monitoring gap IP/URL.
+$realAudit = NautobotDataService::buildFleetAudit(
+    [
+        [
+            'id' => 'uuid-sw-1',
+            'name' => 'sw-arad-01',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Arad'],
+            'device_type' => ['id' => 'dt-1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']],
+            'software_version' => ['version' => '8.10.90.R01'],
+            'serial' => '',
+            'primary_ip4' => ['address' => '10.20.0.1/24'],
+        ],
+        [
+            'id' => 'uuid-gap-1',
+            'name' => 'sw-gap-01',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Arad'],
+            'device_type' => ['id' => 'dt-1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']],
+            'serial' => 'SN-GAP-1',
+            'primary_ip4' => ['address' => '10.20.0.99/24'],
+        ],
+        [
+            'id' => 'uuid-dup-a',
+            'name' => 'dup-sw',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-ro', 'name' => 'Arad'],
+            'serial' => 'SN-D1',
+        ],
+        [
+            'id' => 'uuid-dup-b',
+            'name' => 'dup-sw',
+            'status' => ['name' => 'Active'],
+            'role' => ['name' => 'Switch'],
+            'location' => ['id' => 'loc-de', 'name' => 'Munich'],
+            'serial' => 'SN-D2',
+        ],
+    ],
+    [
+        (object) ['device_id' => 101, 'hostname' => 'sw-arad-01.lab', 'sysName' => 'sw-arad-01', 'os' => 'aos', 'ip' => '10.20.0.1', 'serial' => 'SN-101', 'version' => '8.10.93.R03', 'status' => 1],
+        (object) ['device_id' => 102, 'hostname' => 'shadow-01.lab', 'sysName' => 'shadow-01', 'os' => 'iosxe', 'ip' => '10.20.0.2', 'serial' => 'SN-102', 'version' => '17.9.4a', 'status' => 1],
+        (object) ['device_id' => 103, 'hostname' => 'dup-sw', 'sysName' => 'dup-sw', 'os' => 'aos', 'ip' => '10.20.0.3', 'serial' => '', 'version' => '', 'status' => 1],
+    ],
+    'https://nb.example.com',
+    ['locationHierarchy' => ['loc-ro' => ['region' => 'EMEA', 'country' => 'Romania']]]
+);
+$realQueue = NautobotDataService::buildReconciliationQueue($realAudit);
+$emptyNames = [];
+$realQByKey = [];
+foreach ($realQueue['batches'] as $rb) {
+    $realQByKey[$rb['key']] = $rb;
+    foreach ($rb['items'] as $ri) {
+        if (trim((string) ($ri['device'] ?? '')) === '') {
+            $emptyNames[] = $rb['key'];
+        }
+    }
+}
+ok($emptyNames === []
+    && isset($realQByKey['software_version_mismatch'], $realQByKey['serial_missing_in_nautobot'], $realQByKey['monitoring_gap'], $realQByKey['missing_in_nautobot'], $realQByKey['ambiguous_match'])
+    && $realQByKey['software_version_mismatch']['items'][0]['device'] === 'sw-arad-01.lab'
+    && $realQByKey['software_version_mismatch']['items'][0]['current'] === 'Software Version: Nautobot 8.10.90.R01 / LibreNMS 8.10.93.R03'
+    && ! str_contains($realQByKey['software_version_mismatch']['items'][0]['current'], 'Serial Number')
+    && $realQByKey['serial_missing_in_nautobot']['items'][0]['device'] === 'sw-arad-01.lab'
+    && $realQByKey['serial_missing_in_nautobot']['items'][0]['current'] === 'Serial Number: Nautobot Missing in Nautobot / LibreNMS SN-101'
+    && $realQByKey['monitoring_gap']['items'][0]['device'] === 'sw-gap-01'
+    && $realQByKey['monitoring_gap']['items'][0]['proposed'] === 'Add to LibreNMS (10.20.0.99)'
+    && $realQByKey['monitoring_gap']['items'][0]['url'] === 'https://nb.example.com/dcim/devices/uuid-gap-1/',
+    'buildFleetAudit() -> buildReconciliationQueue() populates device names, category-scoped drift state, and monitoring gap IP/URL');
 
 // 15: Spare Equipment Planning, Site Readiness Assessment & Pre-Change Impact Comparison.
 $spPlan = NautobotDataService::buildSpareEquipmentPlan(
