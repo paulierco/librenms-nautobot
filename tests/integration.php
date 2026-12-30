@@ -1465,5 +1465,161 @@ $check(
 config(['nautobot.status_matrix' => '']);
 SettingsStore::clearMemo();
 
+echo "\n=== IMPACT BOX & FLEET PAGES ===\n";
+$nbrAllowed = new Device();
+$nbrAllowed->hostname = 'nbr-allowed.example.com';
+$nbrAllowed->sysName = 'nbr-allowed';
+$nbrAllowed->os = 'aos';
+$nbrAllowed->ip = '10.10.0.71';
+$nbrAllowed->status = 1;
+$nbrAllowed->status_reason = '';
+$nbrAllowed->disabled = 0;
+$nbrAllowed->save();
+
+$nbrSecret = new Device();
+$nbrSecret->hostname = 'nbr-secret.example.com';
+$nbrSecret->sysName = 'nbr-secret';
+$nbrSecret->os = 'aos';
+$nbrSecret->ip = '10.10.0.72';
+$nbrSecret->status = 1;
+$nbrSecret->status_reason = '';
+$nbrSecret->disabled = 0;
+$nbrSecret->save();
+
+$nbrInactive = new Device();
+$nbrInactive->hostname = 'nbr-inactive.example.com';
+$nbrInactive->sysName = 'nbr-inactive';
+$nbrInactive->os = 'aos';
+$nbrInactive->ip = '10.10.0.73';
+$nbrInactive->status = 1;
+$nbrInactive->status_reason = '';
+$nbrInactive->disabled = 0;
+$nbrInactive->save();
+
+$origActiveLink = $l1->active;
+$l1->active = 0;
+$l1->save();
+
+$impLinks = [];
+foreach ([
+    [$nbrAllowed->device_id, 'peer-a-1', 1],
+    [$nbrAllowed->device_id, 'peer-a-2', 1], // duplicate neighbour -> must count once!
+    [$nbrSecret->device_id, 'peer-b-1', 1],
+    [$nbrInactive->device_id, 'peer-c-1', 0], // inactive -> must NOT be listed!
+    [$d1->device_id, 'self-loop', 1],         // self -> must NOT be listed!
+] as [$remId, $remPort, $act]) {
+    $lk = new Link();
+    $lk->local_device_id = $d1->device_id;
+    $lk->local_port_id = $p1->port_id;
+    $lk->remote_device_id = $remId;
+    $lk->remote_hostname = 'peer-'.$remId;
+    $lk->remote_port = $remPort;
+    $lk->remote_version = '1.0';
+    $lk->protocol = 'lldp';
+    $lk->active = $act;
+    $lk->save();
+    $impLinks[] = $lk;
+}
+
+if (Schema::hasTable('devices_perms')) {
+    DB::table('devices_perms')->insert([
+        'user_id' => $restricted->user_id,
+        'device_id' => $nbrAllowed->device_id,
+    ]);
+    if (class_exists(\Permissions::class)) {
+        \Permissions::invalidateCache();
+    }
+}
+
+$extractByXPath = static function (string $html, string $expr): ?string {
+    $dom = new \DOMDocument();
+    $prev = libxml_use_internal_errors(true);
+    $loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    if (! $loaded) {
+        return null;
+    }
+    $xpath = new \DOMXPath($dom);
+    $nodes = $xpath->query($expr);
+    if ($nodes === false || $nodes->length !== 1) {
+        return null;
+    }
+
+    return (string) $dom->saveHTML($nodes->item(0));
+};
+
+try {
+    // Enable cache_ttl=60 and clear cache first so admin populates the shared cache
+    // and the restricted user request (without refresh=1) reads from that shared cache.
+    $setPluginSettings(['enable_circuits' => false, 'enable_cables' => true, 'cache_ttl' => 60]);
+    try {
+        Cache::flush();
+    } catch (Throwable) {
+    }
+
+    $rImpAdmin = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $admin);
+    $htmlImpAdmin = (string) $rImpAdmin->getContent();
+    $boxAdmin = $extractByXPath($htmlImpAdmin, '//*[@id="nb-impact-box"]');
+    $nbrAdmin = $extractByXPath($htmlImpAdmin, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="neighbours"]');
+    $circAdmin = $extractByXPath($htmlImpAdmin, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="circuits"]');
+    $check(
+        $rImpAdmin->getStatusCode() === 200
+        && $boxAdmin !== null
+        && $nbrAdmin !== null
+        && $circAdmin === null
+        && str_contains($boxAdmin, 'Impact if this device goes offline')
+        && str_contains($nbrAdmin, '<div class="nb-kpi-num">2</div>')
+        && str_contains($nbrAdmin, 'nbr-allowed.example.com')
+        && str_contains($nbrAdmin, 'nbr-secret.example.com')
+        && ! str_contains($nbrAdmin, 'nbr-inactive.example.com')
+        && ! str_contains($nbrAdmin, $d1->hostname)
+        && str_contains($nbrAdmin, 'Only devices you can access are listed.'),
+        'impact-box: admin sees 2 deduplicated active neighbours, excludes inactive/self, hides disabled circuits group',
+        "status={$rImpAdmin->getStatusCode()} boxFound=".var_export($boxAdmin !== null, true).' nbrFound='.var_export($nbrAdmin !== null, true).' circFound='.var_export($circAdmin !== null, true).' nbr='.(string) $nbrAdmin
+    );
+
+    // Load as restricted user WITHOUT refresh=1 (shared cache populated by admin above).
+    $rImpUser = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $restricted);
+    $htmlImpUser = (string) $rImpUser->getContent();
+    $boxUser = $extractByXPath($htmlImpUser, '//*[@id="nb-impact-box"]');
+    $nbrUser = $extractByXPath($htmlImpUser, '//*[@id="nb-impact-box"]//*[@data-nb-impact-group="neighbours"]');
+    $check(
+        $rImpUser->getStatusCode() === 200
+        && $boxUser !== null
+        && $nbrUser !== null
+        && str_contains($nbrUser, '<div class="nb-kpi-num">1</div>')
+        && str_contains($nbrUser, 'nbr-allowed.example.com')
+        && ! str_contains($boxUser, 'nbr-secret.example.com')
+        && ! str_contains($boxUser, 'nbr-inactive.example.com'),
+        'impact-box: restricted user (with shared cache warm from admin) sees only allowed neighbour (count 1) in #nb-impact-box',
+        "status={$rImpUser->getStatusCode()} boxFound=".var_export($boxUser !== null, true).' nbrFound='.var_export($nbrUser !== null, true).' nbr='.(string) $nbrUser
+    );
+
+    foreach (['/plugin/nautobot', '/plugin/nautobot/firmware', '/plugin/nautobot/security', '/plugin/nautobot/spares'] as $fleetUri) {
+        $rf = $send('GET', $fleetUri, ['Accept' => 'text/html'], null, $admin);
+        $check($rf->getStatusCode() === 200, "fleet-pages: {$fleetUri} returns 200", "status={$rf->getStatusCode()}");
+    }
+} finally {
+    foreach ($impLinks as $lk) {
+        $lk->delete();
+    }
+    $l1->active = $origActiveLink;
+    $l1->save();
+    if (Schema::hasTable('devices_perms')) {
+        DB::table('devices_perms')
+            ->where('user_id', $restricted->user_id)
+            ->where('device_id', $nbrAllowed->device_id)
+            ->delete();
+        if (class_exists(\Permissions::class)) {
+            \Permissions::invalidateCache();
+        }
+    }
+    $nbrAllowed->delete();
+    $nbrSecret->delete();
+    $nbrInactive->delete();
+    $setPluginSettings();
+}
+
 echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";
 exit($failed > 0 ? 1 : 0);
