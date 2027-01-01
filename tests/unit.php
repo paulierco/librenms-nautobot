@@ -564,9 +564,14 @@ $cappedRes = $fakeClient->listAll('/api/dcim/devices/', ['limit' => 2], 2, 100);
 ok(count($cappedRes['items']) === 4 && $cappedRes['truncated'] === true,
     'NautobotClient::listAll flags truncated=true when maxPages cap is reached');
 
-ok($fakeClient->resolveSameOriginNext('https://evil.example/api/dcim/devices/?offset=2') === null
-    && $fakeClient->resolveSameOriginNext('https://nb.local/api/dcim/devices/?offset=2')['path'] === '/api/dcim/devices/',
-    'NautobotClient::resolveSameOriginNext blocks off-origin pagination URLs (SSRF protection)');
+$pr3NextProxy = $fakeClient->resolveSameOriginNext('http://proxy.internal/api/dcim/devices/?offset=2', '/api/dcim/devices/');
+$pr3NextWrongPath = $fakeClient->resolveSameOriginNext('https://nb.local/api/users/tokens/?offset=2', '/api/dcim/devices/');
+ok($pr3NextProxy !== null
+    && $pr3NextProxy['path'] === '/api/dcim/devices/'
+    && ($pr3NextProxy['query']['offset'] ?? '') === '2'
+    && $pr3NextWrongPath === null
+    && $fakeClient->resolveSameOriginNext('https://nb.local/api/dcim/devices/../users/tokens/?offset=2', '/api/dcim/devices/') === null,
+    'pr3-2: NautobotClient::resolveSameOriginNext takes only path+query for same API path (proxy-safe, token stays on configured baseUrl)');
 
 // P0 2.4: Strict media proxy origin (scheme, host, port), path prefix, and HTTPS downgrade blocking.
 $httpsClient = new NautobotClient('https://nb.local:8443', 'tok');
@@ -575,7 +580,8 @@ ok($httpsClient->validateMediaUrl('https://nb.local:8443/media/image-attachments
     && $httpsClient->validateMediaUrl('https://nb.local:9443/media/image-attachments/rack.png')['ok'] === false
     && $httpsClient->validateMediaUrl('https://nb.local:8443/api/users/tokens/')['ok'] === false
     && $httpsClient->validateMediaUrl('/media/../etc/passwd')['ok'] === false
-    && $httpsClient->resolveSameOriginNext('http://nb.local:8443/api/dcim/devices/?offset=2') === null,
+    && $httpsClient->resolveSameOriginNext('http://nb.local:8443/api/dcim/devices/?offset=2', '/api/dcim/devices/') !== null
+    && $httpsClient->resolveSameOriginNext('http://nb.local:8443/api/dcim/racks/?offset=2', '/api/dcim/devices/') === null,
     'NautobotClient::validateMediaUrl enforces scheme+host+port, blocks HTTPS downgrade and non-media paths');
 
 // P1 2.5: API errors (401/403/500/unreachable) propagate cleanly instead of returning Not Found.
@@ -2988,5 +2994,39 @@ ok(($p6Audit['matchedCount'] ?? -1) === 2
 $ovSrcP8 = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
 ok(! str_contains($ovSrcP8, 'problem(s) on') && ! str_contains($ovSrcP8, 'device(s) across'),
     'pr8-rev-8-plural: overview queue heading uses proper singular/plural wording');
+
+// PR 3 unit tests
+// pr3-3: classifyFetchStatus distinguishes ok, not_installed, no_permission, failed.
+ok(NautobotClient::classifyFetchStatus(200) === 'ok'
+    && NautobotClient::classifyFetchStatus(404) === 'not_installed'
+    && NautobotClient::classifyFetchStatus(200, 'nautobot_golden_config', ['nautobot_device_lifecycle_mgmt']) === 'not_installed'
+    && NautobotClient::classifyFetchStatus(401) === 'no_permission'
+    && NautobotClient::classifyFetchStatus(403) === 'no_permission'
+    && NautobotClient::classifyFetchStatus(500) === 'failed'
+    && NautobotClient::classifyFetchStatus(0) === 'failed',
+    'pr3-3: classifyFetchStatus distinguishes ok, not_installed, no_permission, and failed');
+
+// pr3-9: TopologyHistoryStore compares full deduplicated sorted neighbor sets (LLDP+CDP & multi-neighbor).
+$t9Base = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot(
+    [],
+    [
+        ['local_port' => 'Gi1/0/1', 'remote_device' => 'sw-b', 'remote_port' => 'Gi1/0/2'],
+        ['local_port' => 'Gi1/0/1', 'remote_device' => 'sw-a', 'remote_port' => 'Gi1/0/1'],
+        ['local_port' => 'Gi1/0/1', 'remote_device' => 'sw-a', 'remote_port' => 'Gi1/0/1'], // duplicate (LLDP+CDP)
+    ],
+    [],
+    '2027-01-01 10:00'
+);
+$t9Reordered = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSnapshot(
+    $t9Base['state'],
+    [
+        ['local_port' => 'Gi1/0/1', 'remote_device' => 'sw-a', 'remote_port' => 'Gi1/0/1'],
+        ['local_port' => 'Gi1/0/1', 'remote_device' => 'sw-b', 'remote_port' => 'Gi1/0/2'],
+    ],
+    $t9Base['events'],
+    '2027-01-01 11:00'
+);
+ok(count($t9Reordered['events']) === count($t9Base['events']),
+    'pr3-9: TopologyHistoryStore ignores duplicate LLDP+CDP and neighbor ordering without false Peer changed');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

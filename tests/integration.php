@@ -4659,6 +4659,283 @@ try {
     );
     $nbExtraDevices = [];
     DB::table('nautobot_doc_exceptions')->delete();
+
+    echo "\n=== PR 3: When Nautobot is slow or down ===\n";
+
+    // pr3-1: ConnectionException opens circuit breaker immediately without retrying;
+    // alertContext uses cache first and never blocks alerting.
+    Cache::forget('nautobot.circuit_breaker');
+    $pr3ConnHits = 0;
+    $pr3BreakerClient = new NautobotClient('https://pr3-down.invalid', 'pr3-tok', true, 2, 1);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3ConnHits) {
+        $pr3ConnHits++;
+        throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Connection timed out');
+    });
+    $pr3ConnRes = $pr3BreakerClient->get('/api/dcim/devices/');
+    $pr3Circ = $pr3BreakerClient->circuitState();
+    $check(
+        $pr3ConnRes['ok'] === false && $pr3ConnHits === 1 && ! empty($pr3Circ['open']),
+        'pr3-1a: ConnectionException opens circuit breaker on first failure without retrying',
+        "hits={$pr3ConnHits} open=".json_encode($pr3Circ['open'] ?? false)
+    );
+    Cache::forget('nautobot.circuit_breaker');
+    // Alert context reads cached device data with 0 HTTP calls.
+    $pr3AlertHits = 0;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () use (&$pr3AlertHits) {
+        $pr3AlertHits++;
+
+        return Http::response([], 500);
+    });
+    Cache::put('nautobot.device.'.$d1->device_id, [
+        'device' => ['name' => 'sw-alpha', 'location' => 'HQ', 'rack' => 'R1', 'role' => 'Switch', 'status' => 'Active', 'ui_url' => ''],
+        'goldenConfig' => ['installed' => true, 'state' => 'ok', 'compliant' => true, 'summary' => ['total' => 1, 'compliant' => 1, 'non_compliant' => 0], 'items' => []],
+    ], 120);
+    $pr3AlertCtx = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::alertContextForDeviceId($d1->device_id);
+    $check(
+        $pr3AlertHits === 0 && ! empty($pr3AlertCtx['found']) && ($pr3AlertCtx['location'] ?? '') === 'HQ',
+        'pr3-1b: alertContext uses cached device data first with 0 HTTP requests',
+        "hits={$pr3AlertHits} found=".json_encode($pr3AlertCtx['found'] ?? false)
+    );
+    Cache::forget('nautobot.device.'.$d1->device_id);
+
+    // pr3-2: Proxy next URL with different scheme/host requests configured baseUrl only (token never leaks).
+    $pr3ProxyUrls = [];
+    $pr3ProxyClient = new NautobotClient('https://nb-configured.test', 'pr3-secret-tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3ProxyUrls) {
+        $pr3ProxyUrls[] = $req->url();
+        if (str_contains($req->url(), 'offset=2')) {
+            return Http::response(['count' => 3, 'next' => null, 'results' => [['id' => '3']]], 200);
+        }
+
+        return Http::response(['count' => 3, 'next' => 'http://internal-proxy.local/api/dcim/devices/?limit=2&offset=2', 'results' => [['id' => '1'], ['id' => '2']]], 200);
+    });
+    $pr3Paged = $pr3ProxyClient->listAll('/api/dcim/devices/', ['limit' => 2]);
+    $check(
+        count($pr3Paged['items']) === 3
+        && ! $pr3Paged['truncated']
+        && count($pr3ProxyUrls) === 2
+        && str_starts_with($pr3ProxyUrls[1], 'https://nb-configured.test/api/dcim/devices/'),
+        'pr3-2: pagination follows proxy next URL using configured base URL and same path only',
+        'urls='.json_encode($pr3ProxyUrls).' count='.count($pr3Paged['items'])
+    );
+
+    // pr3-3: Golden Config distinguishes ok / not_installed / no_permission / failed, reads all pages,
+    // and only reports compliant=true when complete.
+    $pr3GcClient = new NautobotClient('https://nb-gc.test', 'tok', true, 5, 2);
+    $pr3GcMode = '403';
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3GcMode) {
+        if ($pr3GcMode === '403') {
+            return Http::response(['detail' => 'Forbidden'], 403);
+        }
+        if ($pr3GcMode === '500') {
+            return Http::response(['detail' => 'Boom'], 500);
+        }
+        if ($pr3GcMode === 'partial') {
+            if (str_contains($req->url(), 'offset=1')) {
+                return Http::response(['detail' => 'Boom page 2'], 500);
+            }
+
+            return Http::response(['count' => 2, 'next' => 'https://nb-gc.test/api/plugins/golden-config/config-compliance/?offset=1', 'results' => [['compliance' => true, 'rule' => ['name' => 'r1', 'feature' => ['name' => 'NTP']]]]], 200);
+        }
+
+        return Http::response(['count' => 1, 'next' => null, 'results' => [['compliance' => true, 'rule' => ['name' => 'r1', 'feature' => ['name' => 'NTP']]]]], 200);
+    });
+    $pr3GcRef = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchGoldenConfig');
+    $pr3GcRef->setAccessible(true);
+    $pr3GcSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3GcClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3GcClient));
+    $gc403 = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $pr3GcMode = '500';
+    Cache::forget('nautobot.circuit_breaker');
+    $gc500 = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $pr3GcMode = 'partial';
+    Cache::forget('nautobot.circuit_breaker');
+    $gcPartial = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $pr3GcMode = 'ok';
+    Cache::forget('nautobot.circuit_breaker');
+    $gcOk = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $check(
+        ($gc403['state'] ?? '') === 'no_permission'
+        && ($gc500['state'] ?? '') === 'failed'
+        && ($gcPartial['compliant'] ?? 'not-null') === null
+        && ($gcOk['state'] ?? '') === 'ok' && ($gcOk['compliant'] ?? false) === true,
+        'pr3-3: Golden Config distinguishes no_permission/failed/incomplete/ok and is Compliant only when complete',
+        json_encode(['403' => $gc403['state'] ?? null, '500' => $gc500['state'] ?? null, 'partial' => $gcPartial['compliant'] ?? 'unset', 'ok' => $gcOk['compliant'] ?? null])
+    );
+
+    // pr3-4: Port cache versioned per device, cleared by forgetDeviceCache(), stores refresh=1, and surfaces interface-list failure.
+    $pr3PortObj = Port::query()->where('device_id', $d1->device_id)->first();
+    $pr3PortClient = new NautobotClient('https://nb-port.test', 'tok', true, 5, 2);
+    $pr3PortSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3PortClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3PortClient));
+    $pr3PortFail = true;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3PortFail, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return $pr3PortFail
+                ? Http::response(['detail' => 'Interface endpoint down'], 500)
+                : Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-1', 'name' => 'Gi1/0/1', 'type' => ['value' => '1000base-t', 'label' => '1GE'], 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    Cache::forget('nautobot.circuit_breaker');
+    $pr3PortSvc->forgetDeviceCache($d1->device_id);
+    $pResErr = $pr3PortSvc->forPort($d1, $pr3PortObj, false);
+    $pr3PortFail = false;
+    Cache::forget('nautobot.circuit_breaker');
+    $pResFresh = $pr3PortSvc->forPort($d1, $pr3PortObj, true);
+    $pr3PortSvc->forgetDeviceCache($d1->device_id);
+    $check(
+        ! empty($pResErr['interface_list_failed']) && ! empty($pResErr['error'])
+        && empty($pResFresh['error']) && ! empty($pResFresh['found_interface']),
+        'pr3-4: forPort surfaces interface list failure, stores refresh=1, and forgetDeviceCache bumps per-device port cache version',
+        json_encode(['err' => $pResErr['error'] ?? null, 'failedFlag' => $pResErr['interface_list_failed'] ?? false, 'freshOk' => $pResFresh['found_interface'] ?? false])
+    );
+
+    // pr3-5: fetchContextAndGroups avoids 50 per-device HTTP calls.
+    $pr3DgCalls = 0;
+    $pr3DgClient = new NautobotClient('https://nb-dg.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3DgCalls) {
+        $pr3DgCalls++;
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if (str_starts_with($p, '/api/dcim/devices/dev-dg-')) {
+            return Http::response(['id' => 'dev-dg-1', 'config_context' => ['ntp' => ['10.0.0.1']]], 200);
+        }
+        if ($p === '/api/extras/dynamic-groups/') {
+            $groups = [];
+            for ($i = 1; $i <= 15; $i++) {
+                $groups[] = ['id' => 'dg-'.$i, 'name' => 'Group '.$i];
+            }
+
+            return Http::response(['count' => 15, 'next' => null, 'results' => $groups], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dev-dg-1']]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $pr3DgRef = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchContextAndGroups');
+    $pr3DgRef->setAccessible(true);
+    $pr3DgSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3DgClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3DgClient));
+    $pr3DgOut1 = $pr3DgRef->invoke($pr3DgSvc, 'dev-dg-1', 'https://nb-dg.test');
+    $pr3DgCallsFirst = $pr3DgCalls;
+    $pr3DgOut2 = $pr3DgRef->invoke($pr3DgSvc, 'dev-dg-2', 'https://nb-dg.test');
+    $pr3DgCallsSecond = $pr3DgCalls - $pr3DgCallsFirst;
+    $check(
+        $pr3DgCallsSecond <= 2 && count($pr3DgOut1['dynamic_groups'] ?? []) === 15,
+        'pr3-5: fetchContextAndGroups caches dynamic group membership across devices (<=2 calls on 2nd device)',
+        "first={$pr3DgCallsFirst} second={$pr3DgCallsSecond} groups=".count($pr3DgOut1['dynamic_groups'] ?? [])
+    );
+
+    // pr3-6: fetchDeviceJobResults scans up to 5 pages and reports "in the latest N jobs".
+    $pr3JobPages = 0;
+    $pr3JobClient = new NautobotClient('https://nb-jobs.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3JobPages) {
+        $pr3JobPages++;
+        parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+        $off = (int) ($q['offset'] ?? 0);
+        $items = [];
+        for ($i = 0; $i < 40; $i++) {
+            $idx = $off + $i;
+            $items[] = ['id' => 'jr-'.$idx, 'name' => $idx === 190 ? 'Match job dev-job-uuid' : 'Other job '.$idx, 'status' => ['value' => 'SUCCESS'], 'user' => ['username' => 'admin']];
+        }
+        $next = $pr3JobPages < 6 ? 'https://nb-jobs.test/api/extras/job-results/?limit=40&offset='.($off + 40) : null;
+
+        return Http::response(['count' => 240, 'next' => $next, 'results' => $items], 200);
+    });
+    $pr3JobRef = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchDeviceJobResults');
+    $pr3JobRef->setAccessible(true);
+    $pr3JobSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3JobClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3JobClient));
+    $pr3JobOut = $pr3JobRef->invoke($pr3JobSvc, ['id' => 'dev-job-uuid', 'name' => 'sw-job'], 'https://nb-jobs.test');
+    $check(
+        $pr3JobPages === 5 && ($pr3JobOut['scanned_count'] ?? 0) === 200 && str_contains((string) ($pr3JobOut['note'] ?? ''), 'in the latest 200 jobs'),
+        'pr3-6: fetchDeviceJobResults scans up to 5 pages (200 jobs) and reports "in the latest N jobs"',
+        "pages={$pr3JobPages} scanned=".($pr3JobOut['scanned_count'] ?? -1).' note='.json_encode($pr3JobOut['note'] ?? '')
+    );
+
+    // pr3-7: Saving a new Nautobot host without a new token is rejected (never reuses old token).
+    $pr3SaveRes = $send('POST', '/plugin/nautobot/settings', [], http_build_query([
+        'url' => 'https://other-nautobot.example.com',
+        'token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $pr3AfterUrl = (string) SettingsStore::get('url', '');
+    $check(
+        $pr3SaveRes->getStatusCode() === 302 && $pr3AfterUrl === $nbUrl,
+        'pr3-7: changing Nautobot URL without providing a new token refuses to save',
+        "status={$pr3SaveRes->getStatusCode()} url={$pr3AfterUrl}"
+    );
+
+    // pr3-8: Console command stops with a clear message when plugin is disabled.
+    DB::table('plugins')->where('plugin_name', 'nautobot')->update(['plugin_active' => 0]);
+    $pr3DisCode = Artisan::call('nautobot:import-legacy-state');
+    $pr3DisOut = (string) Artisan::output();
+    DB::table('plugins')->where('plugin_name', 'nautobot')->update(['plugin_active' => 1]);
+    $check(
+        $pr3DisCode !== 0 && stripos($pr3DisOut, 'disabled') !== false,
+        'pr3-8: nautobot:* commands stop with a clear message when the plugin is disabled',
+        "code={$pr3DisCode} out=".json_encode(trim($pr3DisOut))
+    );
+
+    // pr3-10: createNautobotDeviceFromProposal refuses duplicate active device with same name & location.
+    $pr3ImpClient = new NautobotClient('https://nb-imp.test', 'tok', true, 5, 2);
+    $pr3PostHit = false;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3PostHit) {
+        if ($req->method() === 'POST' && str_contains($req->url(), '/api/dcim/devices/')) {
+            $pr3PostHit = true;
+
+            return Http::response(['id' => 'should-not-create'], 201);
+        }
+
+        return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dup-active-1', 'name' => 'sw-dup-imp', 'status' => ['name' => 'Active']]]], 200);
+    });
+    $pr3ImpSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3ImpClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3ImpClient));
+    $pr3ImpRes = $pr3ImpSvc->createNautobotDeviceFromProposal($d1, [
+        'name' => 'sw-dup-imp',
+        'device_type' => 'dt-1',
+        'role' => 'Switch',
+        'location' => 'HQ',
+    ]);
+    $check(
+        $pr3ImpRes['ok'] === false && ! $pr3PostHit && stripos((string) ($pr3ImpRes['message'] ?? ''), 'already exists') !== false,
+        'pr3-10: createNautobotDeviceFromProposal refuses to create duplicate active device at same name & location',
+        json_encode($pr3ImpRes)
+    );
+
+    // pr3-11: Per-command task status records counts, sanitizes secrets, detects Stopped & Never run.
+    DB::table('nautobot_api_metrics')->where('metric_key', 'like', 'task_status.%')->delete();
+    \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
+        'started_at' => '2027-01-01T00:00:00Z',
+        'finished_at' => '2027-01-01T00:00:10Z',
+        'ok' => false,
+        'counts' => ['warmed' => 3, 'failed' => 1],
+        'error' => 'Auth failed with Token super-secret-xyz and Bearer abc123',
+    ]);
+    $pr3Tasks = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::taskStatuses(strtotime('2027-01-01T10:00:00Z'));
+    $pr3TaskMap = array_column($pr3Tasks, null, 'task');
+    $check(
+        ($pr3TaskMap['nautobot:sync-cache']['state'] ?? '') === 'stopped'
+        && ! str_contains((string) ($pr3TaskMap['nautobot:sync-cache']['error'] ?? ''), 'super-secret-xyz')
+        && ! str_contains((string) ($pr3TaskMap['nautobot:sync-cache']['error'] ?? ''), 'abc123')
+        && ($pr3TaskMap['nautobot:record-changes']['state'] ?? '') === 'never_run',
+        'pr3-11: ApiMetricsStore tracks per-command task status, sanitizes secrets, and flags Stopped & Never run',
+        json_encode(['sync' => $pr3TaskMap['nautobot:sync-cache'] ?? null, 'rec' => $pr3TaskMap['nautobot:record-changes'] ?? null])
+    );
+
+    // Restore Http::fake for finally block.
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    $setPluginSettings();
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];
