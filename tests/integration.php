@@ -4875,13 +4875,13 @@ try {
     Cache::put('nautobot.fleet.overview', ['old' => 1], 300);
     Cache::put('nautobot.version.'.$pr3OldHash, '2.4.0', 300);
     Cache::put('nautobot.host_ver', 1, 300);
-    $pr3SaveRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/x-www-form-urlencoded'], http_build_query([
+    $pr3SaveRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
         'url' => 'https://other-nautobot.example.com',
         'token' => '',
         'verify_ssl' => '1',
     ]), $admin);
     $pr3AfterUrl = (string) SettingsStore::all(true)['url'];
-    $pr3SaveOkRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/x-www-form-urlencoded'], http_build_query([
+    $pr3SaveOkRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
         'url' => 'https://other-nautobot.example.com',
         'token' => 'new-host-tok-12345',
         'verify_ssl' => '1',
