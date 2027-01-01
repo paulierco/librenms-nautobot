@@ -5610,12 +5610,21 @@ try {
     // Exception add clears h2 + stale
     Cache::put($r3FleetKey, $r3SeedFleet, 300);
     Cache::put($r3FleetKey.'.stale', $r3SeedFleet, 300);
-    $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'location' => null, 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r3ExcRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
         'target' => 'Unassigned',
         'category' => 'rack_missing',
         'reason' => 'r3c test',
     ]), $admin);
-    $r3ExcCleared = Cache::get($r3FleetKey) === null && Cache::get($r3FleetKey.'.stale') === null;
+    $r3ExcCleared = $r3ExcRes->getStatusCode() === 200 && Cache::get($r3FleetKey) === null && Cache::get($r3FleetKey.'.stale') === null;
     DB::table('nautobot_doc_exceptions')->delete();
 
     // Settings save without URL change clears h2 + stale
