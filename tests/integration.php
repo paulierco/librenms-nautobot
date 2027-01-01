@@ -5178,7 +5178,7 @@ try {
     Cache::put('nautobot.device.'.$d1->device_id, ['old' => 1], 300);
     Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old_stale' => 1], 300);
     Cache::put('nautobot.port_ver.'.$d1->device_id, 5, 300);
-    $r2WhBody = (string) json_encode(['event' => 'updated', 'model' => 'dcim.device', 'data' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]);
+    $r2WhBody = (string) json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]);
     $r2WhSig = hash_hmac('sha512', $r2WhBody, 'wh-sec-r2');
     $r2WhRes = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => $r2WhSig], $r2WhBody);
     $r2PvAfter = (int) Cache::get('nautobot.port_ver.'.$d1->device_id, 0);
@@ -5308,6 +5308,24 @@ try {
     $r2GoodDev->save();
     $pr1CreatedDeviceIds[] = $r2BadDev->device_id;
     $pr1CreatedDeviceIds[] = $r2GoodDev->device_id;
+    foreach ([$r2BadDev, $r2GoodDev] as $tDev) {
+        $tp = new Port();
+        $tp->device_id = $tDev->device_id;
+        $tp->ifName = 'Gi1/0/1';
+        $tp->ifDescr = 'Uplink';
+        $tp->ifIndex = 1;
+        $tp->save();
+        $tl = new Link();
+        $tl->local_device_id = $tDev->device_id;
+        $tl->local_port_id = $tp->port_id;
+        $tl->remote_device_id = $d1->device_id;
+        $tl->remote_hostname = 'sw-alpha';
+        $tl->remote_port = 'Gi1/0/9';
+        $tl->remote_version = '1.0';
+        $tl->protocol = 'lldp';
+        $tl->active = 1;
+        $tl->save();
+    }
     $r2TripBadId = (int) $r2BadDev->device_id;
     $r2TripActive = true;
     DB::listen(function ($query) use (&$r2TripActive, $r2TripBadId): void {
@@ -5334,6 +5352,8 @@ try {
     );
     DB::table('nautobot_topology_state')->whereIn('device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
     DB::table('nautobot_topology_events')->whereIn('device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
+    DB::table('links')->whereIn('local_device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
+    DB::table('ports')->whereIn('device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
 
     // pr3r2-10a: Device import with >128 ports (135 ports) and mixed created/failed/skipped results.
     $r2ImpDevObj = new Device();
