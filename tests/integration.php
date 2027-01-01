@@ -3383,32 +3383,30 @@ try {
 
             public function __construct(string $url, string $tok, \Closure $handler)
             {
-                parent::__construct($url, $tok, true, 5, null, new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
+                parent::__construct($url, $tok, true, 5, 3);
                 $this->handler = $handler;
             }
 
             public function get(string $path, array $query = []): array
             {
-                $full = $this->baseUrl().$path.($query !== [] ? '?'.http_build_query($query) : '');
-                $req = new \Illuminate\Http\Client\Request(new \GuzzleHttp\Psr7\Request('GET', $full));
-                $resp = ($this->handler)($req);
+                $qs = $query !== [] ? '?'.http_build_query($query) : '';
+                $psr = new \GuzzleHttp\Psr7\Request('GET', $this->baseUrl().'/'.ltrim($path, '/').$qs);
+                $resp = ($this->handler)(new ClientRequest($psr));
                 if ($resp instanceof \GuzzleHttp\Promise\PromiseInterface) {
-                    $resp = $resp->wait();
+                    $resp = new \Illuminate\Http\Client\Response($resp->wait());
                 }
-                $status = method_exists($resp, 'getStatusCode') ? $resp->getStatusCode() : 200;
-                $body = method_exists($resp, 'getBody') ? (string) $resp->getBody() : '{}';
-                $decoded = json_decode($body, true);
 
                 return [
-                    'ok' => $status >= 200 && $status < 300,
-                    'status' => $status,
-                    'data' => is_array($decoded) ? $decoded : null,
-                    'error' => ($status >= 200 && $status < 300) ? null : "Nautobot HTTP {$status}",
+                    'ok' => $resp->ok(),
+                    'status' => $resp->status(),
+                    'data' => $resp->json(),
+                    'error' => $resp->ok() ? null : 'Nautobot HTTP '.$resp->status(),
                 ];
             }
         };
+        $c->setAdapter(new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
 
-        return new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($c);
+        return new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($c, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($c));
     };
 
     // Item 5a: circuitimpact 404 stops after the first request (not once per circuit).
