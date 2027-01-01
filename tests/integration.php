@@ -5012,6 +5012,7 @@ try {
     Cache::forget('nautobot.circuit_breaker');
 
     // pr3r2-1c: Partial load (optional endpoint 500 or budget exhausted) marks partial=true and never overwrites .stale.
+    $setPluginSettings(['enable_power_console' => true, 'cache_ttl' => 60]);
     $r2PartClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-part.test', 'tok', true, 5, 2);
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use ($d1Uuid) {
@@ -5037,6 +5038,7 @@ try {
         'pr3r2-1c: partial device load sets partial=true and preserves existing .stale cache',
         json_encode(['partial' => $r2PartOut['partial'] ?? null, 'cpState' => $r2PartOut['consolePorts_state'] ?? null, 'staleMarker' => $r2StaleAfter['marker'] ?? null])
     );
+    $setPluginSettings();
     Cache::forget('nautobot.circuit_breaker');
 
     // pr3r2-2: Rejected next URL sets truncated=true and state=failed.
@@ -5092,13 +5094,21 @@ try {
     $r2SecOk = true;
     $r2SecDiag = [];
     auth()->setUser($admin);
+    $setPluginSettings([
+        'enable_vpn' => true,
+        'enable_jobs' => true,
+        'enable_contacts' => true,
+        'enable_rack_photos' => true,
+        'enable_power_console' => true,
+        'enable_notes_changes' => true,
+        'cache_ttl' => 60,
+    ]);
     foreach ($r2ExpectedStates as $code => $expState) {
         $r2SecStatus = $code;
         if ($code === 403) {
             $r2RetryCount = 0;
         }
         Cache::forget('nautobot.circuit_breaker');
-        SettingsStore::save(['enable_vpn' => '1', 'enable_jobs' => '1', 'enable_contacts' => '1', 'enable_rack_photos' => '1', 'enable_power_console' => '1', 'enable_notes_changes' => '1']);
         $bundle = $r2SecSvc->forDevice($d1, true);
         if ($code === 403 && $r2RetryCount !== 1) {
             $r2SecOk = false;
@@ -5164,7 +5174,7 @@ try {
     );
 
     // pr3r2-4b: Webhook invalidates device .stale cache and bumps port_ver.
-    SettingsStore::save(['webhook_secret' => 'wh-sec-r2']);
+    $setPluginSettings(['webhook_secret_encrypted' => Crypt::encryptString('wh-sec-r2')]);
     Cache::put('nautobot.device.'.$d1->device_id, ['old' => 1], 300);
     Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old_stale' => 1], 300);
     Cache::put('nautobot.port_ver.'.$d1->device_id, 5, 300);
