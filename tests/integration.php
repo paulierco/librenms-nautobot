@@ -2210,7 +2210,11 @@ try {
     );
 
     // 12 new issues: New group shows 12, lists 10 items, and says "and 2 more".
-    DB::table('nautobot_issues')->where('issue_key', 'monitoring_gap:'.$utf8GapId)->delete();
+    DB::table('nautobot_issues')->whereIn('issue_key', [
+        'monitoring_gap:'.$utf8GapId,
+        'rack_missing:'.$utf8GapId,
+        'ip_missing:'.$utf8GapId,
+    ])->delete();
     $twelveGaps = [$l24GapBase];
     for ($i = 1; $i <= 12; $i++) {
         $num = str_pad((string) $i, 2, '0', STR_PAD_LEFT);
@@ -2221,6 +2225,8 @@ try {
             'role' => ['name' => 'Switch'],
             'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
             'serial' => "SN-M{$num}",
+            'rack' => ['id' => 'r-gap-1', 'name' => 'R1'],
+            'primary_ip' => ['address' => "10.99.1.{$i}/24"],
             'primary_ip4' => ['address' => "10.99.1.{$i}/24"],
         ];
     }
