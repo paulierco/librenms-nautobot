@@ -3569,34 +3569,48 @@ try {
             'timeout' => 8,
             'cache_ttl' => 60,
             'verify_ssl' => '1',
+            '_token' => 'ci-csrf-token',
         ], $extra));
+        $session = app('session.store');
+        $session->put('_token', 'ci-csrf-token');
+        $req->setLaravelSession($session);
         $req->setUserResolver(static fn () => $adminUser);
 
         return $httpKernel->handle($req);
     };
-    $setSaveReq(['api_allow_config_text' => '1', 'config_text_access' => 'admin']);
+    $onResp = $setSaveReq(['api_allow_config_text' => '1', 'config_text_access' => 'admin']);
     $afterOn = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', false);
     // Simulate browser sending unticked checkbox (hidden input sends '0').
-    $setSaveReq(['api_allow_config_text' => '0', 'config_text_access' => 'admin']);
+    $offResp = $setSaveReq(['api_allow_config_text' => '0', 'config_text_access' => 'admin']);
     $afterOff = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', true);
     $check(
         $afterOn === true && $afterOff === false,
         'pr8-rev-1-route: settings route toggles api_allow_config_text ON then OFF via hidden 0 field',
-        'on='.json_encode($afterOn).' off='.json_encode($afterOff)
+        "onStatus={$onResp->getStatusCode()} offStatus={$offResp->getStatusCode()} on=".json_encode($afterOn).' off='.json_encode($afterOff)
     );
 
     // 2. Real exception route rejects unknown category with 422 and accepts valid category.
+    $sessionExc = app('session.store');
+    $sessionExc->put('_token', 'ci-csrf-token');
     $badExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
+        '_token' => 'ci-csrf-token',
         'target' => 'Site A',
         'category' => 'not_a_real_category_xyz',
         'reason' => 'Test bad cat',
-    ]), static fn (Request $r) => $r->setUserResolver(static fn () => $adminUser)));
+    ]), static function (Request $r) use ($adminUser, $sessionExc): void {
+        $r->setLaravelSession($sessionExc);
+        $r->setUserResolver(static fn () => $adminUser);
+    }));
     $goodExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
+        '_token' => 'ci-csrf-token',
         'target' => 'sw-alpha',
         'category' => 'serial_missing_in_nautobot',
         'reason' => 'Legacy chassis without SN',
         'expires_at' => '2099-12-31',
-    ]), static fn (Request $r) => $r->setUserResolver(static fn () => $adminUser)));
+    ]), static function (Request $r) use ($adminUser, $sessionExc): void {
+        $r->setLaravelSession($sessionExc);
+        $r->setUserResolver(static fn () => $adminUser);
+    }));
     $goodExcBody = json_decode((string) $goodExcResp->getContent(), true);
     $goodExcId = (string) ($goodExcBody['exception']['id'] ?? '');
     $check(

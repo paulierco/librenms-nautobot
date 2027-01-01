@@ -7051,7 +7051,7 @@ GQL;
                 $bucketKey = isset($defs[$t]) ? $t : 'other_difference';
                 if ($bucketKey === 'other_difference' && class_exists(\Illuminate\Support\Facades\Log::class)) {
                     try {
-                        \Illuminate\Support\Facades\Log::info('buildReconciliationQueue: unknown issue category routed to other_difference', ['category' => $t, 'device' => $deviceName]);
+                        \Illuminate\Support\Facades\Log::warning('buildReconciliationQueue: unknown issue category routed to other_difference', ['category' => $t, 'device' => $deviceName]);
                     } catch (Throwable) {
                     }
                 }
