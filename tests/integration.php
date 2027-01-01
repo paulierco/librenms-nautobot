@@ -3853,7 +3853,7 @@ try {
         ['id' => 'vc-stk-1', 'name' => 'stk-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.90.0.1/24'], 'serial' => 'STKSN1', 'virtual_chassis' => ['id' => 'vc-ip-1', 'name' => 'stack-ip-ok']],
         ['id' => 'vc-stk-2', 'name' => 'stk-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => ['name' => ''], 'primary_ip4' => null, 'serial' => 'STKSN2', 'virtual_chassis' => ['id' => 'vc-ip-1', 'name' => 'stack-ip-ok']],
     ];
-    $p1Audit = NautobotDataService::buildFleetAudit($p1VcDevices, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p1Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p1VcDevices, [], $nbUrl, ['exceptions' => ['all' => []]]);
     $check(
         ($p1Audit['missingIpDevices'] ?? null) === []
         && ($p1Audit['missingRackDevices'] ?? null) === []
@@ -3866,7 +3866,7 @@ try {
         ['id' => 'vc-noip-1', 'name' => 'noip-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'NOIP1', 'virtual_chassis' => ['id' => 'vc-empty-1', 'name' => 'stack-empty']],
         ['id' => 'vc-noip-2', 'name' => 'noip-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'NOIP2', 'virtual_chassis' => ['id' => 'vc-empty-1', 'name' => 'stack-empty']],
     ];
-    $p1NoIpAudit = NautobotDataService::buildFleetAudit($p1NoIpVc, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p1NoIpAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p1NoIpVc, [], $nbUrl, ['exceptions' => ['all' => []]]);
     $check(
         count($p1NoIpAudit['missingIpDevices'] ?? []) === 1
         && count($p1NoIpAudit['missingRackDevices'] ?? []) === 1,
@@ -3918,7 +3918,7 @@ try {
         ['id' => 'ckt-5', 'cid' => 'CID-5', 'provider' => ['name' => 'ISP2'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoSpof']]],
     ];
     Cache::flush();
-    $p2Fleet = app(NautobotDataService::class)->fleetOverview(true);
+    $p2Fleet = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
     $p2Ready = [];
     foreach ($p2Fleet['audit']['siteReadiness'] ?? [] as $sr) {
         $p2Ready[$sr['site']] = $sr['checks']['redundant_uplinks']['state'] ?? 'missing';
@@ -3946,7 +3946,7 @@ try {
         'category' => 'rack_missing',
         'reason' => 'Short name test',
     ]), $admin);
-    $p3aAudit = NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $p3aAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
     $check(
         $p3aRes->getStatusCode() === 200
         && (int) ($p3aAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
@@ -3958,7 +3958,7 @@ try {
     $p3dRenamed = [
         ['id' => 'p3a-uuid-1', 'name' => 'sw-core-01-renamed.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.92.0.1/24'], 'serial' => 'P3ASN1'],
     ];
-    $p3dAudit = NautobotDataService::buildFleetAudit($p3dRenamed, [], $nbUrl);
+    $p3dAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p3dRenamed, [], $nbUrl);
     $check(
         (int) ($p3dAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
         'pr8r2-3d: accepted exception stays hidden after device rename via stored target_id',
@@ -3977,7 +3977,7 @@ try {
         'category' => 'monitoring_gap',
         'reason' => 'Lab stack',
     ]), $admin);
-    $p3bAudit = NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $p3bAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
     $check(
         $p3bRes->getStatusCode() === 200
         && (int) ($p3bAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
@@ -4021,7 +4021,7 @@ try {
         'category' => 'ip_missing',
         'reason' => 'Site-wide IP exception',
     ]), $admin);
-    $p3fAudit = NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $p3fAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
     $check(
         $p3fRack->getStatusCode() === 200
         && $p3fIp->getStatusCode() === 200
@@ -4050,7 +4050,7 @@ try {
     $p4Nb = [
         ['id' => 'p4-nb-uuid', 'name' => 'p4-dev.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.95.0.1/24'], 'serial' => ''],
     ];
-    $p4Audit = NautobotDataService::buildFleetAudit($p4Nb, [$p4Lnms], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p4Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p4Nb, [$p4Lnms], $nbUrl, ['exceptions' => ['all' => []]]);
     $check(
         (int) ($p4Audit['reconciliationQueue']['device_count'] ?? 0) === 1,
         'pr8r2-4: matched device with missing serial + missing rack counts as 1 distinct device',
@@ -4062,7 +4062,7 @@ try {
         ['id' => 'p5-sw', 'name' => 'p5-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'P5Site'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.96.0.1/24'], 'serial' => 'P5SN1'],
         ['id' => 'p5-pp', 'name' => 'p5-pp-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Patch Panel'], 'location' => ['name' => 'P5Site'], 'rack' => null, 'primary_ip4' => null, 'serial' => ''],
     ];
-    $p5Audit = NautobotDataService::buildFleetAudit($p5Nb, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p5Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p5Nb, [], $nbUrl, ['exceptions' => ['all' => []]]);
     $p5Site = $p5Audit['siteScores'][0] ?? [];
     $check(
         ($p5Audit['missingIpDevices'] ?? null) === []
