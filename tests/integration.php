@@ -4868,17 +4868,34 @@ try {
         "pages={$pr3JobPages} scanned=".($pr3JobOut['scanned_count'] ?? -1).' note='.json_encode($pr3JobOut['note'] ?? '')
     );
 
-    // pr3-7: Saving a new Nautobot host without a new token is rejected (never reuses old token).
-    $pr3SaveRes = $send('POST', '/plugin/nautobot/settings', [], http_build_query([
+    // pr3-7: Saving a new Nautobot host without a new token is rejected (never reuses old token);
+    // saving a new host WITH a new token clears old-host caches and bumps host_ver.
+    $setPluginSettings();
+    $pr3OldHash = sha1($nbUrl);
+    Cache::put('nautobot.fleet.overview', ['old' => 1], 300);
+    Cache::put('nautobot.version.'.$pr3OldHash, '2.4.0', 300);
+    Cache::put('nautobot.host_ver', 1, 300);
+    $pr3SaveRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/x-www-form-urlencoded'], http_build_query([
         'url' => 'https://other-nautobot.example.com',
         'token' => '',
         'verify_ssl' => '1',
     ]), $admin);
-    $pr3AfterUrl = (string) SettingsStore::get('url', '');
+    $pr3AfterUrl = (string) SettingsStore::all(true)['url'];
+    $pr3SaveOkRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/x-www-form-urlencoded'], http_build_query([
+        'url' => 'https://other-nautobot.example.com',
+        'token' => 'new-host-tok-12345',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $pr3NewUrl = (string) SettingsStore::all(true)['url'];
+    $pr3OldFleetCleared = Cache::get('nautobot.fleet.overview') === null && Cache::get('nautobot.version.'.$pr3OldHash) === null;
+    $pr3HostVerBumped = (int) Cache::get('nautobot.host_ver', 1) >= 2;
+    $setPluginSettings();
     $check(
-        $pr3SaveRes->getStatusCode() === 302 && $pr3AfterUrl === $nbUrl,
-        'pr3-7: changing Nautobot URL without providing a new token refuses to save',
-        "status={$pr3SaveRes->getStatusCode()} url={$pr3AfterUrl}"
+        $pr3SaveRes->getStatusCode() === 302 && $pr3AfterUrl === $nbUrl
+        && $pr3SaveOkRes->getStatusCode() === 302 && $pr3NewUrl === 'https://other-nautobot.example.com'
+        && $pr3OldFleetCleared && $pr3HostVerBumped,
+        'pr3-7: changing Nautobot URL requires a new token and clears old-host caches when saved',
+        "noTokStatus={$pr3SaveRes->getStatusCode()} url={$pr3AfterUrl} okUrl={$pr3NewUrl} cleared=".json_encode($pr3OldFleetCleared).' bumped='.json_encode($pr3HostVerBumped)
     );
 
     // pr3-8: Console command stops with a clear message when plugin is disabled.
