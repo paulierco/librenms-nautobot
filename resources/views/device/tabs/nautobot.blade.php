@@ -318,6 +318,11 @@
                                     <i class="fa fa-info-circle"></i>
                                     Stack member position numbering is uncertain (fallback numbering was used). Automatic serial approval is disabled; use <strong>Open Investigation</strong> instead.
                                 </div>
+                            @elseif(!$rmaCanApprove && !empty($hwReplacement['no_entphysical_serials']))
+                                <div style="font-size:12px;margin-bottom:6px">
+                                    <i class="fa fa-info-circle"></i>
+                                    Per-member <code>entPhysical</code> serials are unavailable for this virtual chassis. Automatic serial approval is disabled; use <strong>Open Investigation</strong> instead.
+                                </div>
                             @endif
                             @if($wDevice && $rmaCanApprove)
                                 <div id="nb-rma-workflow" hidden style="margin-top:8px;padding:10px 12px;border-radius:6px;background:rgba(255,255,255,.85);color:#111;font-size:12px">

@@ -2518,7 +2518,9 @@ try {
     $check(
         $swXaMuted === 0
         && $rWhWild->getStatusCode() === 200 && $whWildIds === []
-        && $rWhMulti->getStatusCode() === 200 && $whMultiIds === []
+        && $rWhMulti->getStatusCode() === 200
+        && in_array((int) $multiP1->device_id, $whMultiIds, true)
+        && in_array((int) $multiP2->device_id, $whMultiIds, true)
         && $lookupWild === null
         && $lookupMulti === null
         && array_key_exists('optical', $optWild) && $optWild['optical'] === null
@@ -2804,11 +2806,265 @@ try {
         && $audStatusRow !== null && ($audStatusRow['before']['status'] ?? '') === 'Active'
         && $audFieldsRow !== null
         && ($audFieldsRow['before']['custom_fields']['owner_team'] ?? '') === 'Old NetOps Team'
-        && ($audFieldsRow['before']['local_config_context_data']['ntp'][0] ?? '') === '10.0.0.1'
+        && ($audFieldsRow['after']['local_config_context_data']['changed'] ?? null) === ['ntp']
         && $rAudFail18->getStatusCode() === 200
         && ($audFailJson18['audit_saved'] ?? null) === false,
         'pr1-1.8: status/custom-fields/context writes record before values, preserve multibyte UTF-8, and set audit_saved=false when audit write fails',
         'statusBefore='.json_encode($audStatusRow['before'] ?? null).' fieldsBefore='.json_encode($audFieldsRow['before'] ?? null).' audFailJson='.json_encode($audFailJson18)
+    );
+
+    // =================================================================
+    // PR #6 REVIEW FIXES (points 1–4 + webhook candidate_ids cache clear)
+    // =================================================================
+
+    // Review 1a: VC master moved (devices.serial=DEF456), entPhysical members match -> no replacement card, approve without member => 422 & 0 writes.
+    $vcRevId = '77770000-1111-4111-8111-111111111111';
+    $vcRevM2 = '77770002-1111-4111-8111-111111111111';
+    $nbRevM1 = array_merge($nbDeviceA, ['serial' => 'SN-A1', 'virtual_chassis' => ['id' => $vcRevId, 'name' => 'vc-rev'], 'vc_position' => 1]);
+    $nbRevM2 = [
+        'id' => $vcRevM2, 'name' => 'sw-alpha-2', 'serial' => 'DEF456',
+        'virtual_chassis' => ['id' => $vcRevId, 'name' => 'vc-rev'], 'vc_position' => 2,
+        'status' => ['name' => 'Active'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+    ];
+    $nbDeviceByIdOverrides = [$d1Uuid => $nbRevM1, $vcRevM2 => $nbRevM2];
+    $nbVcPeersOverride = [$nbRevM1, $nbRevM2];
+    SettingsStore::setDeviceBinding($d1->device_id, $d1Uuid);
+    DB::table('devices')->where('device_id', $d1->device_id)->update(['serial' => 'DEF456']);
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
+    DB::table('entPhysical')->insert([
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 1, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Switch 1', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'Switch 1', 'entPhysicalSerialNum' => 'SN-A1', 'entPhysicalParentRelPos' => 1],
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 2, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Switch 2', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'Switch 2', 'entPhysicalSerialNum' => 'DEF456', 'entPhysicalParentRelPos' => 2],
+    ]);
+    $rTabMasterMoved = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $htmlMasterMoved = (string) $rTabMasterMoved->getContent();
+    $writes = [];
+    $rNoMember = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'expected_old_serial' => 'SN-A1',
+        'expected_new_serial' => 'DEF456',
+    ]), $admin);
+    $check(
+        $rTabMasterMoved->getStatusCode() === 200
+        && ! str_contains($htmlMasterMoved, 'Hardware Replacement Detected')
+        && $rNoMember->getStatusCode() === 422
+        && count($writes) === 0,
+        'pr1-rev-1a: VC master failover with matching member serials hides replacement card and rejects approve without member (422, 0 writes)',
+        "tab={$rTabMasterMoved->getStatusCode()} hasCard=".var_export(str_contains($htmlMasterMoved, 'Hardware Replacement Detected'), true)." noMemberStatus={$rNoMember->getStatusCode()} writes=".count($writes)
+    );
+
+    // Review 1b: VC master moved AND member 2 swapped -> only member 2 target, only member 2 PATCHed; also refuse duplicate VC serial.
+    DB::table('devices')->where('device_id', $d1->device_id)->update(['serial' => 'NEW222']);
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->where('entPhysicalIndex', 2)->update(['entPhysicalSerialNum' => 'NEW222']);
+    $rTabM2Swap = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $htmlM2Swap = (string) $rTabM2Swap->getContent();
+    $writes = [];
+    $rApproveM2 = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'member' => 2,
+        'expected_old_serial' => 'DEF456',
+        'expected_new_serial' => 'NEW222',
+    ]), $admin);
+    $m2PatchesRev = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'PATCH' && $w['path'] === "/api/dcim/devices/{$vcRevM2}/"));
+    $m1PatchesRev = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'PATCH' && $w['path'] === "/api/dcim/devices/{$d1Uuid}/"));
+
+    // Duplicate serial already belonging to another VC member (member 3 has GHI789 in Nautobot while absent from entPhysical) must be refused with 0 writes.
+    $vcRevM3 = '77770003-1111-4111-8111-111111111111';
+    $nbRevM3 = [
+        'id' => $vcRevM3, 'name' => 'sw-alpha-3', 'serial' => 'GHI789',
+        'virtual_chassis' => ['id' => $vcRevId, 'name' => 'vc-rev'], 'vc_position' => 3,
+        'status' => ['name' => 'Active'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+    ];
+    $nbDeviceByIdOverrides[$vcRevM3] = $nbRevM3;
+    $nbVcPeersOverride = [$nbRevM1, $nbRevM2, $nbRevM3];
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->where('entPhysicalIndex', 2)->update(['entPhysicalSerialNum' => 'GHI789']);
+    $writes = [];
+    $rDupVcSerial = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'member' => 2,
+        'expected_old_serial' => 'DEF456',
+        'expected_new_serial' => 'GHI789',
+    ]), $admin);
+    $dupBody = strtolower((string) $rDupVcSerial->getContent());
+    $check(
+        $rTabM2Swap->getStatusCode() === 200
+        && str_contains($htmlM2Swap, 'id="nb-rma-member"')
+        && ! str_contains($htmlM2Swap, 'Serial number changed (SN-A1')
+        && $rApproveM2->getStatusCode() === 200
+        && count($m2PatchesRev) === 1 && ($m2PatchesRev[0]['data']['serial'] ?? '') === 'NEW222'
+        && count($m1PatchesRev) === 0
+        && $rDupVcSerial->getStatusCode() >= 400
+        && str_contains($dupBody, 'already belongs')
+        && count($writes) === 0,
+        'pr1-rev-1b: VC master moved + member 2 swapped targets and PATCHes only member 2, and refuses serial already owned by another VC member',
+        "approveM2={$rApproveM2->getStatusCode()} m2P=".count($m2PatchesRev)." m1P=".count($m1PatchesRev)." dupStatus={$rDupVcSerial->getStatusCode()} dupBody={$dupBody} dupWrites=".count($writes)
+    );
+
+    // Review 1c: Missing expected_old_serial or expected_new_serial returns 422 and 0 writes (stack AND single device).
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->where('entPhysicalIndex', 2)->update(['entPhysicalSerialNum' => 'NEW222']);
+    $writes = [];
+    $rMissExpVc = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'member' => 2,
+    ]), $admin);
+    // Single device (not in VC).
+    $nbDeviceByIdOverrides = [$d1Uuid => array_merge($nbDeviceA, ['serial' => 'SN-A1'])];
+    $nbVcPeersOverride = null;
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
+    DB::table('devices')->where('device_id', $d1->device_id)->update(['serial' => 'SN-SINGLE-NEW']);
+    $rMissExpSingle = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'expected_old_serial' => 'SN-A1',
+    ]), $admin);
+    $check(
+        $rMissExpVc->getStatusCode() === 422
+        && $rMissExpSingle->getStatusCode() === 422
+        && count($writes) === 0,
+        'pr1-rev-1c: approve without expected_old_serial/expected_new_serial returns 422 and 0 writes for stack and single device',
+        "vc={$rMissExpVc->getStatusCode()} single={$rMissExpSingle->getStatusCode()} writes=".count($writes)
+    );
+
+    // Review 1d: Single device replacement with expected serials still works cleanly.
+    $writes = [];
+    $rSingleOk = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'expected_old_serial' => 'SN-A1',
+        'expected_new_serial' => 'SN-SINGLE-NEW',
+        'rma_number' => 'RMA-SINGLE-1',
+    ]), $admin);
+    $singlePatches = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'PATCH' && $w['path'] === "/api/dcim/devices/{$d1Uuid}/"));
+    $check(
+        $rSingleOk->getStatusCode() === 200
+        && count($singlePatches) === 1
+        && ($singlePatches[0]['data']['serial'] ?? '') === 'SN-SINGLE-NEW',
+        'pr1-rev-1d: single non-VC device replacement with expected serials still updates serial cleanly',
+        "status={$rSingleOk->getStatusCode()} patches=".json_encode($singlePatches)
+    );
+    DB::table('devices')->where('device_id', $d1->device_id)->update(['serial' => 'SN-A1']);
+
+    // Review 2: Audit log must not store local_config_context_data values or extended secret custom fields.
+    $nbDeviceByIdOverrides[$d1Uuid] = array_merge($nbDeviceA, [
+        'custom_fields' => ['snmp_community' => 'BeforeComm1', 'ike_psk' => 'BeforePsk1'],
+        'local_config_context_data' => ['snmp' => ['community' => 'S3cretComm', 'psk' => 'K1'], 'ntp' => ['10.0.0.1'], 'old_only' => 'v1'],
+    ]);
+    @unlink($auditFile18);
+    $rRev2Fields = $send('PATCH', "/device/{$d1->device_id}/nautobot/fields", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'custom_fields' => ['snmp_community' => 'AfterComm2', 'ike_psk' => 'AfterPsk2'],
+        'local_config_context_data' => '{"snmp":{"community":"S3cretNew","psk":"K2"},"ntp":["10.0.0.1"],"added_sec":{"passphrase":"DontLogMe"}}',
+    ]), $admin);
+    $rawAuditRev2 = is_file($auditFile18) ? (string) file_get_contents($auditFile18) : '';
+    $rev2Secrets = ['S3cretComm', 'K1', 'S3cretNew', 'K2', 'DontLogMe', 'BeforeComm1', 'AfterComm2', 'BeforePsk1', 'AfterPsk2', '10.0.0.1'];
+    $rev2Leaked = array_values(array_filter($rev2Secrets, static fn (string $s): bool => str_contains($rawAuditRev2, $s)));
+    $rev2Entry = json_decode(trim($rawAuditRev2), true);
+    $check(
+        $rRev2Fields->getStatusCode() === 200
+        && $rawAuditRev2 !== ''
+        && $rev2Leaked === []
+        && ($rev2Entry['before']['custom_fields']['snmp_community'] ?? '') === '[hidden]'
+        && ($rev2Entry['after']['custom_fields']['ike_psk'] ?? '') === '[hidden]'
+        && ($rev2Entry['after']['local_config_context_data']['added'] ?? null) === ['added_sec']
+        && ($rev2Entry['after']['local_config_context_data']['removed'] ?? null) === ['old_only']
+        && ($rev2Entry['after']['local_config_context_data']['changed'] ?? null) === ['snmp'],
+        'pr1-rev-2: updateFields audit line leaks zero secrets for before/after and logs only top-level diff keys for local_config_context_data',
+        'status='.$rRev2Fields->getStatusCode().' leaked='.json_encode($rev2Leaked).' line='.trim($rawAuditRev2)
+    );
+    SettingsStore::clearDeviceBinding($d1->device_id);
+    $nbDeviceByIdOverrides = [];
+
+    // Review 3: device_map wins over a name match through sync-status and sync-maintenance.
+    $mapWinDev = $makePr1Dev('map-sw.example.com', 'map-sw.example.com', 'SN-MW', 0);
+    $setPluginSettings([
+        'device_map' => json_encode(['map-sw.example.com' => 'core-official']),
+        'webhook_secret_encrypted' => Crypt::encryptString('wh-secret-pr1'),
+    ]);
+    $nbExtraDevices = [
+        ['id' => '88880001-1111-4111-8111-111111111111', 'name' => 'core-official', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ']],
+        ['id' => '88880002-1111-4111-8111-111111111111', 'name' => 'map-sw.example.com', 'status' => ['name' => 'Active'], 'location' => ['id' => 'loc-2', 'name' => 'DC2']],
+    ];
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('alert_schedulables')->delete();
+    DB::table('alert_schedule')->delete();
+    Artisan::call('nautobot:sync-status');
+    Artisan::call('nautobot:sync-maintenance', ['--hours' => 4]);
+    $mapWinMuted = (int) Device::query()->find($mapWinDev->device_id)->disable_notify;
+    $mapWinSched = \App\Models\AlertSchedule::query()->where('title', '[Nautobot Auto] '.$mapWinDev->hostname)->exists();
+    $check(
+        $mapWinMuted === 1 && $mapWinSched === true,
+        'pr1-rev-3: device_map record wins over same-device hostname match in sync-status and sync-maintenance',
+        "muted={$mapWinMuted} sched=".var_export($mapWinSched, true)
+    );
+
+    // Review 4: Zero devices from Nautobot aborts sync-maintenance (even with --force) and keeps 5 active windows;
+    // with 1 non-maintenance device returned, finished windows end as normal.
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('alert_schedulables')->delete();
+    DB::table('alert_schedule')->delete();
+    $zeroWinDevs = [];
+    $zeroFutureEnd = gmdate('Y-m-d\TH:i:s\Z', time() + 7200);
+    for ($z = 1; $z <= 5; $z++) {
+        $zd = $makePr1Dev("zero-win-{$z}.example.com", "zero-win-{$z}", "SN-Z{$z}", 0);
+        $zeroWinDevs[] = $zd;
+        $zs = new \App\Models\AlertSchedule();
+        $zs->title = '[Nautobot Auto] '.$zd->hostname;
+        $zs->notes = 'Active window';
+        $zs->recurring = 0;
+        $zs->start = gmdate('Y-m-d\TH:i:s\Z', time() - 300);
+        $zs->end = $zeroFutureEnd;
+        $zs->save();
+        SuppressionStateStore::recordMute($zd->device_id, SuppressionStateStore::REASON_MAINTENANCE, false, [
+            'schedule_title' => $zs->title,
+            'end' => $zeroFutureEnd,
+        ]);
+    }
+    $nbZeroDevices = true;
+    $exitZeroNoForce = Artisan::call('nautobot:sync-maintenance', ['--expire-finished' => true]);
+    $outZeroNoForce = Artisan::output();
+    $exitZeroForce = Artisan::call('nautobot:sync-maintenance', ['--expire-finished' => true, '--force' => true]);
+    $outZeroForce = Artisan::output();
+    $nowCheckSql = gmdate('Y-m-d H:i:s');
+    $stillActiveAfterZero = \App\Models\AlertSchedule::query()
+        ->where('title', 'LIKE', '[Nautobot Auto] zero-win-%')
+        ->where('end', '>', $nowCheckSql)
+        ->count();
+    $stillTrackedAfterZero = count(SuppressionStateStore::deviceIdsWithReason(SuppressionStateStore::REASON_MAINTENANCE));
+
+    // Now return 1 non-maintenance device -> finished windows must end normally.
+    $nbZeroDevices = false;
+    $nbExtraDevices = [];
+    $nbOmitDevices = ['sw-beta'];
+    $nbStatusOverrides = ['sw-alpha' => 'Active'];
+    $exitOneNonMaint = Artisan::call('nautobot:sync-maintenance', ['--expire-finished' => true]);
+    $activeAfterNormal = \App\Models\AlertSchedule::query()
+        ->where('title', 'LIKE', '[Nautobot Auto] zero-win-%')
+        ->where('end', '>', gmdate('Y-m-d H:i:s'))
+        ->count();
+    $nbOmitDevices = [];
+    $check(
+        $exitZeroNoForce !== 0
+        && str_contains($outZeroNoForce, 'Nautobot returned no devices. Check the token permissions. Nothing was changed.')
+        && $exitZeroForce !== 0
+        && str_contains($outZeroForce, 'Nautobot returned no devices. Check the token permissions. Nothing was changed.')
+        && $stillActiveAfterZero === 5
+        && $stillTrackedAfterZero === 5
+        && $exitOneNonMaint === 0
+        && $activeAfterNormal === 0,
+        'pr1-rev-4: sync-maintenance aborts on 0 Nautobot devices (even with --force) preserving 5 active windows, and ends them when non-maintenance devices exist',
+        "exit0={$exitZeroNoForce} exitForce={$exitZeroForce} activeAfter0={$stillActiveAfterZero} trackedAfter0={$stillTrackedAfterZero} exit1={$exitOneNonMaint} activeAfter1={$activeAfterNormal} out0=".trim($outZeroNoForce)
+    );
+
+    // Review webhook note: ambiguous webhook name clears cache for EVERY id in candidate_ids.
+    Cache::put('nautobot.device.'.$multiP1->device_id, ['cached' => 1], 120);
+    Cache::put('nautobot.device.'.$multiP2->device_id, ['cached' => 2], 120);
+    $whBodyAmbClear = json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => '33330009-1111-4111-8111-111111111111', 'name' => 'multi-pfx']]);
+    $rWhAmbClear = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => hash_hmac('sha512', (string) $whBodyAmbClear, 'wh-secret-pr1')], (string) $whBodyAmbClear);
+    $whAmbClearIds = (array) (json_decode((string) $rWhAmbClear->getContent(), true)['invalidated_device_ids'] ?? []);
+    $check(
+        $rWhAmbClear->getStatusCode() === 200
+        && in_array((int) $multiP1->device_id, $whAmbClearIds, true)
+        && in_array((int) $multiP2->device_id, $whAmbClearIds, true)
+        && Cache::get('nautobot.device.'.$multiP1->device_id) === null
+        && Cache::get('nautobot.device.'.$multiP2->device_id) === null,
+        'pr1-rev-wh: webhook clears device cache for every candidate_id on ambiguous name match',
+        'status='.$rWhAmbClear->getStatusCode().' ids='.json_encode($whAmbClearIds)
     );
 } finally {
     $nbExtraDevices = [];
@@ -2819,6 +3075,9 @@ try {
     $nbNotesFail500 = false;
     $nbInterfacesByDevice = [];
     $nbStatusOverrides = [];
+    $nbZeroDevices = false;
+    $nbOmitDevices = [];
+    DB::table('devices')->where('device_id', $d1->device_id)->update(['serial' => 'SN-A1']);
     SettingsStore::clearDeviceBinding($d1->device_id);
     DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
     if ($pr1CreatedDeviceIds !== []) {

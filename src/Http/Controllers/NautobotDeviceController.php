@@ -501,13 +501,20 @@ final class NautobotDeviceController
         $ctx = $request->has('local_config_context_data') ? (string) $request->input('local_config_context_data', '') : null;
 
         $res = $service->updateCustomFieldsAndContext($device, $cf, $ctx);
+        $afterAudit = [];
+        if ($cf !== []) {
+            $afterAudit['custom_fields'] = $cf;
+        }
+        if ($ctx !== null) {
+            $afterAudit['local_config_context_data'] = $ctx;
+        }
         $this->audit(
             $request,
             $device,
             'update_fields',
             (string) ($res['device_uuid'] ?? ''),
             is_array($res['before'] ?? null) ? $res['before'] : [],
-            ['custom_fields' => $cf, 'local_config_context_data' => $ctx],
+            $afterAudit,
             $res
         );
 

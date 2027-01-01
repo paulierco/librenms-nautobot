@@ -16,6 +16,9 @@ final class WriteAuditStore
 {
     private const MAX_ENTRIES = 2000;
 
+    /** Keys whose values are masked with `[hidden]` in audit records (case-insensitive substring match). */
+    private const SECRET_KEY_PATTERN = '/token|secret|password|authorization|community|psk|passphrase|private_key|api_key|credential|hash/i';
+
     /**
      * Record a write operation attempt and result.
      *
@@ -35,6 +38,25 @@ final class WriteAuditStore
         string $message = '',
         ?string $pathOverride = null
     ): array {
+        $hasContext = array_key_exists('local_config_context_data', $before) || array_key_exists('local_config_context_data', $after);
+        $beforeClean = $before;
+        $afterClean = $after;
+        if ($hasContext) {
+            $ctxDiff = self::diffConfigContextTopLevelKeys(
+                $before['local_config_context_data'] ?? null,
+                $after['local_config_context_data'] ?? null
+            );
+            if (array_key_exists('local_config_context_data', $beforeClean)) {
+                $beforeClean['local_config_context_data'] = [
+                    'removed' => $ctxDiff['removed'],
+                    'changed' => $ctxDiff['changed'],
+                ];
+            }
+            if (array_key_exists('local_config_context_data', $afterClean)) {
+                $afterClean['local_config_context_data'] = $ctxDiff;
+            }
+        }
+
         $entry = [
             'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
             'user_id' => $user !== null && isset($user->user_id) ? (int) $user->user_id : ($user !== null && isset($user->id) ? (int) $user->id : 0),
@@ -43,8 +65,8 @@ final class WriteAuditStore
             'device_hostname' => self::cleanString($deviceHostname, 255),
             'action' => self::cleanString($action, 100),
             'object_uuid' => self::cleanString($objectUuid, 128),
-            'before' => self::sanitizeValues($before),
-            'after' => self::sanitizeValues($after),
+            'before' => self::sanitizeValues($beforeClean),
+            'after' => self::sanitizeValues($afterClean),
             'ok' => $ok,
             'message' => self::cleanString(trim($message), 240),
         ];
@@ -158,7 +180,7 @@ final class WriteAuditStore
     }
 
     /**
-     * Recursively strip any accidental secret/token keys and UTF-8-safely truncate long strings before persisting.
+     * Recursively mask secret/credential keys with "[hidden]" and UTF-8-safely truncate long strings before persisting.
      *
      * @param array<mixed> $values
      * @return array<mixed>
@@ -168,7 +190,12 @@ final class WriteAuditStore
         $out = [];
         foreach ($values as $k => $v) {
             $key = is_string($k) ? self::cleanString($k, 128) : $k;
-            if (is_string($key) && preg_match('/token|secret|password|authorization/i', $key)) {
+            if (is_string($key) && preg_match(self::SECRET_KEY_PATTERN, $key)) {
+                $out[$key] = '[hidden]';
+                continue;
+            }
+            if (is_string($key) && $key === 'local_config_context_data' && $depth > 0) {
+                $out[$key] = '[hidden]';
                 continue;
             }
             if (is_string($v)) {
@@ -180,6 +207,72 @@ final class WriteAuditStore
         }
 
         return $out;
+    }
+
+    /**
+     * Compute top-level key diff (added, removed, changed) for `local_config_context_data`
+     * without ever retaining any context values in the audit log.
+     *
+     * @return array{added:list<string>,removed:list<string>,changed:list<string>}
+     */
+    public static function diffConfigContextTopLevelKeys(mixed $beforeRaw, mixed $afterRaw): array
+    {
+        $beforeMap = self::decodeContextMap($beforeRaw);
+        $afterMap = self::decodeContextMap($afterRaw);
+
+        $added = [];
+        $removed = [];
+        $changed = [];
+
+        foreach ($afterMap as $k => $afterVal) {
+            $keyName = self::cleanString((string) $k, 128);
+            if (! array_key_exists($k, $beforeMap)) {
+                $added[] = $keyName;
+            } elseif ($beforeMap[$k] !== $afterVal) {
+                $changed[] = $keyName;
+            }
+        }
+        foreach ($beforeMap as $k => $_) {
+            if (! array_key_exists($k, $afterMap)) {
+                $removed[] = self::cleanString((string) $k, 128);
+            }
+        }
+
+        sort($added);
+        sort($removed);
+        sort($changed);
+
+        return ['added' => $added, 'removed' => $removed, 'changed' => $changed];
+    }
+
+    /** @return array<string, mixed> */
+    private static function decodeContextMap(mixed $raw): array
+    {
+        if (is_array($raw)) {
+            $out = [];
+            foreach ($raw as $k => $v) {
+                $out[(string) $k] = $v;
+            }
+
+            return $out;
+        }
+        if (is_string($raw)) {
+            $trimmed = trim($raw);
+            if ($trimmed === '') {
+                return [];
+            }
+            $decoded = json_decode($trimmed, true);
+            if (is_array($decoded)) {
+                $out = [];
+                foreach ($decoded as $k => $v) {
+                    $out[(string) $k] = $v;
+                }
+
+                return $out;
+            }
+        }
+
+        return [];
     }
 
     /** Ensure valid UTF-8 and truncate by character count (never splitting a multibyte sequence). */

@@ -249,6 +249,16 @@ final class LocalDeviceResolver
                 }
             }
 
+            // If no pinned match, a single explicit device_map match wins over name-only matches.
+            $mapHits = array_values(array_filter(
+                $entries,
+                static fn (array $e): bool => ($e['matched_by'] ?? null) === 'device_map'
+            ));
+            if (count($mapHits) === 1) {
+                $unique[$devId] = $mapHits[0];
+                continue;
+            }
+
             $records = [];
             foreach ($entries as $e) {
                 $records[] = $e['nb'];

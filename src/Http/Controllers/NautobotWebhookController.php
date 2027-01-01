@@ -56,14 +56,19 @@ final class NautobotWebhookController
                         $ref['id'] !== '' ? $ref['id'] : null,
                         ['device_id']
                     );
-                    if ($matched['ambiguous'] || $matched['device'] === null) {
-                        continue;
+                    $idsToClear = [];
+                    if ($matched['ambiguous']) {
+                        $idsToClear = $matched['candidate_ids'];
+                    } elseif ($matched['device'] !== null) {
+                        $idsToClear = [(int) $matched['device']->device_id];
                     }
-                    $id = (int) $matched['device']->device_id;
-                    if ($id > 0 && ! isset($seenIds[$id])) {
-                        $seenIds[$id] = true;
-                        Cache::forget('nautobot.device.'.$id);
-                        $invalidated[] = $id;
+                    foreach ($idsToClear as $id) {
+                        $id = (int) $id;
+                        if ($id > 0 && ! isset($seenIds[$id])) {
+                            $seenIds[$id] = true;
+                            Cache::forget('nautobot.device.'.$id);
+                            $invalidated[] = $id;
+                        }
                     }
                 }
             }

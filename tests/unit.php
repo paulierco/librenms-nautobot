@@ -940,8 +940,9 @@ ok(count($audRows) === 1
     && $audRows[0]['username'] === 'alice'
     && $audRows[0]['action'] === 'rma_update'
     && ($audRows[0]['after']['serial'] ?? '') === 'NEW'
-    && ! array_key_exists('api_token', $audRows[0]['after']),
-    'WriteAuditStore records user identity, before/after values, strips secrets, and retrieves per-device history');
+    && ($audRows[0]['after']['api_token'] ?? '') === '[hidden]'
+    && ! str_contains((string) json_encode($audRows[0]), 'SECRET'),
+    'WriteAuditStore records user identity, before/after values, masks secrets as [hidden], and retrieves per-device history');
 @unlink($tmpAudit);
 
 // 7: Safe maintenance & status suppression ownership + concurrency lock.
@@ -2004,7 +2005,8 @@ ok(count($audRows18) === 1
     && mb_check_encoding((string) ($audRows18[0]['message'] ?? ''), 'UTF-8') === true
     && is_array($audRows18[0]['after']['custom_fields'] ?? null)
     && mb_check_encoding((string) ($audRows18[0]['after']['custom_fields']['description'] ?? ''), 'UTF-8') === true
-    && ! array_key_exists('api_secret', $audRows18[0]['after']['custom_fields'])
+    && ($audRows18[0]['after']['custom_fields']['api_secret'] ?? '') === '[hidden]'
+    && ! str_contains((string) json_encode($audRows18[0]), 'MUST-STRIP')
     && mb_check_encoding((string) ($audRows18[0]['after']['bad_utf8'] ?? ''), 'UTF-8') === true
     && ($audFail18['audit_saved'] ?? null) === false,
     'pr1-1.8: WriteAuditStore preserves multibyte UTF-8 across 300-char cuts, cleans nested arrays/secrets, substitutes invalid UTF-8, and flags audit_saved=false on failure');
@@ -2154,5 +2156,149 @@ $parsedStack = NautobotDataService::parseStackMemberSerialRows([
 ok(($parsedStack['serials'][1] ?? '') === 'S1' && empty($parsedStack['uncertain'][1])
     && ($parsedStack['serials'][2] ?? '') === 'S2' && ! empty($parsedStack['uncertain'][2]),
     'pr1-1.6: parseStackMemberSerialRows marks fallback-numbered positions as uncertain');
+
+// =========================================================================
+// PR #6 review fixes (points 1–4)
+// =========================================================================
+
+// Review 1: parseStackMemberSerialRows reads clear positions first (Cisco C9300 iosxe_c9300.json + AOS7 aos7.json).
+$c9300Rows = [
+    (object) ['entPhysicalIndex' => 1, 'entPhysicalDescr' => 'c93xx Stack', 'entPhysicalClass' => 'stack', 'entPhysicalName' => 'c93xx Stack', 'entPhysicalSerialNum' => 'FCW2204L050', 'entPhysicalParentRelPos' => -1],
+    (object) ['entPhysicalIndex' => 1000, 'entPhysicalDescr' => 'C9300-48P', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'Switch 1', 'entPhysicalSerialNum' => 'FCW2204L050', 'entPhysicalParentRelPos' => 0],
+];
+$c9300Parsed = NautobotDataService::parseStackMemberSerialRows($c9300Rows);
+$aos7Rows = [
+    (object) ['entPhysicalIndex' => 209, 'entPhysicalDescr' => 'Chassis', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'CHASSIS-1', 'entPhysicalSerialNum' => 'U22Q0242', 'entPhysicalParentRelPos' => -1],
+    (object) ['entPhysicalIndex' => 210, 'entPhysicalDescr' => 'Chassis', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'CHASSIS-2', 'entPhysicalSerialNum' => 'W4580821', 'entPhysicalParentRelPos' => -1],
+    (object) ['entPhysicalIndex' => 211, 'entPhysicalDescr' => 'Chassis', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'CHASSIS-3', 'entPhysicalSerialNum' => 'W3781723', 'entPhysicalParentRelPos' => -1],
+    (object) ['entPhysicalIndex' => 212, 'entPhysicalDescr' => 'Chassis', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'CHASSIS-4', 'entPhysicalSerialNum' => 'W3781206', 'entPhysicalParentRelPos' => -1],
+];
+$aos7Parsed = NautobotDataService::parseStackMemberSerialRows($aos7Rows);
+ok($c9300Parsed['serials'] === [1 => 'FCW2204L050'] && $c9300Parsed['uncertain'] === []
+    && $aos7Parsed['serials'] === [1 => 'U22Q0242', 2 => 'W4580821', 3 => 'W3781723', 4 => 'W3781206']
+    && $aos7Parsed['uncertain'] === [],
+    'pr1-rev-1-parse: parseStackMemberSerialRows reads clear positions first for Cisco iosxe_c9300.json and AOS7 aos7.json');
+
+// Review 1: detectHardwareReplacement for VC ignores devices.serial when entPhysical members match; offers only Investigate when entPhysical is empty.
+$vcPeersRev1 = [
+    ['id' => 'vc-u1', 'vc_position' => 1, 'name' => 'sw-vc-1', 'serial' => 'SN-A1', 'ui_url' => ''],
+    ['id' => 'vc-u2', 'vc_position' => 2, 'name' => 'sw-vc-2', 'serial' => 'DEF456', 'ui_url' => ''],
+];
+$vcRecAllMatch = NautobotDataService::reconcileVirtualChassisSerials($vcPeersRev1, [1 => 'SN-A1', 2 => 'DEF456']);
+$rmaMasterMoved = NautobotDataService::detectHardwareReplacement(
+    ['id' => 'vc-u1', 'name' => 'sw-vc-1', 'virtual_chassis_id' => 'vc-1', 'model' => 'OS6860N', 'serial' => 'SN-A1'],
+    (object) ['hardware' => 'OS6860N', 'serial' => 'DEF456'],
+    $vcPeersRev1,
+    $vcRecAllMatch
+);
+$vcRecNoEnt = NautobotDataService::reconcileVirtualChassisSerials($vcPeersRev1, []);
+$rmaVcNoEnt = NautobotDataService::detectHardwareReplacement(
+    ['id' => 'vc-u1', 'name' => 'sw-vc-1', 'virtual_chassis_id' => 'vc-1', 'model' => 'OS6860N', 'serial' => 'SN-A1'],
+    (object) ['hardware' => 'OS6860N', 'serial' => 'DEF456'],
+    $vcPeersRev1,
+    $vcRecNoEnt
+);
+$vcRecM2Swap = NautobotDataService::reconcileVirtualChassisSerials($vcPeersRev1, [1 => 'SN-A1', 2 => 'NEW222']);
+$rmaMasterMovedAndM2Swap = NautobotDataService::detectHardwareReplacement(
+    ['id' => 'vc-u1', 'name' => 'sw-vc-1', 'virtual_chassis_id' => 'vc-1', 'model' => 'OS6860N', 'serial' => 'SN-A1'],
+    (object) ['hardware' => 'OS6860N', 'serial' => 'NEW222'],
+    $vcPeersRev1,
+    $vcRecM2Swap
+);
+ok($rmaMasterMoved === null
+    && $rmaVcNoEnt !== null && ($rmaVcNoEnt['can_approve'] ?? true) === false && ($rmaVcNoEnt['targets'] ?? ['x']) === []
+    && $rmaMasterMovedAndM2Swap !== null
+    && count($rmaMasterMovedAndM2Swap['targets'] ?? []) === 1
+    && ($rmaMasterMovedAndM2Swap['targets'][0]['scope'] ?? '') === 'member'
+    && ($rmaMasterMovedAndM2Swap['targets'][0]['member'] ?? 0) === 2
+    && ! str_contains(implode(' | ', $rmaMasterMovedAndM2Swap['reasons'] ?? []), 'Serial number changed'),
+    'pr1-rev-1-vc-detect: VC compares serials per member only (ignores master failover devices.serial, offers only Investigate when entPhysical is empty)');
+
+// Review 2: WriteAuditStore hides extended secret keys as "[hidden]" and stores only top-level diff keys for local_config_context_data.
+$tmpAuditRev2 = sys_get_temp_dir().'/nb-pr1-rev2-'.getmypid().'.jsonl';
+@unlink($tmpAuditRev2);
+\LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::record(
+    (object) ['user_id' => 7, 'username' => 'netops'],
+    22,
+    'core-sw22',
+    'update_fields',
+    'uuid-22',
+    [
+        'custom_fields' => [
+            'snmp_community' => 'OldCommVal',
+            'ike_PSK' => 'OldPskVal',
+            'wifi_Passphrase' => 'OldPassphraseVal',
+            'ssl_private_key' => 'OldPrivKeyVal',
+            'vendor_API_KEY' => 'OldApiKeyVal',
+            'ldap_Credential' => 'OldCredVal',
+            'auth_HASH' => 'OldHashVal',
+            'owner' => 'TeamA',
+        ],
+        'local_config_context_data' => [
+            'snmp' => ['community' => 'S3cretComm', 'psk' => 'K1'],
+            'ntp' => ['10.0.0.1'],
+            'legacy_block' => ['password' => 'OldBlockPass'],
+        ],
+    ],
+    [
+        'custom_fields' => [
+            'snmp_community' => 'NewCommVal',
+            'ike_PSK' => 'NewPskVal',
+            'wifi_Passphrase' => 'NewPassphraseVal',
+            'ssl_private_key' => 'NewPrivKeyVal',
+            'vendor_API_KEY' => 'NewApiKeyVal',
+            'ldap_Credential' => 'NewCredVal',
+            'auth_HASH' => 'NewHashVal',
+            'owner' => 'TeamB',
+        ],
+        'local_config_context_data' => '{"snmp":{"community":"NewS3cretComm","psk":"K2"},"ntp":["10.0.0.1"],"syslog":{"password":"RawJsonPassword"}}',
+    ],
+    true,
+    'Updated',
+    $tmpAuditRev2
+);
+$rawLineRev2 = is_file($tmpAuditRev2) ? (string) file_get_contents($tmpAuditRev2) : '';
+$rowRev2 = json_decode(trim($rawLineRev2), true);
+@unlink($tmpAuditRev2);
+$secretNeedlesRev2 = [
+    'S3cretComm', 'NewS3cretComm', 'K1', 'K2', 'OldBlockPass', 'RawJsonPassword', '10.0.0.1',
+    'OldCommVal', 'NewCommVal', 'OldPskVal', 'NewPskVal', 'OldPassphraseVal', 'NewPassphraseVal',
+    'OldPrivKeyVal', 'NewPrivKeyVal', 'OldApiKeyVal', 'NewApiKeyVal', 'OldCredVal', 'NewCredVal',
+    'OldHashVal', 'NewHashVal',
+];
+$leakedRev2 = array_values(array_filter($secretNeedlesRev2, static fn (string $s): bool => str_contains($rawLineRev2, $s)));
+$ctxAfterRev2 = is_array($rowRev2['after']['local_config_context_data'] ?? null) ? $rowRev2['after']['local_config_context_data'] : [];
+ok($leakedRev2 === []
+    && ($rowRev2['after']['custom_fields']['snmp_community'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['ike_PSK'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['wifi_Passphrase'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['ssl_private_key'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['vendor_API_KEY'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['ldap_Credential'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['auth_HASH'] ?? '') === '[hidden]'
+    && ($rowRev2['after']['custom_fields']['owner'] ?? '') === 'TeamB'
+    && ($ctxAfterRev2['added'] ?? null) === ['syslog']
+    && ($ctxAfterRev2['removed'] ?? null) === ['legacy_block']
+    && ($ctxAfterRev2['changed'] ?? null) === ['snmp'],
+    'pr1-rev-2: WriteAuditStore masks extended secret keys with [hidden] and logs only top-level diff key names for local_config_context_data');
+
+// Review 3: LocalDeviceResolver::groupByDeviceId lets a single device_map match win over name match; two mapped or two name-only remain ambiguous.
+$devObjRev3 = (object) ['device_id' => 30, 'hostname' => 'map-sw.example.com'];
+$grpMapWins = LocalDeviceResolver::groupByDeviceId([
+    ['nb' => ['id' => 'u-map', 'name' => 'core-official', 'location' => ['name' => 'HQ']], 'device' => $devObjRev3, 'device_id' => 30, 'matched_by' => 'device_map'],
+    ['nb' => ['id' => 'u-name', 'name' => 'map-sw.example.com', 'location' => ['name' => 'DC2']], 'device' => $devObjRev3, 'device_id' => 30, 'matched_by' => 'hostname'],
+], []);
+$grpTwoMapped = LocalDeviceResolver::groupByDeviceId([
+    ['nb' => ['id' => 'u-map1', 'name' => 'core-a', 'location' => ['name' => 'HQ']], 'device' => $devObjRev3, 'device_id' => 30, 'matched_by' => 'device_map'],
+    ['nb' => ['id' => 'u-map2', 'name' => 'core-b', 'location' => ['name' => 'DC2']], 'device' => $devObjRev3, 'device_id' => 30, 'matched_by' => 'device_map'],
+], []);
+$grpTwoName = LocalDeviceResolver::groupByDeviceId([
+    ['nb' => ['id' => 'u-n1', 'name' => 'map-sw.example.com', 'location' => ['name' => 'HQ']], 'device' => $devObjRev3, 'device_id' => 30, 'matched_by' => 'hostname'],
+    ['nb' => ['id' => 'u-n2', 'name' => 'map-sw.example.com', 'location' => ['name' => 'DC2']], 'device' => $devObjRev3, 'device_id' => 30, 'matched_by' => 'hostname'],
+], []);
+ok(isset($grpMapWins['unique'][30]) && ($grpMapWins['unique'][30]['nb']['id'] ?? '') === 'u-map' && empty($grpMapWins['ambiguous'])
+    && isset($grpTwoMapped['ambiguous'][30]) && empty($grpTwoMapped['unique'])
+    && isset($grpTwoName['ambiguous'][30]) && empty($grpTwoName['unique']),
+    'pr1-rev-3: groupByDeviceId picks single device_map match over name match while keeping two mapped or two name-only records ambiguous');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

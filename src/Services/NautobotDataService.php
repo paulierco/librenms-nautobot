@@ -3904,9 +3904,23 @@ GQL;
         $reasons = [];
         $targets = [];
         $positionUncertain = false;
+        $isVirtualChassis = trim((string) ($nbDevice['virtual_chassis_id'] ?? '')) !== ''
+            || count($vcPeers) > 0
+            || (is_array($vcReconciliation) && ! empty($vcReconciliation['members']));
         $mainSerialChanged = $nbSerial !== '' && $lnmsSerial !== '' && strcasecmp($nbSerial, $lnmsSerial) !== 0;
 
-        if ($mainSerialChanged) {
+        $vcMembers = is_array($vcReconciliation['members'] ?? null) ? $vcReconciliation['members'] : [];
+        $hasUsableEntPhysical = false;
+        foreach ($vcMembers as $m) {
+            $ls = trim((string) ($m['librenms_serial'] ?? ''));
+            if ($ls !== '' && strcasecmp($ls, 'Missing') !== 0) {
+                $hasUsableEntPhysical = true;
+                break;
+            }
+        }
+        $noEntPhysicalSerials = $isVirtualChassis && ! $hasUsableEntPhysical;
+
+        if (! $isVirtualChassis && $mainSerialChanged) {
             $reasons[] = "Serial number changed ({$nbSerial} → {$lnmsSerial})";
         }
         if ($nbModel !== '' && $lnmsModel !== '') {
@@ -3916,52 +3930,49 @@ GQL;
                 $reasons[] = "Hardware model changed ({$nbModel} → {$lnmsModel})";
             }
         }
-        $vcTargetUuids = [];
-        if (is_array($vcReconciliation) && ! empty($vcReconciliation['members'])) {
-            foreach ($vcReconciliation['members'] as $m) {
-                $st = (string) ($m['status'] ?? '');
-                if ($st === 'replacement_suspected') {
-                    $reasons[] = "Stack member #{$m['member']} serial changed ({$m['nautobot_serial']} → {$m['librenms_serial']})";
-                    $uncertain = ! empty($m['position_uncertain']);
-                    if ($uncertain) {
-                        $positionUncertain = true;
-                    }
-                    $mUuid = trim((string) ($m['id'] ?? ''));
-                    if ($mUuid !== '') {
-                        $vcTargetUuids[$mUuid] = true;
-                    }
-                    $targets[] = [
-                        'scope' => 'member',
-                        'member' => (int) ($m['member'] ?? 0),
-                        'device_uuid' => $mUuid,
-                        'device_name' => (string) ($m['name'] ?? 'Member #'.(int) ($m['member'] ?? 0)),
-                        'documented_serial' => (string) ($m['nautobot_serial'] ?? ''),
-                        'detected_serial' => (string) ($m['librenms_serial'] ?? ''),
-                        'position_uncertain' => $uncertain,
-                        'can_approve' => ! $uncertain && $mUuid !== '',
-                    ];
-                } elseif ($st === 'member_unavailable') {
-                    $reasons[] = "Stack member #{$m['member']} ({$m['nautobot_serial']}) unavailable in LibreNMS";
-                } elseif ($st === 'undocumented_member') {
-                    $reasons[] = "New undocumented stack member #{$m['member']} ({$m['librenms_serial']}) detected in LibreNMS";
-                }
-            }
-        }
 
-        if ($mainSerialChanged) {
-            $mainUuid = trim((string) ($nbDevice['id'] ?? ''));
-            if ($mainUuid === '' || ! isset($vcTargetUuids[$mainUuid])) {
-                array_unshift($targets, [
-                    'scope' => 'device',
-                    'member' => null,
-                    'device_uuid' => $mainUuid,
-                    'device_name' => (string) ($nbDevice['name'] ?? ''),
-                    'documented_serial' => $nbSerial,
-                    'detected_serial' => $lnmsSerial,
-                    'position_uncertain' => false,
-                    'can_approve' => true,
-                ]);
+        if ($isVirtualChassis) {
+            if ($hasUsableEntPhysical) {
+                foreach ($vcMembers as $m) {
+                    $st = (string) ($m['status'] ?? '');
+                    if ($st === 'replacement_suspected') {
+                        $reasons[] = "Stack member #{$m['member']} serial changed ({$m['nautobot_serial']} → {$m['librenms_serial']})";
+                        $uncertain = ! empty($m['position_uncertain']);
+                        if ($uncertain) {
+                            $positionUncertain = true;
+                        }
+                        $mUuid = trim((string) ($m['id'] ?? ''));
+                        $targets[] = [
+                            'scope' => 'member',
+                            'member' => (int) ($m['member'] ?? 0),
+                            'device_uuid' => $mUuid,
+                            'device_name' => (string) ($m['name'] ?? 'Member #'.(int) ($m['member'] ?? 0)),
+                            'documented_serial' => (string) ($m['nautobot_serial'] ?? ''),
+                            'detected_serial' => (string) ($m['librenms_serial'] ?? ''),
+                            'position_uncertain' => $uncertain,
+                            'can_approve' => ! $uncertain && $mUuid !== '',
+                        ];
+                    } elseif ($st === 'member_unavailable') {
+                        $reasons[] = "Stack member #{$m['member']} ({$m['nautobot_serial']}) unavailable in LibreNMS";
+                    } elseif ($st === 'undocumented_member') {
+                        $reasons[] = "New undocumented stack member #{$m['member']} ({$m['librenms_serial']}) detected in LibreNMS";
+                    }
+                }
+            } elseif ($mainSerialChanged) {
+                // Virtual chassis without usable entPhysical serials: report the difference, but never offer Approve.
+                $reasons[] = "Virtual chassis serial differs (Nautobot: {$nbSerial} vs LibreNMS: {$lnmsSerial}), and per-member entPhysical serials are unavailable";
             }
+        } elseif ($mainSerialChanged) {
+            $targets[] = [
+                'scope' => 'device',
+                'member' => null,
+                'device_uuid' => trim((string) ($nbDevice['id'] ?? '')),
+                'device_name' => (string) ($nbDevice['name'] ?? ''),
+                'documented_serial' => $nbSerial,
+                'detected_serial' => $lnmsSerial,
+                'position_uncertain' => false,
+                'can_approve' => true,
+            ];
         }
 
         if ($reasons === []) {
@@ -3978,7 +3989,7 @@ GQL;
 
         $docSerialDisplay = $nbSerial ?: '—';
         $detSerialDisplay = $lnmsSerial ?: '—';
-        if (! $mainSerialChanged && count($targets) === 1 && $targets[0]['scope'] === 'member') {
+        if ($isVirtualChassis && count($targets) === 1 && $targets[0]['scope'] === 'member') {
             $docSerialDisplay = $targets[0]['documented_serial'] ?: $docSerialDisplay;
             $detSerialDisplay = $targets[0]['detected_serial'] ?: $detSerialDisplay;
         }
@@ -3990,16 +4001,20 @@ GQL;
             'detected_model' => $lnmsModel ?: '—',
             'documented_serial' => $docSerialDisplay,
             'detected_serial' => $detSerialDisplay,
-            'vc_members' => is_array($vcReconciliation['members'] ?? null) ? $vcReconciliation['members'] : [],
+            'vc_members' => $vcMembers,
             'targets' => $targets,
             'can_approve' => $canApprove,
             'position_uncertain' => $positionUncertain,
+            'no_entphysical_serials' => $noEntPhysicalSerials,
         ];
     }
 
     /**
      * Pure parser for LibreNMS `entPhysical` chassis/stack rows, recording both per-position serials
      * and which positions relied on fallback sequential numbering (uncertain position).
+     * Rows with a clear position (explicit name/descr match or positive ParentRelPos) are always
+     * read first so a container row (e.g. Cisco `c93xx Stack` sharing Switch 1's serial) cannot
+     * steal position 1 by fallback and mark member 1 uncertain.
      *
      * @param iterable<mixed> $rows
      * @return array{serials:array<int,string>,uncertain:array<int,bool>}
@@ -4009,38 +4024,54 @@ GQL;
         $byPos = [];
         $uncertain = [];
         $seenSerials = [];
-        $fallbackPos = 1;
+        $fallbackCandidates = [];
+
+        // Pass 1: Read rows with a clear, explicit member position first.
         foreach ($rows as $r) {
             if (! is_object($r) && ! is_array($r)) {
                 continue;
             }
             $row = is_array($r) ? $r : get_object_vars($r);
             $ser = trim((string) ($row['entPhysicalSerialNum'] ?? ''));
-            if ($ser === '' || isset($seenSerials[strtolower($ser)])) {
+            if ($ser === '') {
                 continue;
             }
-            $seenSerials[strtolower($ser)] = true;
             $label = trim((string) ($row['entPhysicalName'] ?? '')).' '.trim((string) ($row['entPhysicalDescr'] ?? ''));
             $pos = null;
-            $usedFallback = false;
             if (preg_match('/\b(?:chassis|switch|unit|member|slot|cmm|ni)[\s#-]*(\d{1,2})\b/i', $label, $m)) {
                 $pos = (int) $m[1];
             } elseif (isset($row['entPhysicalParentRelPos']) && is_numeric($row['entPhysicalParentRelPos']) && (int) $row['entPhysicalParentRelPos'] > 0) {
                 $pos = (int) $row['entPhysicalParentRelPos'];
-            } else {
-                while (isset($byPos[$fallbackPos])) {
-                    $fallbackPos++;
-                }
-                $pos = $fallbackPos++;
-                $usedFallback = true;
             }
-            if ($pos > 0 && ! isset($byPos[$pos])) {
-                $byPos[$pos] = $ser;
-                if ($usedFallback) {
-                    $uncertain[$pos] = true;
+
+            if ($pos !== null && $pos > 0) {
+                $serKey = strtolower($ser);
+                if (isset($seenSerials[$serKey]) || isset($byPos[$pos])) {
+                    continue;
                 }
+                $seenSerials[$serKey] = true;
+                $byPos[$pos] = $ser;
+            } else {
+                $fallbackCandidates[] = $ser;
             }
         }
+
+        // Pass 2: Assign remaining unseen serials by sequential fallback and mark them uncertain.
+        $fallbackPos = 1;
+        foreach ($fallbackCandidates as $ser) {
+            $serKey = strtolower($ser);
+            if (isset($seenSerials[$serKey])) {
+                continue;
+            }
+            while (isset($byPos[$fallbackPos])) {
+                $fallbackPos++;
+            }
+            $pos = $fallbackPos++;
+            $seenSerials[$serKey] = true;
+            $byPos[$pos] = $ser;
+            $uncertain[$pos] = true;
+        }
+
         ksort($byPos);
 
         return ['serials' => $byPos, 'uncertain' => $uncertain];
@@ -4230,10 +4261,19 @@ GQL;
         $hasMemberParam = array_key_exists('member', $meta) && $meta['member'] !== null && trim((string) $meta['member']) !== '';
         $expectedOld = array_key_exists('expected_old_serial', $meta) && $meta['expected_old_serial'] !== null
             ? trim((string) $meta['expected_old_serial'])
-            : null;
+            : '';
         $expectedNew = array_key_exists('expected_new_serial', $meta) && $meta['expected_new_serial'] !== null
             ? trim((string) $meta['expected_new_serial'])
-            : null;
+            : '';
+
+        if ($action === 'approve') {
+            if (($nb['virtual_chassis_id'] ?? '') !== '' && ! $hasMemberParam) {
+                return ['ok' => false, 'message' => "Approving a hardware replacement for a virtual chassis device requires specifying the 'member' position."];
+            }
+            if ($expectedOld === '' || $expectedNew === '') {
+                return ['ok' => false, 'message' => 'Approving a hardware replacement requires both expected_old_serial and expected_new_serial.'];
+            }
+        }
 
         $rackPos = trim((string) ($meta['rack_position'] ?? ''));
         if ($rackPos === '' && $nb['rack'] !== '') {
@@ -4310,19 +4350,32 @@ GQL;
             $newSerial = trim((string) ($stackInfo['serials'][$memberPos] ?? ''));
 
             if ($action === 'approve') {
-                if ($expectedOld !== null && strcasecmp($expectedOld, $oldSerial) !== 0) {
+                if (strcasecmp($expectedOld, $oldSerial) !== 0) {
                     return [
                         'ok' => false,
                         'conflict' => true,
                         'message' => "Nautobot serial for stack member #{$memberPos} changed since page load (expected '{$expectedOld}', current '{$oldSerial}'). Refresh the page and try again.",
                     ];
                 }
-                if ($expectedNew !== null && strcasecmp($expectedNew, $newSerial) !== 0) {
+                if (strcasecmp($expectedNew, $newSerial) !== 0) {
                     return [
                         'ok' => false,
                         'conflict' => true,
                         'message' => "LibreNMS observed serial for stack member #{$memberPos} changed since page load (expected '{$expectedNew}', current '{$newSerial}'). Refresh the page and try again.",
                     ];
+                }
+                foreach ($vcPeers as $peer) {
+                    $peerId = trim((string) ($peer['id'] ?? ''));
+                    $peerSerial = trim((string) ($peer['serial'] ?? ''));
+                    if ($peerId !== '' && $peerId !== $memberUuid && $peerSerial !== '' && strcasecmp($peerSerial, $newSerial) === 0) {
+                        $peerName = trim((string) ($peer['name'] ?? $peerId));
+
+                        return [
+                            'ok' => false,
+                            'conflict' => true,
+                            'message' => "Refusing to update stack member #{$memberPos}: serial '{$newSerial}' already belongs to virtual chassis member '{$peerName}' in Nautobot.",
+                        ];
+                    }
                 }
             }
 
@@ -4400,14 +4453,11 @@ GQL;
         $newSerial = trim((string) ($lnmsDevice->serial ?? ''));
         $deviceUuid = (string) ($nb['id'] ?? '');
 
-        if ($action === 'approve' && ($nb['virtual_chassis_id'] ?? '') !== '' && strcasecmp($oldSerial, $newSerial) === 0) {
-            return ['ok' => false, 'message' => "Stack member replacement requires specifying the 'member' position."];
-        }
         if ($action === 'approve') {
-            if ($expectedOld !== null && strcasecmp($expectedOld, $oldSerial) !== 0) {
+            if (strcasecmp($expectedOld, $oldSerial) !== 0) {
                 return ['ok' => false, 'conflict' => true, 'message' => "Nautobot serial changed since page load (expected '{$expectedOld}', current '{$oldSerial}'). Refresh the page and try again."];
             }
-            if ($expectedNew !== null && strcasecmp($expectedNew, $newSerial) !== 0) {
+            if (strcasecmp($expectedNew, $newSerial) !== 0) {
                 return ['ok' => false, 'conflict' => true, 'message' => "LibreNMS observed serial changed since page load (expected '{$expectedNew}', current '{$newSerial}'). Refresh the page and try again."];
             }
         }

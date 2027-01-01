@@ -79,6 +79,11 @@ final class SyncMaintenanceCommand extends Command
 
             return self::FAILURE;
         }
+        if (count($res['items']) === 0) {
+            $this->error('Nautobot returned no devices. Check the token permissions. Nothing was changed.');
+
+            return self::FAILURE;
+        }
         if (! empty($res['truncated']) && ! $force) {
             $this->error("Safety abort: Nautobot device list was truncated ({$res['count']} total, fetched ".count($res['items']).'). Re-run with --force to override.');
 
