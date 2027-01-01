@@ -2619,4 +2619,70 @@ ok(! str_contains($mcpSrcA, "array_key_exists('active', \$m)")
     && str_contains($mcpSrcA, 'NautobotDataService::isCircuitMaintenanceActive($m)'),
     'pr2b-a4: MCP get_circuit_context always recalculates active instead of returning cached value');
 
+// ---------------------------------------------------------------------------
+// PR 2b — Commit B: Honest scores (2.7)
+// ---------------------------------------------------------------------------
+
+// B1: DocumentationScoreStore::computeWeightedScore keeps null as null (not measured), excludes its weight,
+// keeps short reason, and returns overall=null when nothing is measured.
+$wAllNull = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::computeWeightedScore([
+    'device_identity' => null,
+    'rack_placement' => null,
+    'cable_documentation' => null,
+    'device_ownership' => null,
+    'lifecycle' => null,
+    'management_addressing' => null,
+    'compliance_information' => null,
+], null, ['compliance_information' => 'Golden Config is not installed.']);
+$wCompNull = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::computeWeightedScore([
+    'device_identity' => 100,
+    'rack_placement' => null,
+    'cable_documentation' => null,
+    'device_ownership' => null,
+    'lifecycle' => null,
+    'management_addressing' => null,
+    'compliance_information' => null,
+], null, ['compliance_information' => 'Golden Config is not installed.']);
+$compCatRow = null;
+foreach ($wCompNull['categories'] ?? [] as $row) {
+    if (($row['key'] ?? '') === 'compliance_information') {
+        $compCatRow = $row;
+    }
+}
+ok($wAllNull['overall'] === null
+    && $wCompNull['overall'] === 100
+    && $compCatRow !== null
+    && $compCatRow['completion'] === null
+    && ($compCatRow['reason'] ?? '') === 'Golden Config is not installed.',
+    'pr2b-b1: computeWeightedScore returns null overall when nothing is measured, excludes unmeasured weights, and keeps reason');
+
+// B2: buildFleetAudit never falls back cable_documentation or compliance_information to platform_software,
+// never reports 0% or 100% when denominator is 0, and counts covered stack members as monitored.
+$b2EmptyAudit = NautobotDataService::buildFleetAudit([], [], 'https://nb.example.com');
+ok(array_key_exists('device_inventory', $b2EmptyAudit['quality']) && $b2EmptyAudit['quality']['device_inventory'] === null
+    && array_key_exists('serial_numbers', $b2EmptyAudit['quality']) && $b2EmptyAudit['quality']['serial_numbers'] === null
+    && array_key_exists('overall', $b2EmptyAudit['docAssessment']) && $b2EmptyAudit['docAssessment']['overall'] === null,
+    'pr2b-b2a: buildFleetAudit returns null (not 0 or 100) for all scores when there are no devices');
+
+$b2Nb = [
+    ['id' => 'b2-m1', 'name' => 'b2-stk-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => 'b2-vc', 'name' => 'b2-stk'], 'serial' => 'B2-1', 'platform' => ['name' => 'AOS8']],
+    ['id' => 'b2-m2', 'name' => 'b2-stk-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => 'b2-vc', 'name' => 'b2-stk'], 'serial' => 'B2-2', 'platform' => ['name' => 'AOS8']],
+];
+$b2Lnms = [
+    (object) ['device_id' => 401, 'hostname' => 'b2-stk-1.example.com', 'sysName' => 'b2-stk-1', 'serial' => 'B2-1', 'status' => 1],
+];
+$b2Audit = NautobotDataService::buildFleetAudit($b2Nb, $b2Lnms, 'https://nb.example.com', [
+    'complianceAvailable' => false,
+    'complianceReason' => 'Golden Config is not installed.',
+]);
+$b2Cats = [];
+foreach ($b2Audit['docAssessment']['categories'] ?? [] as $c) {
+    $b2Cats[$c['key']] = $c;
+}
+ok(array_key_exists('cable_documentation', $b2Cats) && $b2Cats['cable_documentation']['completion'] === null
+    && array_key_exists('compliance_information', $b2Cats) && $b2Cats['compliance_information']['completion'] === null
+    && ($b2Cats['compliance_information']['reason'] ?? '') === 'Golden Config is not installed.'
+    && ($b2Audit['siteScores'][0]['monitoring_pct'] ?? 0) === 100,
+    'pr2b-b2b: unmeasured cable/compliance categories stay null (never platform_software fallback) and covered stack member counts as monitored');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

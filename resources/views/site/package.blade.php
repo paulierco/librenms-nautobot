@@ -45,7 +45,7 @@
         <div class="kpi"><div class="kpi-lbl">Devices</div><div class="kpi-val">{{ count($devices) }}</div></div>
         <div class="kpi"><div class="kpi-lbl">Racks</div><div class="kpi-val">{{ count($racks) }}</div></div>
         <div class="kpi"><div class="kpi-lbl">WAN Circuits</div><div class="kpi-val">{{ count($circuits) }}</div></div>
-        <div class="kpi"><div class="kpi-lbl">Documentation Score</div><div class="kpi-val">{{ is_array($siteScore) ? ((int) ($siteScore['score'] ?? 0)).'%' : '—' }}</div></div>
+        <div class="kpi"><div class="kpi-lbl">Documentation Score</div><div class="kpi-val">{{ (is_array($siteScore) && isset($siteScore['score']) && $siteScore['score'] !== null) ? ((int) $siteScore['score']).'%' : '—' }}</div></div>
         <div class="kpi"><div class="kpi-lbl">Site Readiness</div><div class="kpi-val">{{ is_array($siteReadiness) ? ($siteReadiness['status'] ?? '—').' ('.$siteReadiness['passed'].'/'.$siteReadiness['total'].')' : '—' }}</div></div>
     </div>
 

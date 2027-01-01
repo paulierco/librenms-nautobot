@@ -105,11 +105,11 @@ final class ComplianceTrendStore
     }
 
     /**
-     * Persist today's fleet compliance snapshot and return the historical trend series.
+     * Persist today's fleet compliance snapshot (skipping null) and return the historical trend series.
      *
      * @return list<array{date:string,pct:int}>
      */
-    public static function recordAndRead(int $overallPct): array
+    public static function recordAndRead(?int $overallPct): array
     {
         $file = self::storagePath();
         $existing = [];
@@ -121,6 +121,9 @@ final class ComplianceTrendStore
                 }
             } catch (Throwable) {
             }
+        }
+        if ($overallPct === null) {
+            return $existing;
         }
         $updated = self::mergeSnapshot($existing, $overallPct);
         if ($file !== null) {

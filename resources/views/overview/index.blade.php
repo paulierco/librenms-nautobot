@@ -239,25 +239,27 @@
                     </div>
                     @php
                         $qBars = [
-                            ['label' => 'Device inventory', 'pct' => (int) ($quality['device_inventory'] ?? 0)],
-                            ['label' => 'Serial numbers', 'pct' => (int) ($quality['serial_numbers'] ?? 0)],
-                            ['label' => 'Management IPs', 'pct' => (int) ($quality['management_ips'] ?? 0)],
-                            ['label' => 'Rack placement', 'pct' => (int) ($quality['rack_placement'] ?? 0)],
-                            ['label' => 'Platform & software', 'pct' => (int) ($quality['platform_software'] ?? 0)],
-                            ['label' => 'Lifecycle information', 'pct' => (int) ($quality['lifecycle_info'] ?? 0)],
+                            ['label' => 'Device inventory', 'pct' => $quality['device_inventory'] ?? null],
+                            ['label' => 'Serial numbers', 'pct' => $quality['serial_numbers'] ?? null],
+                            ['label' => 'Management IPs', 'pct' => $quality['management_ips'] ?? null],
+                            ['label' => 'Rack placement', 'pct' => $quality['rack_placement'] ?? null],
+                            ['label' => 'Platform & software', 'pct' => $quality['platform_software'] ?? null],
+                            ['label' => 'Lifecycle information', 'pct' => $quality['lifecycle_info'] ?? null],
                         ];
                     @endphp
                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:10px 18px">
                         @foreach($qBars as $qb)
                             @php
-                                $qCol = $qb['pct'] >= 85 ? 'var(--nb-ok)' : ($qb['pct'] >= 60 ? 'var(--nb-warn)' : 'var(--nb-err)');
+                                $qMeasured = $qb['pct'] !== null;
+                                $qVal = $qMeasured ? (int) $qb['pct'] : 0;
+                                $qCol = !$qMeasured ? 'var(--nb-muted)' : ($qVal >= 85 ? 'var(--nb-ok)' : ($qVal >= 60 ? 'var(--nb-warn)' : 'var(--nb-err)'));
                             @endphp
                             <div>
                                 <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600">
                                     <span>{{ $qb['label'] }}</span>
-                                    <span style="color:{{ $qCol }}">{{ $qb['pct'] }}%</span>
+                                    <span style="color:{{ $qCol }}">{{ $qMeasured ? $qVal.'%' : '—' }}</span>
                                 </div>
-                                <div class="nb-q-bar-wrap"><div class="nb-q-bar" style="width:{{ $qb['pct'] }}%;background:{{ $qCol }}"></div></div>
+                                <div class="nb-q-bar-wrap">@if($qMeasured)<div class="nb-q-bar" style="width:{{ $qVal }}%;background:{{ $qCol }}"></div>@endif</div>
                             </div>
                         @endforeach
                     </div>
@@ -428,16 +430,20 @@
                                         <td>{{ trim(($ss['region'] ?: '').' / '.($ss['country'] ?: ''), ' /') ?: '—' }}</td>
                                         <td>{{ $ss['responsible'] ?: '—' }}</td>
                                         <td>{{ $ss['device_count'] }}</td>
-                                        <td>{{ $ss['monitoring_pct'] }}%</td>
-                                        <td>{{ $ss['serial_pct'] }}%</td>
-                                        <td>{{ $ss['ip_pct'] }}%</td>
-                                        <td>{{ $ss['rack_pct'] }}%</td>
-                                        <td>{{ $ss['lifecycle_pct'] }}%</td>
+                                        <td>{{ $ss['monitoring_pct'] !== null ? $ss['monitoring_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['serial_pct'] !== null ? $ss['serial_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['ip_pct'] !== null ? $ss['ip_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['rack_pct'] !== null ? $ss['rack_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['lifecycle_pct'] !== null ? $ss['lifecycle_pct'].'%' : '—' }}</td>
                                         <td>
-                                            <div style="display:flex;align-items:center;gap:8px">
-                                                <strong style="color:{{ $sCol }};min-width:34px">{{ $ss['score'] }}%</strong>
-                                                <div class="nb-q-bar-wrap" style="flex:1;margin:0"><div class="nb-q-bar" style="width:{{ $ss['score'] }}%;background:{{ $sCol }}"></div></div>
-                                            </div>
+                                            @if($ss['score'] !== null)
+                                                <div style="display:flex;align-items:center;gap:8px">
+                                                    <strong style="color:{{ $sCol }};min-width:34px">{{ $ss['score'] }}%</strong>
+                                                    <div class="nb-q-bar-wrap" style="flex:1;margin:0"><div class="nb-q-bar" style="width:{{ $ss['score'] }}%;background:{{ $sCol }}"></div></div>
+                                                </div>
+                                            @else
+                                                <span class="text-muted">Not measured</span>
+                                            @endif
                                         </td>
                                         <td class="text-nowrap">
                                             @if($srItem !== null)
@@ -470,7 +476,9 @@
                         <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
                                 <strong style="font-size:13px"><i class="fa fa-check-square-o"></i> Documentation Completeness Score</strong>
-                                <span class="label {{ ($docAssess['overall'] ?? 0) >= 85 ? 'label-success' : (($docAssess['overall'] ?? 0) >= 60 ? 'label-warning' : 'label-danger') }}" style="font-size:12px">{{ (int) ($docAssess['overall'] ?? 0) }}%</span>
+                                @if(isset($docAssess['overall']) && $docAssess['overall'] !== null)
+                                    <span class="label {{ $docAssess['overall'] >= 85 ? 'label-success' : ($docAssess['overall'] >= 60 ? 'label-warning' : 'label-danger') }}" style="font-size:12px">{{ (int) $docAssess['overall'] }}%</span>
+                                @endif
                             </div>
                             <table class="table table-condensed table-striped" style="font-size:12px;margin:0">
                                 <thead><tr><th>Category</th><th class="text-right">Weight</th><th class="text-right">Completion</th></tr></thead>
@@ -479,7 +487,14 @@
                                         <tr>
                                             <td>{{ $dc['label'] }}</td>
                                             <td class="text-right text-muted">{{ $dc['weight'] }}%</td>
-                                            <td class="text-right"><strong>{{ $dc['completion'] }}%</strong></td>
+                                            <td class="text-right">
+                                                @if($dc['completion'] !== null)
+                                                    <strong>{{ $dc['completion'] }}%</strong>
+                                                @else
+                                                    <span class="text-muted" title="{{ $dc['reason'] ?? 'Not measured.' }}">Not measured</span>
+                                                    @if(!empty($dc['reason']))<br><small class="text-muted">{{ $dc['reason'] }}</small>@endif
+                                                @endif
+                                            </td>
                                         </tr>
                                     @endforeach
                                 </tbody>
@@ -506,7 +521,7 @@
                                                 <td><strong>{{ $rr['region'] }}</strong></td>
                                                 <td class="text-right">{{ $rr['sites'] }}</td>
                                                 <td class="text-right">{{ $rr['devices'] }}</td>
-                                                <td class="text-right"><strong>{{ $rr['score'] }}%</strong></td>
+                                                <td class="text-right"><strong>{{ $rr['score'] !== null ? $rr['score'].'%' : '—' }}</strong></td>
                                             </tr>
                                         @endforeach
                                     </tbody>

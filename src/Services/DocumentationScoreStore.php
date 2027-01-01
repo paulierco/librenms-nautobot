@@ -25,13 +25,15 @@ final class DocumentationScoreStore
     ];
 
     /**
-     * Compute weighted documentation completeness score from category completion percentages (0-100).
+     * Compute weighted documentation completeness score from category completion percentages (0-100 or null when not measured).
+     * Unmeasured categories are excluded from the total weight. If nothing is measured, overall is null.
      *
-     * @param array<string, int|float> $completions Map of category key => completion % (0..100)
-     * @param array<string, int>|null  $customWeights Optional custom weight overrides
-     * @return array{overall:int,categories:list<array{key:string,label:string,weight:int,completion:int}>}
+     * @param array<string, int|float|null> $completions Map of category key => completion % (0..100) or null
+     * @param array<string, int>|null       $customWeights Optional custom weight overrides
+     * @param array<string, string>         $reasons Optional short explanation per unmeasured category
+     * @return array{overall:?int,categories:list<array{key:string,label:string,weight:int,completion:?int,reason:?string}>}
      */
-    public static function computeWeightedScore(array $completions, ?array $customWeights = null): array
+    public static function computeWeightedScore(array $completions, ?array $customWeights = null, array $reasons = []): array
     {
         $rows = [];
         $weightSum = 0;
@@ -41,18 +43,31 @@ final class DocumentationScoreStore
             $w = ($customWeights !== null && isset($customWeights[$key]) && is_numeric($customWeights[$key]))
                 ? max(0, (int) $customWeights[$key])
                 : $meta['weight'];
-            $pct = max(0, min(100, (int) round((float) ($completions[$key] ?? 0))));
+            $rawVal = $completions[$key] ?? null;
+            if ($rawVal === null || ! is_numeric($rawVal)) {
+                $reason = trim((string) ($reasons[$key] ?? ''));
+                $rows[] = [
+                    'key' => $key,
+                    'label' => $meta['label'],
+                    'weight' => $w,
+                    'completion' => null,
+                    'reason' => $reason !== '' ? $reason : 'Not measured.',
+                ];
+                continue;
+            }
+            $pct = max(0, min(100, (int) round((float) $rawVal)));
             $rows[] = [
                 'key' => $key,
                 'label' => $meta['label'],
                 'weight' => $w,
                 'completion' => $pct,
+                'reason' => null,
             ];
             $weightSum += $w;
             $weightedTotal += $pct * $w;
         }
 
-        $overall = $weightSum > 0 ? (int) round($weightedTotal / $weightSum) : 0;
+        $overall = $weightSum > 0 ? (int) round($weightedTotal / $weightSum) : null;
 
         return [
             'overall' => $overall,
@@ -60,19 +75,21 @@ final class DocumentationScoreStore
         ];
     }
 
-    /** Record the current month's overall documentation completeness snapshot and return up to 12 months. @return list<array{month:string,score:int}> */
-    public static function recordMonthlyProgress(int $score, ?string $month = null, ?string $pathOverride = null): array
+    /** Record the current month's overall documentation completeness snapshot (skipping null) and return up to 12 months. @return list<array{month:string,score:int}> */
+    public static function recordMonthlyProgress(?int $score, ?string $month = null, ?string $pathOverride = null): array
     {
         $m = $month ?? gmdate('Y-m');
         $state = self::load($pathOverride);
         $monthly = is_array($state['monthly'] ?? null) ? $state['monthly'] : [];
-        $monthly[$m] = max(0, min(100, $score));
-        ksort($monthly);
-        if (count($monthly) > 12) {
-            $monthly = array_slice($monthly, -12, null, true);
+        if ($score !== null) {
+            $monthly[$m] = max(0, min(100, $score));
+            ksort($monthly);
+            if (count($monthly) > 12) {
+                $monthly = array_slice($monthly, -12, null, true);
+            }
+            $state['monthly'] = $monthly;
+            self::save($state, $pathOverride);
         }
-        $state['monthly'] = $monthly;
-        self::save($state, $pathOverride);
 
         $out = [];
         foreach ($monthly as $ym => $val) {

@@ -6491,10 +6491,10 @@ GQL;
             }
         }
 
-        $pct = static fn (int $num, int $den): int => $den > 0 ? (int) round(($num / $den) * 100) : 0;
+        $pct = static fn (int $num, int $den): ?int => $den > 0 ? (int) round(($num / $den) * 100) : null;
         $lnmsTotal = count($lnmsDevices);
         $quality = [
-            'device_inventory' => $lnmsTotal > 0 ? $pct($matchedCount, $lnmsTotal) : ($nbTotal > 0 ? 100 : 0),
+            'device_inventory' => $lnmsTotal > 0 ? $pct($matchedCount, $lnmsTotal) : null,
             'serial_numbers' => $pct($withSerial, $nbTotal),
             'management_ips' => $pct($withIp, $nbTotal),
             'rack_placement' => $pct($withRack, $nbTotal),
@@ -6510,7 +6510,15 @@ GQL;
             $rackP = $pct($sa['rack'], $t);
             $monP = $pct($sa['monitored'], $t);
             $lifeP = $pct($sa['lifecycle'], $t);
-            $score = (int) round(($monP * 0.25) + ($serP * 0.25) + ($ipP * 0.25) + ($rackP * 0.15) + ($lifeP * 0.10));
+            $swSum = 0.0;
+            $swWt = 0.0;
+            foreach ([[$monP, 0.25], [$serP, 0.25], [$ipP, 0.25], [$rackP, 0.15], [$lifeP, 0.10]] as [$val, $wt]) {
+                if ($val !== null) {
+                    $swSum += $val * $wt;
+                    $swWt += $wt;
+                }
+            }
+            $score = $swWt > 0 ? (int) round($swSum / $swWt) : null;
             $siteScores[] = [
                 'site' => $sa['site'],
                 'region' => $sa['region'],
@@ -6523,12 +6531,17 @@ GQL;
                 'monitoring_pct' => $monP,
                 'lifecycle_pct' => $lifeP,
                 'score' => $score,
-                'grade' => $score >= 85 ? 'good' : ($score >= 60 ? 'warn' : 'poor'),
+                'grade' => $score === null ? 'none' : ($score >= 85 ? 'good' : ($score >= 60 ? 'warn' : 'poor')),
                 'domains' => implode(',', array_keys($sa['domains'])),
                 'environments' => implode(',', array_keys($sa['environments'])),
             ];
         }
-        usort($siteScores, static fn (array $a, array $b): int => $a['score'] <=> $b['score'] ?: strcasecmp($a['site'], $b['site']));
+        usort($siteScores, static function (array $a, array $b): int {
+            $sa = $a['score'] ?? PHP_INT_MAX;
+            $sb = $b['score'] ?? PHP_INT_MAX;
+
+            return ($sa <=> $sb) ?: strcasecmp($a['site'], $b['site']);
+        });
 
         $sortedFacets = [];
         foreach ($facets as $fk => $map) {
@@ -6545,56 +6558,87 @@ GQL;
                 $withOwner += $ss['device_count'];
             }
             $missing = [];
-            if ($ss['serial_pct'] < 100) {
+            if ($ss['serial_pct'] !== null && $ss['serial_pct'] < 100) {
                 $missing[] = 'Serial ('.(100 - $ss['serial_pct']).'% missing)';
             }
-            if ($ss['ip_pct'] < 100) {
+            if ($ss['ip_pct'] !== null && $ss['ip_pct'] < 100) {
                 $missing[] = 'Mgmt IP ('.(100 - $ss['ip_pct']).'% missing)';
             }
-            if ($ss['rack_pct'] < 100) {
+            if ($ss['rack_pct'] !== null && $ss['rack_pct'] < 100) {
                 $missing[] = 'Rack ('.(100 - $ss['rack_pct']).'% missing)';
             }
             if ($ss['responsible'] === '') {
                 $missing[] = 'Owner unassigned';
             }
-            if ($ss['lifecycle_pct'] < 100) {
+            if ($ss['lifecycle_pct'] !== null && $ss['lifecycle_pct'] < 100) {
                 $missing[] = 'Lifecycle';
             }
             $ss['missing_fields'] = $missing;
 
             $reg = $ss['region'] !== '' ? $ss['region'] : 'Unassigned';
             if (! isset($regionAgg[$reg])) {
-                $regionAgg[$reg] = ['region' => $reg, 'sites' => 0, 'devices' => 0, 'score_sum' => 0];
+                $regionAgg[$reg] = ['region' => $reg, 'sites' => 0, 'scored_sites' => 0, 'devices' => 0, 'score_sum' => 0];
             }
             $regionAgg[$reg]['sites']++;
             $regionAgg[$reg]['devices'] += $ss['device_count'];
-            $regionAgg[$reg]['score_sum'] += $ss['score'];
+            if ($ss['score'] !== null) {
+                $regionAgg[$reg]['scored_sites']++;
+                $regionAgg[$reg]['score_sum'] += $ss['score'];
+            }
         }
         unset($ss);
 
         $regionalRankings = [];
         foreach ($regionAgg as $ra) {
-            $avg = $ra['sites'] > 0 ? (int) round($ra['score_sum'] / $ra['sites']) : 0;
+            $avg = $ra['scored_sites'] > 0 ? (int) round($ra['score_sum'] / $ra['scored_sites']) : null;
             $regionalRankings[] = [
                 'region' => $ra['region'],
                 'sites' => $ra['sites'],
                 'devices' => $ra['devices'],
                 'score' => $avg,
-                'grade' => $avg >= 85 ? 'good' : ($avg >= 60 ? 'warn' : 'poor'),
+                'grade' => $avg === null ? 'none' : ($avg >= 85 ? 'good' : ($avg >= 60 ? 'warn' : 'poor')),
             ];
         }
-        usort($regionalRankings, static fn (array $a, array $b): int => $b['score'] <=> $a['score'] ?: strcasecmp($a['region'], $b['region']));
+        usort($regionalRankings, static function (array $a, array $b): int {
+            $sa = $a['score'] ?? -1;
+            $sb = $b['score'] ?? -1;
+
+            return ($sb <=> $sa) ?: strcasecmp($a['region'], $b['region']);
+        });
+
+        $idParts = array_values(array_filter([$quality['device_inventory'], $quality['serial_numbers']], static fn (?int $v): bool => $v !== null));
+        $deviceIdentity = $idParts !== [] ? (int) round(array_sum($idParts) / count($idParts)) : null;
+
+        $cableDocPct = (isset($context['cableDocPct']) && is_numeric($context['cableDocPct'])) ? (int) $context['cableDocPct'] : null;
+        $compliancePct = (isset($context['compliancePct']) && is_numeric($context['compliancePct'])) ? (int) $context['compliancePct'] : null;
+        $complianceReason = trim((string) ($context['complianceReason'] ?? ''));
+        if ($compliancePct === null && $complianceReason === '') {
+            $complianceReason = 'Golden Config is not measured.';
+        }
+        $cableReason = trim((string) ($context['cableDocReason'] ?? ''));
+        if ($cableDocPct === null && $cableReason === '') {
+            $cableReason = 'Cable documentation is not measured in fleet audit.';
+        }
 
         $catCompletions = [
-            'device_identity' => (int) round(($quality['device_inventory'] + $quality['serial_numbers']) / 2),
+            'device_identity' => $deviceIdentity,
             'rack_placement' => $quality['rack_placement'],
-            'cable_documentation' => isset($meta['cableDocPct']) && is_numeric($meta['cableDocPct']) ? (int) $meta['cableDocPct'] : $quality['platform_software'],
+            'cable_documentation' => $cableDocPct,
             'device_ownership' => $pct($withOwner, $nbTotal),
             'lifecycle' => $quality['lifecycle_info'],
             'management_addressing' => $quality['management_ips'],
-            'compliance_information' => isset($meta['compliancePct']) && is_numeric($meta['compliancePct']) ? (int) $meta['compliancePct'] : $quality['platform_software'],
+            'compliance_information' => $compliancePct,
         ];
-        $weighted = DocumentationScoreStore::computeWeightedScore($catCompletions, SettingsStore::docWeights());
+        $catReasons = [
+            'device_identity' => 'No devices available to measure.',
+            'rack_placement' => 'No Nautobot devices available.',
+            'cable_documentation' => $cableReason,
+            'device_ownership' => 'No Nautobot devices available.',
+            'lifecycle' => 'No Nautobot devices available.',
+            'management_addressing' => 'No Nautobot devices available.',
+            'compliance_information' => $complianceReason,
+        ];
+        $weighted = DocumentationScoreStore::computeWeightedScore($catCompletions, SettingsStore::docWeights(), $catReasons);
 
         $exceptionsData = DocumentationScoreStore::listExceptions();
         $result = [
@@ -7310,22 +7354,33 @@ GQL;
             }
         }
 
+        $gcPct = null;
+        $gcReason = '';
+        $gcCategories = [];
+        $gcTrend = [];
+        if (! $gcAll['available']) {
+            $gcReason = ($gcAll['error_type'] ?? '') === 'not_found'
+                ? 'Golden Config is not installed.'
+                : 'Golden Config request failed.';
+        } elseif (! empty($gcAll['truncated'])) {
+            $gcReason = 'Golden Config data was truncated.';
+        } elseif ($gcAll['count'] > 0 && $gcNonCompliant['available']) {
+            $gcPct = (int) round((($gcAll['count'] - $gcNonCompliant['count']) / $gcAll['count']) * 100);
+            $gcCategories = ComplianceTrendStore::summarizeByCategory($gcAll['items']);
+            $gcTrend = ComplianceTrendStore::recordAndRead($gcPct);
+        } else {
+            $gcReason = 'No Golden Config compliance records returned.';
+        }
+
         $audit = self::buildFleetAudit($devicesRes['items'], $lnmsDevices, $this->client->baseUrl(), [
             'locationHierarchy' => $locHierarchy,
             'locationResponsibles' => $locResponsibles,
             'hwDeviceTypeIds' => $hwTypeIds,
             'deviceBindings' => SettingsStore::allDeviceBindings(),
             'deviceMap' => DeviceMatcher::parseMap((string) SettingsStore::get('device_map', '{}')),
+            'compliancePct' => $gcPct,
+            'complianceReason' => $gcReason,
         ]);
-
-        $gcPct = null;
-        $gcCategories = [];
-        $gcTrend = [];
-        if ($gcAll['available'] && $gcAll['count'] > 0 && $gcNonCompliant['available']) {
-            $gcPct = (int) round((($gcAll['count'] - $gcNonCompliant['count']) / $gcAll['count']) * 100);
-            $gcCategories = ComplianceTrendStore::summarizeByCategory($gcAll['items']);
-            $gcTrend = ComplianceTrendStore::recordAndRead($gcPct);
-        }
 
         $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl(), $circuitImpacts['items']);
         $resilienceAudit = self::buildFleetResilienceAudit($circuitHealth, $lnmsDevices);
