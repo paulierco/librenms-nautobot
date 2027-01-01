@@ -3415,8 +3415,8 @@ try {
         $path = parse_url($req->url(), PHP_URL_PATH) ?: '';
         if ($path === '/api/dcim/interfaces/') {
             return Http::response(['count' => 2, 'next' => null, 'results' => [
-                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'terminations' => [['object_type' => 'circuits.circuittermination', 'object_id' => 'ct1']]]],
-                ['id' => 'i2', 'name' => 'Gi0/2', 'cable' => ['id' => 'c2', 'terminations' => [['object_type' => 'circuits.circuittermination', 'object_id' => 'ct2']]]],
+                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'i1', 'termination_b_type' => 'circuits.circuittermination', 'termination_b_id' => 'ct1']],
+                ['id' => 'i2', 'name' => 'Gi0/2', 'cable' => ['id' => 'c2', 'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'i2', 'termination_b_type' => 'circuits.circuittermination', 'termination_b_id' => 'ct2']],
             ]], 200);
         }
         if ($path === '/api/circuits/circuit-terminations/ct1/') {
@@ -3452,7 +3452,7 @@ try {
         $path = parse_url($req->url(), PHP_URL_PATH) ?: '';
         if ($path === '/api/dcim/interfaces/') {
             return Http::response(['count' => 1, 'next' => null, 'results' => [
-                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'terminations' => [['object_type' => 'circuits.circuittermination', 'object_id' => 'ct1']]]],
+                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'i1', 'termination_b_type' => 'circuits.circuittermination', 'termination_b_id' => 'ct1']],
             ]], 200);
         }
         if ($path === '/api/circuits/circuit-terminations/ct1/') {
