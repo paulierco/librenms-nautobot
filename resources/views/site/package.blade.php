@@ -134,13 +134,21 @@
         </table>
     @endif
 
-    @if(count($maintenances) > 0)
-        <h2>6. Upcoming / Active Maintenance Windows</h2>
-        <ul>
-            @foreach(array_slice($maintenances, 0, 10) as $m)
-                <li style="font-size:12px"><strong>{{ $m['name'] ?? 'Maintenance' }}</strong> ({{ $m['status'] ?? '' }}) — {{ $m['start'] ?? '' }} to {{ $m['end'] ?? '' }}</li>
-            @endforeach
-        </ul>
+    @if(count($maintenances) > 0 || (isset($circuitImpactsAvailable) && !$circuitImpactsAvailable))
+        <h2>6. Upcoming / Active Maintenance Windows @if(!empty($maintenancesAllSites))(All sites)@endif</h2>
+        @if(isset($circuitImpactsAvailable) && !$circuitImpactsAvailable)
+            <p style="font-size:12px;color:#92400e">Could not load which circuits are affected.</p>
+        @endif
+        @if(count($maintenances) > 25)
+            <p style="font-size:12px;color:#4b5563">Showing 25 of {{ count($maintenances) }}</p>
+        @endif
+        @if(count($maintenances) > 0)
+            <ul>
+                @foreach(array_slice($maintenances, 0, 25) as $m)
+                    <li style="font-size:12px"><strong>{{ $m['name'] ?? 'Maintenance' }}</strong> ({{ $m['status'] ?? '' }}) — {{ $m['start_time'] ?? $m['start'] ?? '' }} to {{ $m['end_time'] ?? $m['end'] ?? '' }}</li>
+                @endforeach
+            </ul>
+        @endif
     @endif
 </body>
 </html>

@@ -195,11 +195,24 @@ final class NautobotMcpController
                 'cables' => $ctx['cables']['items'] ?? [],
                 'lldp_audit' => $ctx['lldpAudit'] ?? null,
             ]),
-            'get_circuit_context' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
-                'found' => (bool) ($ctx['found'] ?? false),
-                'circuits' => $ctx['circuits'] ?? [],
-                'circuit_maintenances' => $ctx['circuits']['maintenances'] ?? [],
-            ]),
+            'get_circuit_context' => $this->handleDeviceTool($args, $service, $isBearer, static function (array $ctx): array {
+                $maints = [];
+                foreach (is_array($ctx['circuits']['maintenances'] ?? null) ? $ctx['circuits']['maintenances'] : [] as $m) {
+                    if (! is_array($m)) {
+                        continue;
+                    }
+                    $m['active'] = array_key_exists('active', $m)
+                        ? (bool) $m['active']
+                        : NautobotDataService::isCircuitMaintenanceActive($m);
+                    $maints[] = $m;
+                }
+
+                return [
+                    'found' => (bool) ($ctx['found'] ?? false),
+                    'circuits' => $ctx['circuits'] ?? [],
+                    'circuit_maintenances' => $maints,
+                ];
+            }),
             'get_device_lifecycle' => $this->handleDeviceTool($args, $service, $isBearer, static fn (array $ctx): array => [
                 'found' => (bool) ($ctx['found'] ?? false),
                 'lifecycle' => $ctx['lifecycle'] ?? [],
@@ -314,7 +327,7 @@ final class NautobotMcpController
             ['name' => 'get_location_inventory', 'description' => 'List Nautobot devices filtered by site/location name.', 'read_only' => true, 'parameters' => ['location' => 'string (optional site/location filter)'], 'inputSchema' => $locationSchema],
             ['name' => 'get_monitoring_gaps', 'description' => 'List Active Nautobot devices missing from LibreNMS monitoring.', 'read_only' => true, 'parameters' => [], 'inputSchema' => $emptySchema],
             ['name' => 'get_undocumented_devices', 'description' => 'List LibreNMS monitored devices missing from Nautobot (shadow devices).', 'read_only' => true, 'parameters' => [], 'inputSchema' => $emptySchema],
-            ['name' => 'get_circuit_context', 'description' => 'Return WAN/ISP circuits, CIR utilization, and active provider maintenances for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
+            ['name' => 'get_circuit_context', 'description' => 'Return WAN/ISP circuits, CIR utilization, and current/upcoming provider maintenances (each with active: true/false) for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
             ['name' => 'get_device_lifecycle', 'description' => 'Return hardware EoL/EoS notices, support contracts, prioritized CVEs, and preferred firmware status.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
             ['name' => 'get_compliance_status', 'description' => 'Return Golden Config compliance status, category breakdown, and diffs for a device.', 'read_only' => true, 'parameters' => ['device_id' => 'int or hostname: string'], 'inputSchema' => $deviceSchema],
             ['name' => 'get_redundancy_issues', 'description' => 'Return single-point-of-failure (SPOF) findings for a device or across the fleet.', 'read_only' => true, 'parameters' => ['device_id' => 'int (optional — omit for fleet SPOF audit)'], 'inputSchema' => $deviceSchema],

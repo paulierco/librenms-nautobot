@@ -6,9 +6,21 @@
     $rows = is_array($fleet['cveExposure'] ?? null) ? $fleet['cveExposure'] : [];
     $totalFindings = (int) ($fleet['cveExposureTotal'] ?? count($rows));
     $unlinkedCves = (int) ($fleet['cveUnlinkedCount'] ?? 0);
-    $p0 = count(array_filter($rows, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
-    $p1 = count(array_filter($rows, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P1')));
-    $withFix = count(array_filter($rows, static fn (array $r): bool => !empty($r['fix_available'])));
+    $notAffectingCves = (int) ($fleet['cveNotAffectingCount'] ?? 0);
+    $unknownM2mCves = (int) ($fleet['cveUnknownM2mCount'] ?? 0);
+    $devicesWithoutSw = (int) ($fleet['cveDevicesWithoutSoftware'] ?? 0);
+    $cvesAvailable = !array_key_exists('cvesAvailable', $fleet) || !empty($fleet['cvesAvailable']);
+    $cvesTruncated = !empty($fleet['cvesTruncated']);
+    $p0 = array_key_exists('cveP0Count', $fleet)
+        ? (int) $fleet['cveP0Count']
+        : count(array_filter($rows, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
+    $p1 = array_key_exists('cveP1Count', $fleet)
+        ? (int) $fleet['cveP1Count']
+        : count(array_filter($rows, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P1')));
+    $withFix = array_key_exists('cveWithFixCount', $fleet)
+        ? (int) $fleet['cveWithFixCount']
+        : count(array_filter($rows, static fn (array $r): bool => !empty($r['fix_available'])));
+    $canSayNoFindings = $cvesAvailable && !$cvesTruncated && $unknownM2mCves === 0;
 @endphp
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
     @include('nautobot::partials._styles')
@@ -44,19 +56,45 @@
                         <span class="nb-action-val">{{ $totalFindings }}</span>
                         <span class="nb-action-sub">
                             @if($totalFindings > count($rows))Showing {{ count($rows) }} of {{ $totalFindings }}@else Ranked by contextual risk score @endif
-                            @if($unlinkedCves > 0) · {{ $unlinkedCves }} CVEs not linked to a software version @endif
                         </span>
                     </div>
                 </div>
 
-                @if($unlinkedCves > 0)
-                    <div class="text-muted" style="font-size:12px;margin-bottom:8px">
-                        CVEs not linked to a software version: <strong>{{ $unlinkedCves }}</strong>
+                @if($unlinkedCves > 0 || $notAffectingCves > 0 || $unknownM2mCves > 0 || $devicesWithoutSw > 0)
+                    <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
+                        @if($unknownM2mCves > 0)
+                            <div><i class="fa fa-exclamation-triangle"></i> <strong>{{ $unknownM2mCves }} CVEs could not be checked</strong> (affected software list omitted by Nautobot).</div>
+                        @endif
+                        @if($devicesWithoutSw > 0)
+                            <div><i class="fa fa-exclamation-triangle"></i> {{ $devicesWithoutSw }} devices have no software version in Nautobot, so their CVEs cannot be checked.</div>
+                        @endif
+                        @if($unlinkedCves > 0)
+                            <div>CVEs not linked to a software version: <strong>{{ $unlinkedCves }}</strong></div>
+                        @endif
+                        @if($notAffectingCves > 0)
+                            <div>CVEs linked to software versions not running on your devices: <strong>{{ $notAffectingCves }}</strong></div>
+                        @endif
                     </div>
                 @endif
 
                 @if(empty($rows))
-                    @include('nautobot::partials._empty', ['icon' => 'fa-check', 'title' => 'No open CVE findings', 'body' => 'Nautobot Device Lifecycle Management reports nothing that affects your devices.', 'tone' => 'is-ok'])
+                    @if($canSayNoFindings)
+                        @include('nautobot::partials._empty', ['icon' => 'fa-check', 'title' => 'No open CVE findings', 'body' => 'Nautobot Device Lifecycle Management reports nothing that affects your devices.', 'tone' => 'is-ok'])
+                    @else
+                        @php
+                            $reasonParts = [];
+                            if (!$cvesAvailable) {
+                                $reasonParts[] = 'The CVE request to Nautobot failed.';
+                            }
+                            if ($cvesTruncated) {
+                                $reasonParts[] = 'The CVE list from Nautobot was truncated.';
+                            }
+                            if ($unknownM2mCves > 0) {
+                                $reasonParts[] = $unknownM2mCves.' CVEs could not be checked.';
+                            }
+                        @endphp
+                        @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-triangle', 'title' => 'CVE exposure could not be verified', 'body' => implode(' ', $reasonParts), 'tone' => 'is-warn'])
+                    @endif
                 @else
                     <div class="table-responsive">
                         <table class="table table-condensed table-hover" style="font-size:12.5px">

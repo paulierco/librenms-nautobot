@@ -808,7 +808,11 @@
                     @endif
 
                     {{-- 1b. Rack Elevation Visual, Site/Rack Photos & Responsible Contacts --}}
-                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $wContacts || $wDevice)
+                    @php
+                        $contactsIncomplete = !empty($data['contactsIncomplete']);
+                        $imagesIncomplete = !empty($data['imagesIncomplete']);
+                    @endphp
+                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $contactsIncomplete || $imagesIncomplete || $wContacts || $wDevice)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
                             {{-- Responsible / Contacts ("Who to contact") --}}
                             <div class="nb-card" style="margin-bottom:0">
@@ -826,6 +830,11 @@
                                             <button type="button" class="btn btn-primary btn-xs" id="nb-ct-save">Assign</button>
                                         </div>
                                         <div id="nb-ct-msg" style="font-size:11px;margin-top:4px" hidden></div>
+                                    </div>
+                                @endif
+                                @if($contactsIncomplete)
+                                    <div class="alert alert-warning" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
+                                        <i class="fa fa-exclamation-triangle"></i> Some contacts could not be loaded.
                                     </div>
                                 @endif
                                 @if(count($contacts) === 0)
@@ -860,7 +869,7 @@
                             </div>
 
                             {{-- Rack Elevation & Site/Rack/Device Photos --}}
-                            @if($rackElevation !== null || count($images) > 0 || $wDevice)
+                            @if($rackElevation !== null || count($images) > 0 || $imagesIncomplete || $wDevice)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4>
                                         <span><i class="fa fa-server"></i> Rack Elevation &amp; Photos</span>
@@ -928,6 +937,11 @@
                                         </div>
                                     @endif
 
+                                    @if($imagesIncomplete)
+                                        <div class="alert alert-warning" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
+                                            <i class="fa fa-exclamation-triangle"></i> Some photos could not be loaded.
+                                        </div>
+                                    @endif
                                     @if(count($images) > 0)
                                         <div style="font-size:11px;font-weight:600;color:var(--nb-muted);margin-bottom:6px;text-transform:uppercase">Attached Photos (Device / Rack / Location)</div>
                                         <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -1216,6 +1230,11 @@
                     @if(!empty($circuits['enabled']))
                         <div class="nb-card">
                             <h4><span><i class="fa fa-globe"></i> WAN / ISP Circuits ({{ count($circuits['items']) }})</span></h4>
+                            @if(array_key_exists('maintenances_complete', $circuits) && empty($circuits['maintenances_complete']))
+                                <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
+                                    <i class="fa fa-exclamation-triangle"></i> Could not load all circuit maintenance notices.
+                                </div>
+                            @endif
                             @if(count($circuits['maintenances']) > 0)
                                 <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
                                     <strong><i class="fa fa-wrench"></i> Circuit Maintenance Notices:</strong>

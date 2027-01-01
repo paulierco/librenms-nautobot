@@ -99,6 +99,7 @@ These are optional.
 |---|---|
 | `NAUTOBOT_SERVICENOW_URL` | ServiceNow link on each device |
 | `NAUTOBOT_AI_URL` | Link to your AI or investigation tool |
+| `NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD` | Name of a boolean custom field on Nautobot CVE objects marking known exploited CVEs (optional) |
 | `NAUTOBOT_CUSTOM_LINKS` | Your own links, as JSON |
 | `NAUTOBOT_DOC_WEIGHTS` | How much each category counts in the documentation score, as JSON |
 | `NAUTOBOT_OWNERSHIP_MATRIX` | Which system owns each type of data, as JSON |

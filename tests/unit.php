@@ -2356,9 +2356,10 @@ ok($fLow24 !== null
     && in_array('Known Exploited', $fNoScore24['factors'], true)
     && $matchedPlatB === false
     && $hasFleetAdv === false
-    && ($cveMeta24['unlinked_cves'] ?? 0) === 1
+    && ($cveMeta24['unlinked_cves'] ?? -1) === 0
+    && ($cveMeta24['not_affecting_cves'] ?? -1) === 1
     && ($cveMeta24['unknown_m2m_cves'] ?? 0) === 1,
-    'pr2a-2.4: CVE exposure matches by software ID only, uses custom field for KEV (no description guess), keeps null CVSS as no score, and separates unlinked/unknown CVEs');
+    'pr2a-2.4: CVE exposure matches by software ID only, uses custom field for KEV (no description guess), keeps null CVSS as no score, and separates unlinked/not_affecting/unknown CVEs');
 
 // PR 2a-2.4b: CVE & resilience total_findings counted before slicing to 50.
 $manyCveDevs = [];
@@ -2431,5 +2432,147 @@ ok(($audit26['matchedCount'] ?? 0) === 2
     && ($audit26['ambiguousDevices'][0]['device_id'] ?? 0) === 103
     && ($audit26['ambiguousDevices'][0]['reason'] ?? '') === 'Two possible matches',
     'pr2a-2.6: buildFleetAudit resolves pinned UUID and device_map from context without duplicates and shows unpinned duplicate pair once as "Two possible matches"');
+
+// ---------------------------------------------------------------------------
+// PR #7 review fixes (items 1–5)
+// ---------------------------------------------------------------------------
+
+// Item 1: isCircuitMaintenanceActive() + formatAlertContext() with fixed $now (no real clock).
+$fixedNow = strtotime('2027-01-01T12:00:00Z');
+assert(is_int($fixedNow));
+$mFuture = ['name' => 'Fiber work in June', 'status' => 'CONFIRMED', 'start_time' => '2027-06-10T00:00:00Z', 'end_time' => '2027-06-10T04:00:00Z', 'impact' => 'OUTAGE'];
+$mActive = ['name' => 'Core cutover now', 'status' => 'CONFIRMED', 'start_time' => '2027-01-01T10:00:00Z', 'end_time' => '2027-01-01T14:00:00Z', 'impact' => 'DEGRADED'];
+$mEnded = ['name' => 'Yesterday work', 'status' => 'CONFIRMED', 'start_time' => '2026-12-31T10:00:00Z', 'end_time' => '2026-12-31T12:00:00Z', 'impact' => 'OUTAGE'];
+$mCancelled = ['name' => 'Cancelled work', 'status' => 'CANCELLED', 'start_time' => '2027-01-01T10:00:00Z', 'end_time' => '2027-01-01T14:00:00Z', 'impact' => 'OUTAGE'];
+$mRescheduled = ['name' => 'Moved work', 'status' => 'RE-SCHEDULED', 'start_time' => '2027-01-01T10:00:00Z', 'end_time' => '2027-01-01T14:00:00Z', 'impact' => 'OUTAGE'];
+$mInProcNoEnd = ['name' => 'Live work no end', 'status' => 'IN-PROCESS', 'start_time' => '2027-01-01T11:00:00Z', 'end_time' => '', 'impact' => 'OUTAGE'];
+$mNoImpact = ['name' => 'Paperwork only', 'status' => 'CONFIRMED', 'start_time' => '2027-01-01T10:00:00Z', 'end_time' => '2027-01-01T14:00:00Z', 'impact' => 'NO-IMPACT'];
+
+$hasActiveFn = method_exists(NautobotDataService::class, 'isCircuitMaintenanceActive');
+ok($hasActiveFn
+    && NautobotDataService::isCircuitMaintenanceActive($mFuture, $fixedNow) === false
+    && NautobotDataService::isCircuitMaintenanceActive($mActive, $fixedNow) === true
+    && NautobotDataService::isCircuitMaintenanceActive($mEnded, $fixedNow) === false
+    && NautobotDataService::isCircuitMaintenanceActive($mCancelled, $fixedNow) === false
+    && NautobotDataService::isCircuitMaintenanceActive($mRescheduled, $fixedNow) === false
+    && NautobotDataService::isCircuitMaintenanceActive($mInProcNoEnd, $fixedNow) === true
+    && NautobotDataService::isCurrentOrFutureCircuitMaintenance($mRescheduled, $fixedNow) === false,
+    'pr7-rev-1a: isCircuitMaintenanceActive handles future/active/ended/cancelled/RE-SCHEDULED/IN-PROCESS-no-end with fixed timestamp');
+
+$baseAlertCtx = static fn (array $maints): array => [
+    'found' => true,
+    'device' => ['name' => 'edge-rtr1', 'location' => 'HQ', 'status' => 'Active'],
+    'circuits' => ['maintenances' => $maints],
+];
+$acFuture = $hasActiveFn ? NautobotDataService::formatAlertContext($baseAlertCtx([$mFuture]), 0, $fixedNow) : ['maintenance' => 'MISSING'];
+$acActive = $hasActiveFn ? NautobotDataService::formatAlertContext($baseAlertCtx([$mActive]), 0, $fixedNow) : ['maintenance' => 'MISSING'];
+$acEnded = $hasActiveFn ? NautobotDataService::formatAlertContext($baseAlertCtx([$mEnded]), 0, $fixedNow) : ['maintenance' => 'MISSING'];
+$acCancelled = $hasActiveFn ? NautobotDataService::formatAlertContext($baseAlertCtx([$mCancelled]), 0, $fixedNow) : ['maintenance' => 'MISSING'];
+$acInProc = $hasActiveFn ? NautobotDataService::formatAlertContext($baseAlertCtx([$mInProcNoEnd]), 0, $fixedNow) : ['maintenance' => 'MISSING'];
+$acNoImpact = $hasActiveFn ? NautobotDataService::formatAlertContext($baseAlertCtx([$mNoImpact]), 0, $fixedNow) : ['maintenance' => 'MISSING'];
+ok($acFuture['maintenance'] === 'None'
+    && $acActive['maintenance'] === 'Core cutover now'
+    && $acEnded['maintenance'] === 'None'
+    && $acCancelled['maintenance'] === 'None'
+    && $acInProc['maintenance'] === 'Live work no end'
+    && $acNoImpact['maintenance'] === 'None',
+    'pr7-rev-1b: formatAlertContext suppresses future, ended, cancelled, and NO-IMPACT maintenances while showing active and IN-PROCESS');
+
+// Item 3: CVE pre-slice P0/P1/with_fix counts, separate unlinked / not_affecting / unknown, and devices_without_software.
+$swUsed = 'sw-used-1';
+$swOther = 'sw-other-1';
+$p0Devs = [];
+for ($i = 1; $i <= 80; $i++) {
+    $p0Devs[] = [
+        'id' => "p0d-{$i}",
+        'name' => "fw-edge-{$i}",
+        'status' => ['name' => 'Active'],
+        'role' => ['name' => 'Firewall'],
+        'location' => ['id' => 'l1', 'name' => 'HQ'],
+        'device_type' => ['id' => 'dt-fw', 'model' => 'FG', 'manufacturer' => ['name' => 'Fortinet']],
+        'platform' => ['name' => 'FortiOS'],
+        'software_version' => ['id' => $swUsed, 'version' => '7.4.0'],
+    ];
+}
+$p0Devs[] = [
+    'id' => 'nosw-1',
+    'name' => 'sw-nosw-1',
+    'status' => ['name' => 'Active'],
+    'role' => ['name' => 'Switch'],
+    'location' => ['id' => 'l1', 'name' => 'HQ'],
+    'device_type' => ['id' => 'dt-sw', 'model' => 'M1', 'manufacturer' => ['name' => 'Cisco']],
+    'platform' => ['name' => 'IOS'],
+    'software_version' => null,
+];
+$p0CveMeta = \LibreNMS\Plugins\Nautobot\Services\SecurityCampaignService::prioritizeCveExposureWithMeta(
+    [
+        ['name' => 'CVE-P0-80', 'cvss' => 9.8, 'fix' => '7.4.5', 'custom_fields' => ['is_exploited' => true], 'affected_softwares' => [['id' => $swUsed, 'version' => '7.4.0']]],
+        ['name' => 'CVE-UNLINKED', 'cvss' => 7.0, 'affected_softwares' => []],
+        ['name' => 'CVE-NOT-AFF', 'cvss' => 8.0, 'affected_softwares' => [['id' => $swOther, 'version' => '9.9.9']]],
+        ['name' => 'CVE-UNKNOWN', 'cvss' => 9.0],
+    ],
+    $p0Devs,
+    [],
+    [],
+    'https://nb.example.com',
+    static fn (array $n, array $h, string $r): array => ['domain' => 'OT', 'environment' => 'Production'],
+    'is_exploited'
+);
+ok(count($p0CveMeta['findings']) === 50
+    && ($p0CveMeta['total_findings'] ?? 0) === 80
+    && ($p0CveMeta['p0_count'] ?? -1) === 80
+    && ($p0CveMeta['with_fix_count'] ?? -1) === 80
+    && ($p0CveMeta['unlinked_cves'] ?? -1) === 1
+    && ($p0CveMeta['not_affecting_cves'] ?? -1) === 1
+    && ($p0CveMeta['unknown_m2m_cves'] ?? -1) === 1
+    && ($p0CveMeta['devices_without_software'] ?? -1) === 1,
+    'pr7-rev-3: prioritizeCveExposureWithMeta computes P0/with_fix before slicing and separates unlinked, not_affecting, unknown, and devices_without_software');
+
+// Item 4: Same name at two sites disambiguated by unique serial, then IP (both directions); no serial & duplicate serial stay ambiguous.
+$sameNameNb = [
+    ['id' => 'sn-nb-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'Site A'], 'serial' => 'SN1'],
+    ['id' => 'sn-nb-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'Site B'], 'serial' => 'SN2'],
+];
+$sameNameLnms = [
+    (object) ['device_id' => 201, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => 'SN1', 'ip' => '10.1.0.1', 'status' => 1],
+    (object) ['device_id' => 202, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => 'SN2', 'ip' => '10.2.0.1', 'status' => 1],
+];
+$sameNameAudit = NautobotDataService::buildFleetAudit($sameNameNb, $sameNameLnms, 'https://nb.example.com');
+ok(($sameNameAudit['matchedCount'] ?? 0) === 2
+    && count($sameNameAudit['ambiguousDevices'] ?? []) === 0,
+    'pr7-rev-4a: buildFleetAudit disambiguates same-name devices across two sites using unique serial numbers (matched=2)');
+
+$sameNameNoSnNb = [
+    ['id' => 'ns-nb-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'Site A'], 'serial' => ''],
+    ['id' => 'ns-nb-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'Site B'], 'serial' => ''],
+];
+$sameNameNoSnLnms = [
+    (object) ['device_id' => 203, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => '', 'ip' => '', 'status' => 1],
+    (object) ['device_id' => 204, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => '', 'ip' => '', 'status' => 1],
+];
+$sameNameNoSnAudit = NautobotDataService::buildFleetAudit($sameNameNoSnNb, $sameNameNoSnLnms, 'https://nb.example.com');
+ok(($sameNameNoSnAudit['matchedCount'] ?? -1) === 0
+    && count($sameNameNoSnAudit['ambiguousDevices'] ?? []) === 2,
+    'pr7-rev-4b: same-name devices without serial or IP remain ambiguous');
+
+$sameNameDupSnNb = [
+    ['id' => 'ds-nb-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'Site A'], 'serial' => 'DUP-SN'],
+    ['id' => 'ds-nb-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'Site B'], 'serial' => 'DUP-SN'],
+];
+$sameNameDupSnLnms = [
+    (object) ['device_id' => 205, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => 'DUP-SN', 'ip' => '', 'status' => 1],
+    (object) ['device_id' => 206, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => 'DUP-SN', 'ip' => '', 'status' => 1],
+];
+$sameNameDupSnAudit = NautobotDataService::buildFleetAudit($sameNameDupSnNb, $sameNameDupSnLnms, 'https://nb.example.com');
+ok(($sameNameDupSnAudit['matchedCount'] ?? -1) === 0
+    && count($sameNameDupSnAudit['ambiguousDevices'] ?? []) === 2,
+    'pr7-rev-4c: same-name devices with duplicate serials remain ambiguous');
+
+// Item 5: cve_exploited_custom_field exists in settings blade and docs/configuration.md.
+$settingsBladeSrc = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
+$configDocSrc = (string) file_get_contents(__DIR__.'/../docs/configuration.md');
+ok(str_contains($settingsBladeSrc, 'name="cve_exploited_custom_field"')
+    && str_contains($configDocSrc, 'NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD'),
+    'pr7-rev-5-doc: cve_exploited_custom_field is present in settings UI and docs/configuration.md');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

@@ -3371,6 +3371,195 @@ try {
         'pr2a-2.2-v2: Nautobot 2.x requests never contain exclude_m2m',
         'hits='.json_encode($v2ExcludeHits)
     );
+
+    // ------------------------------------------------------------------
+    // PR #7 review fixes integration tests
+    // ------------------------------------------------------------------
+    // Helper factory matching $strictSvcFactory so Laravel's earlier Http::fake() wildcard cannot shadow these routes.
+    $makeMockSvc = static function (string $host, \Closure $handler): \LibreNMS\Plugins\Nautobot\Services\NautobotDataService {
+        $c = new class("https://{$host}", 'tok-pr7rev', $handler) extends \LibreNMS\Plugins\Nautobot\Services\NautobotClient {
+            /** @var \Closure */
+            private \Closure $handler;
+
+            public function __construct(string $url, string $tok, \Closure $handler)
+            {
+                parent::__construct($url, $tok, true, 5, null, new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
+                $this->handler = $handler;
+            }
+
+            public function get(string $path, array $query = []): array
+            {
+                $full = $this->baseUrl().$path.($query !== [] ? '?'.http_build_query($query) : '');
+                $req = new \Illuminate\Http\Client\Request(new \GuzzleHttp\Psr7\Request('GET', $full));
+                $resp = ($this->handler)($req);
+                if ($resp instanceof \GuzzleHttp\Promise\PromiseInterface) {
+                    $resp = $resp->wait();
+                }
+                $status = method_exists($resp, 'getStatusCode') ? $resp->getStatusCode() : 200;
+                $body = method_exists($resp, 'getBody') ? (string) $resp->getBody() : '{}';
+                $decoded = json_decode($body, true);
+
+                return [
+                    'ok' => $status >= 200 && $status < 300,
+                    'status' => $status,
+                    'data' => is_array($decoded) ? $decoded : null,
+                    'error' => ($status >= 200 && $status < 300) ? null : "Nautobot HTTP {$status}",
+                ];
+            }
+        };
+
+        return new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($c);
+    };
+
+    // Item 5a: circuitimpact 404 stops after the first request (not once per circuit).
+    $ci404Hits = 0;
+    $svcCi404 = $makeMockSvc('nb-ci404.test', static function (\Illuminate\Http\Client\Request $req) use (&$ci404Hits) {
+        $path = parse_url($req->url(), PHP_URL_PATH) ?: '';
+        if ($path === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 2, 'next' => null, 'results' => [
+                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'terminations' => [['object_type' => 'circuits.circuittermination', 'object_id' => 'ct1']]]],
+                ['id' => 'i2', 'name' => 'Gi0/2', 'cable' => ['id' => 'c2', 'terminations' => [['object_type' => 'circuits.circuittermination', 'object_id' => 'ct2']]]],
+            ]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct1/') {
+            return Http::response(['id' => 'ct1', 'term_side' => 'A', 'circuit' => ['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct2/') {
+            return Http::response(['id' => 'ct2', 'term_side' => 'A', 'circuit' => ['id' => 'cir2', 'cid' => 'C-2', 'provider' => ['name' => 'ISP']]], 200);
+        }
+        if ($path === '/api/circuits/circuits/cir1/') {
+            return Http::response(['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']], 200);
+        }
+        if ($path === '/api/circuits/circuits/cir2/') {
+            return Http::response(['id' => 'cir2', 'cid' => 'C-2', 'provider' => ['name' => 'ISP']], 200);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/circuitimpact/') {
+            $ci404Hits++;
+
+            return Http::response(['detail' => 'Not found.'], 404);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $ci404Res = $rmFetchCirc->invoke($svcCi404, $d1Uuid, 'https://nb-ci404.test');
+    $check(
+        $ci404Hits === 1 && ($ci404Res['maintenances_complete'] ?? true) === true,
+        'pr7-rev-5a: fetchCircuits stops querying circuitimpact after first 404 (app not installed)',
+        "hits={$ci404Hits} maintComplete=".json_encode($ci404Res['maintenances_complete'] ?? null)
+    );
+
+    // Item 5b: circuitimpact 500 marks maintenances_complete = false.
+    $ci500Hits = 0;
+    $svcCi500 = $makeMockSvc('nb-ci500.test', static function (\Illuminate\Http\Client\Request $req) use (&$ci500Hits) {
+        $path = parse_url($req->url(), PHP_URL_PATH) ?: '';
+        if ($path === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [
+                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'terminations' => [['object_type' => 'circuits.circuittermination', 'object_id' => 'ct1']]]],
+            ]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct1/') {
+            return Http::response(['id' => 'ct1', 'term_side' => 'A', 'circuit' => ['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']]], 200);
+        }
+        if ($path === '/api/circuits/circuits/cir1/') {
+            return Http::response(['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']], 200);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/circuitimpact/') {
+            $ci500Hits++;
+
+            return Http::response(['detail' => 'Server error'], 500);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $ci500Res = $rmFetchCirc->invoke($svcCi500, $d1Uuid, 'https://nb-ci500.test');
+    $check(
+        $ci500Hits >= 1 && array_key_exists('maintenances_complete', $ci500Res) && $ci500Res['maintenances_complete'] === false,
+        'pr7-rev-5b: fetchCircuits marks maintenances_complete=false when circuitimpact returns 500',
+        "hits={$ci500Hits} maintComplete=".json_encode($ci500Res['maintenances_complete'] ?? null)
+    );
+
+    // Item 3 (view): security.blade.php must NOT say "No open CVE findings" when unknown > 0 or request failed/truncated,
+    // must show "N CVEs could not be checked" and "N devices have no software version...", and "not linked" only once.
+    $secHtmlUnknown = view('nautobot::overview.security', [
+        'isAdmin' => true,
+        'fleet' => [
+            'connected' => true,
+            'cvesAvailable' => true,
+            'cvesTruncated' => false,
+            'cveExposure' => [],
+            'cveExposureTotal' => 0,
+            'cveP0Count' => 0,
+            'cveP1Count' => 0,
+            'cveWithFixCount' => 0,
+            'cveUnlinkedCount' => 2,
+            'cveNotAffectingCount' => 3,
+            'cveUnknownM2mCount' => 7,
+            'cveDevicesWithoutSoftware' => 4,
+            'firmwareCampaign' => [],
+            'audit' => ['sparePlan' => []],
+        ],
+    ])->render();
+    $unlinkedOccurrences = substr_count($secHtmlUnknown, 'not linked to a software version');
+    $check(
+        ! str_contains($secHtmlUnknown, 'No open CVE findings')
+        && str_contains($secHtmlUnknown, '7 CVEs could not be checked')
+        && str_contains($secHtmlUnknown, '4 devices have no software version in Nautobot, so their CVEs cannot be checked')
+        && $unlinkedOccurrences === 1,
+        'pr7-rev-3-view: security.blade.php suppresses green empty message when unknown>0, shows unknown/no-sw warnings, and prints unlinked once',
+        "unlinkedCount={$unlinkedOccurrences} hasGreen=".(str_contains($secHtmlUnknown, 'No open CVE findings') ? 'yes' : 'no')
+    );
+
+    // Item 2 (view): overview calendar shows "Showing 25 of N" and "Could not load which circuits are affected".
+    $manyMaints = [];
+    for ($i = 1; $i <= 28; $i++) {
+        $manyMaints[] = ['id' => "m-{$i}", 'name' => "MAINT-{$i}", 'status' => 'CONFIRMED', 'start_time' => '2027-06-'.sprintf('%02d', min(28, $i)).'T00:00:00Z', 'end_time' => '2027-06-'.sprintf('%02d', min(28, $i)).'T02:00:00Z', 'description' => 'test'];
+    }
+    $ovHtmlMaint = view('nautobot::overview.index', [
+        'isAdmin' => true,
+        'last24Hours' => ['available' => false, 'recorded' => false],
+        'eolWindow' => 0,
+        'filterLocation' => '',
+        'filterRole' => '',
+        'filterTag' => '',
+        'fleet' => [
+            'configured' => true,
+            'connected' => true,
+            'version' => '3.0.0',
+            'baseUrl' => 'https://nb.test',
+            'counts' => ['devices' => 1, 'circuits' => 1, 'gc_compliance_pct' => null, 'drift_devices' => 0, 'hw_notices' => 0, 'maintenances' => 28],
+            'maintenances' => $manyMaints,
+            'circuitImpactsAvailable' => false,
+            'audit' => ['shadowDevices' => [], 'monitoringGaps' => [], 'driftDevices' => [], 'ambiguousDevices' => [], 'quality' => [], 'siteScores' => [], 'facets' => []],
+            'firmwareCampaign' => [],
+            'cveExposure' => [],
+            'filterOptions' => ['locations' => [], 'roles' => [], 'tags' => []],
+        ],
+    ])->render();
+    $check(
+        str_contains($ovHtmlMaint, 'Showing 25 of 28')
+        && str_contains($ovHtmlMaint, 'Could not load which circuits are affected'),
+        'pr7-rev-2-view: overview maintenance calendar shows "Showing 25 of 28" and warns when circuit impacts failed',
+        'hasShowing='.(str_contains($ovHtmlMaint, 'Showing 25 of 28') ? 'yes' : 'no').' hasImpWarn='.(str_contains($ovHtmlMaint, 'Could not load which circuits are affected') ? 'yes' : 'no')
+    );
+
+    // Item 4: sync-status still skips same-name devices even when they have unique serial numbers.
+    $syncA = Device::create(['hostname' => 's7rev.a.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN1', 'os' => 'ios', 'status' => 1, 'disable_notify' => 0]);
+    $syncB = Device::create(['hostname' => 's7rev.b.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN2', 'os' => 'ios', 'status' => 1, 'disable_notify' => 0]);
+    $pr1CreatedDeviceIds[] = $syncA->device_id;
+    $pr1CreatedDeviceIds[] = $syncB->device_id;
+    $nbExtraDevices = [
+        ['id' => '99990001-0000-4000-8000-000000000001', 'name' => 's7rev', 'serial' => 'S7-SN1', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => $d1LocUuid, 'name' => 'Site A']],
+        ['id' => '99990002-0000-4000-8000-000000000002', 'name' => 's7rev', 'serial' => 'S7-SN2', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => $d1LocUuid, 'name' => 'Site B']],
+    ];
+    Artisan::call('nautobot:sync-status');
+    $nbExtraDevices = [];
+    $syncA->refresh();
+    $syncB->refresh();
+    $check(
+        (int) $syncA->disable_notify === 0 && (int) $syncB->disable_notify === 0,
+        'pr7-rev-4d: sync-status still skips same-name devices even when serials are unique',
+        "a={$syncA->disable_notify} b={$syncB->disable_notify}"
+    );
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];

@@ -175,7 +175,7 @@ final class SecurityCampaignService
      * @param list<array<string, mixed>>          $validatedSw
      * @param array<string, array<string,string>> $locHierarchy
      * @param callable(array<string, mixed>, array<string, string>, string): array<string, mixed> $metaExtractor
-     * @return array{findings:list<array<string,mixed>>,total_findings:int,unlinked_cves:int,unknown_m2m_cves:int}
+     * @return array{findings:list<array<string,mixed>>,total_findings:int,p0_count:int,p1_count:int,with_fix_count:int,unlinked_cves:int,not_affecting_cves:int,unknown_m2m_cves:int,devices_without_software:int}
      */
     public static function prioritizeCveExposureWithMeta(
         array $cves,
@@ -186,11 +186,8 @@ final class SecurityCampaignService
         callable $metaExtractor,
         string $exploitedCustomField = ''
     ): array {
-        if ($cves === []) {
-            return ['findings' => [], 'total_findings' => 0, 'unlinked_cves' => 0, 'unknown_m2m_cves' => 0];
-        }
-
         $devsBySwId = [];
+        $devicesWithoutSoftware = 0;
         foreach ($nbDevices as $raw) {
             $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
             $locId = (string) ($norm['location_id'] ?? '');
@@ -199,7 +196,23 @@ final class SecurityCampaignService
             $swId = trim((string) ($norm['software_version_id'] ?? ''));
             if ($swId !== '') {
                 $devsBySwId[$swId][] = $norm;
+            } else {
+                $devicesWithoutSoftware++;
             }
+        }
+
+        if ($cves === []) {
+            return [
+                'findings' => [],
+                'total_findings' => 0,
+                'p0_count' => 0,
+                'p1_count' => 0,
+                'with_fix_count' => 0,
+                'unlinked_cves' => 0,
+                'not_affecting_cves' => 0,
+                'unknown_m2m_cves' => 0,
+                'devices_without_software' => $devicesWithoutSoftware,
+            ];
         }
 
         $preferredPlatforms = [];
@@ -216,6 +229,7 @@ final class SecurityCampaignService
         $cfName = trim($exploitedCustomField);
         $findings = [];
         $unlinkedCves = 0;
+        $notAffectingCves = 0;
         $unknownM2mCves = 0;
 
         foreach ($cves as $cve) {
@@ -235,10 +249,21 @@ final class SecurityCampaignService
                 continue;
             }
 
-            $affectedDevs = [];
+            $swIds = [];
             foreach (is_array($cve['affected_softwares']) ? $cve['affected_softwares'] : [] as $sw) {
                 $swId = trim((string) (is_array($sw) ? ($sw['id'] ?? '') : ''));
-                if ($swId !== '' && isset($devsBySwId[$swId])) {
+                if ($swId !== '') {
+                    $swIds[] = $swId;
+                }
+            }
+            if ($swIds === []) {
+                $unlinkedCves++;
+                continue;
+            }
+
+            $affectedDevs = [];
+            foreach ($swIds as $swId) {
+                if (isset($devsBySwId[$swId])) {
                     foreach ($devsBySwId[$swId] as $d) {
                         $affectedDevs[$d['id'] ?: $d['name']] = $d;
                     }
@@ -246,7 +271,7 @@ final class SecurityCampaignService
             }
 
             if ($affectedDevs === []) {
-                $unlinkedCves++;
+                $notAffectingCves++;
                 continue;
             }
 
@@ -278,12 +303,31 @@ final class SecurityCampaignService
         usort($findings, static fn (array $a, array $b): int => ($b['score'] <=> $a['score']) ?: (($b['cvss'] ?? -1.0) <=> ($a['cvss'] ?? -1.0)));
 
         $totalFindings = count($findings);
+        $p0Count = 0;
+        $p1Count = 0;
+        $withFixCount = 0;
+        foreach ($findings as $f) {
+            $prio = (string) ($f['priority'] ?? '');
+            if (str_starts_with($prio, 'P0')) {
+                $p0Count++;
+            } elseif (str_starts_with($prio, 'P1')) {
+                $p1Count++;
+            }
+            if (! empty($f['fix_available'])) {
+                $withFixCount++;
+            }
+        }
 
         return [
             'findings' => array_slice($findings, 0, 50),
             'total_findings' => $totalFindings,
+            'p0_count' => $p0Count,
+            'p1_count' => $p1Count,
+            'with_fix_count' => $withFixCount,
             'unlinked_cves' => $unlinkedCves,
+            'not_affecting_cves' => $notAffectingCves,
             'unknown_m2m_cves' => $unknownM2mCves,
+            'devices_without_software' => $devicesWithoutSoftware,
         ];
     }
 

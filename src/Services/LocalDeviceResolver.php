@@ -276,6 +276,118 @@ final class LocalDeviceResolver
     }
 
     /**
+     * Disambiguate a name-ambiguous match strictly by UNIQUE serial number, then UNIQUE management IP.
+     * Used ONLY by `buildFleetAudit()` — sync commands must continue skipping ambiguous names.
+     *
+     * Checks that the matching key is non-empty and appears at most once in Nautobot AND at most once
+     * in LibreNMS, so duplicate serials/IPs never force a false match.
+     *
+     * @param list<object>          $lnmsCandidates
+     * @param array<string, int>    $nbSerialCounts   Lowercase serial => count across all Nautobot records
+     * @param array<string, int>    $lnmsSerialCounts Lowercase serial => count across all LibreNMS devices
+     * @param array<string, int>    $nbIpCounts       Lowercase canonical IP => count across all Nautobot records
+     * @param array<string, int>    $lnmsIpCounts     Lowercase canonical IP => count across all LibreNMS devices
+     */
+    public static function disambiguateLnmsCandidatesBySerialOrIp(
+        array $nb,
+        array $lnmsCandidates,
+        array $nbSerialCounts,
+        array $lnmsSerialCounts,
+        array $nbIpCounts,
+        array $lnmsIpCounts
+    ): ?object {
+        $nbSn = strtolower(trim((string) ($nb['serial'] ?? '')));
+        if ($nbSn !== '' && ($nbSerialCounts[$nbSn] ?? 0) === 1 && ($lnmsSerialCounts[$nbSn] ?? 0) === 1) {
+            $hits = [];
+            foreach ($lnmsCandidates as $ld) {
+                $ldSn = strtolower(trim((string) ($ld->serial ?? '')));
+                if ($ldSn === $nbSn) {
+                    $hits[] = $ld;
+                }
+            }
+            if (count($hits) === 1) {
+                return $hits[0];
+            }
+        }
+
+        $nbIp = self::canonicalIp((string) ($nb['primary_ip_clean'] ?? ''));
+        if ($nbIp !== '' && ($nbIpCounts[$nbIp] ?? 0) === 1 && ($lnmsIpCounts[$nbIp] ?? 0) === 1) {
+            $hits = [];
+            foreach ($lnmsCandidates as $ld) {
+                $ldIp = self::canonicalIp(DeviceMatcher::extractIp($ld));
+                if ($ldIp === $nbIp) {
+                    $hits[] = $ld;
+                }
+            }
+            if (count($hits) === 1) {
+                return $hits[0];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Reverse direction for `buildFleetAudit()`: when multiple Nautobot records matched one LibreNMS
+     * device by name, pick a single Nautobot record only if its serial (or IP) is unique on BOTH sides.
+     *
+     * @param list<array<string, mixed>> $nbEntries        Entries from `groupByDeviceId()` ambiguous list (`['nb' => ...]`)
+     * @param array<string, int>         $nbSerialCounts
+     * @param array<string, int>         $lnmsSerialCounts
+     * @param array<string, int>         $nbIpCounts
+     * @param array<string, int>         $lnmsIpCounts
+     * @return array<string, mixed>|null
+     */
+    public static function disambiguateNbCandidatesBySerialOrIp(
+        object $ld,
+        array $nbEntries,
+        array $nbSerialCounts,
+        array $lnmsSerialCounts,
+        array $nbIpCounts,
+        array $lnmsIpCounts
+    ): ?array {
+        $ldSn = strtolower(trim((string) ($ld->serial ?? '')));
+        if ($ldSn !== '' && ($lnmsSerialCounts[$ldSn] ?? 0) === 1 && ($nbSerialCounts[$ldSn] ?? 0) === 1) {
+            $hits = [];
+            foreach ($nbEntries as $nb) {
+                $nbSn = strtolower(trim((string) ($nb['serial'] ?? '')));
+                if ($nbSn === $ldSn) {
+                    $hits[] = $nb;
+                }
+            }
+            if (count($hits) === 1) {
+                return $hits[0];
+            }
+        }
+
+        $ldIp = self::canonicalIp(DeviceMatcher::extractIp($ld));
+        if ($ldIp !== '' && ($lnmsIpCounts[$ldIp] ?? 0) === 1 && ($nbIpCounts[$ldIp] ?? 0) === 1) {
+            $hits = [];
+            foreach ($nbEntries as $nb) {
+                $nbIp = self::canonicalIp((string) ($nb['primary_ip_clean'] ?? ''));
+                if ($nbIp === $ldIp) {
+                    $hits[] = $nb;
+                }
+            }
+            if (count($hits) === 1) {
+                return $hits[0];
+            }
+        }
+
+        return null;
+    }
+
+    public static function canonicalIp(?string $raw): string
+    {
+        $ip = trim(explode('/', trim((string) $raw), 2)[0]);
+        if ($ip === '') {
+            return '';
+        }
+
+        return strtolower($ip);
+    }
+
+    /**
      * Format conflicting Nautobot records with their UUIDs and locations for warning logs.
      *
      * @param list<array<string, mixed>> $records

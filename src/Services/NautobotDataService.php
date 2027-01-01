@@ -272,7 +272,7 @@ final class NautobotDataService
      * @param array<string, mixed> $ctx
      * @return array{found:bool,device:string,location:string,rack:string,role:string,status:string,maintenance:string,golden_config:string,support_contract:string,responsible_contact:string,dependent_devices:int,nautobot_url:string,markdown:string,text:string}
      */
-    public static function formatAlertContext(array $ctx, int $dependentDevices = 0): array
+    public static function formatAlertContext(array $ctx, int $dependentDevices = 0, ?int $nowTs = null): array
     {
         if (empty($ctx['found']) || ! is_array($ctx['device'] ?? null)) {
             return [
@@ -320,8 +320,10 @@ final class NautobotDataService
                 if (! is_array($m)) {
                     continue;
                 }
-                $mStatus = strtolower((string) ($m['status'] ?? ''));
-                if (in_array($mStatus, ['in-process', 'in process', 'confirmed', 'active'], true)) {
+                if (strtoupper(trim((string) ($m['impact'] ?? ''))) === 'NO-IMPACT') {
+                    continue;
+                }
+                if (self::isCircuitMaintenanceActive($m, $nowTs)) {
                     $maintenance = trim((string) ($m['name'] ?? $m['description'] ?? 'Active Maintenance'));
                     break;
                 }
@@ -1527,8 +1529,12 @@ final class NautobotDataService
 
         $consolePorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid)) : [];
         $powerPorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid)) : [];
-        $contacts = $enableContacts ? $this->fetchContacts($nb) : [];
-        $images = $enableRackPhotos ? $this->fetchImages($nb) : [];
+        $contactsMeta = $enableContacts ? $this->fetchContactsWithMeta($nb) : ['items' => [], 'complete' => true];
+        $contacts = $contactsMeta['items'];
+        $contactsIncomplete = ! $contactsMeta['complete'];
+        $imagesMeta = $enableRackPhotos ? $this->fetchImagesWithMeta($nb) : ['items' => [], 'complete' => true];
+        $images = $imagesMeta['items'];
+        $imagesIncomplete = ! $imagesMeta['complete'];
         $rackElevation = $enableRackPhotos ? $this->fetchRackElevation($nb, $baseUrl) : null;
         $notesAndChanges = $enableNotesChanges ? $this->fetchNotesAndChanges($deviceUuid) : ['notes' => [], 'changes' => []];
         $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
@@ -1602,7 +1608,9 @@ final class NautobotDataService
             'consolePorts' => $consolePorts,
             'powerPorts' => $powerPorts,
             'contacts' => $contacts,
+            'contactsIncomplete' => $contactsIncomplete,
             'images' => $images,
+            'imagesIncomplete' => $imagesIncomplete,
             'rackElevation' => $rackElevation,
             'notes' => $notesAndChanges['notes'],
             'changes' => $notesAndChanges['changes'],
@@ -1953,6 +1961,7 @@ GQL;
         // The app registers `/maintenance/` and `/circuitimpact/` (CircuitMaintenance has no `circuits` field).
         $maintenances = [];
         $seenMaint = [];
+        $maintComplete = true;
         foreach (array_unique($circuitIds) as $cUuid) {
             $impRes = $this->client->listEndpoint('/api/plugins/circuit-maintenance/circuitimpact/', [
                 'circuit' => $cUuid,
@@ -1960,9 +1969,15 @@ GQL;
                 'limit' => 25,
             ]);
             if (! $impRes['available']) {
+                // HTTP 404 means the Circuit Maintenance app is not installed — stop immediately instead of asking per circuit.
+                if (($impRes['error_type'] ?? '') === 'not_found') {
+                    break;
+                }
+                $maintComplete = false;
                 continue;
             }
             foreach ($impRes['items'] as $imp) {
+                $impact = trim((string) ($imp['impact'] ?? ''));
                 $mObj = is_array($imp['maintenance'] ?? null) ? $imp['maintenance'] : null;
                 $mId = $mObj !== null ? trim((string) ($mObj['id'] ?? '')) : trim((string) ($imp['maintenance'] ?? ''));
                 if ($mObj === null && $mId !== '') {
@@ -1989,22 +2004,50 @@ GQL;
                     'start_time' => (string) ($mObj['start_time'] ?? ''),
                     'end_time' => (string) ($mObj['end_time'] ?? ''),
                     'description' => (string) ($mObj['description'] ?? ''),
+                    'impact' => $impact,
+                    'active' => self::isCircuitMaintenanceActive($mObj),
                 ];
             }
         }
 
-        return ['enabled' => true, 'complete' => $complete, 'items' => $circuits, 'maintenances' => $maintenances];
+        return ['enabled' => true, 'complete' => $complete, 'maintenances_complete' => $maintComplete, 'items' => $circuits, 'maintenances' => $maintenances];
     }
 
     /**
-     * Return true only for current or future circuit maintenances (excluding cancelled, completed, and past ones).
+     * Return true only when a circuit maintenance window is currently active.
+     * Excludes CANCELLED, COMPLETED, and RE-SCHEDULED. Missing or unreadable start/end times
+     * return false except when status is IN-PROCESS.
+     *
+     * @param array<string, mixed> $m
+     */
+    public static function isCircuitMaintenanceActive(array $m, ?int $nowTs = null): bool
+    {
+        $status = strtoupper(trim((string) ($m['status'] ?? '')));
+        if (in_array($status, ['CANCELLED', 'CANCELED', 'COMPLETED', 'RE-SCHEDULED', 'RESCHEDULED'], true)) {
+            return false;
+        }
+        $now = $nowTs ?? time();
+        $startRaw = trim((string) ($m['start_time'] ?? ''));
+        $endRaw = trim((string) ($m['end_time'] ?? ''));
+        $startTs = $startRaw !== '' ? strtotime($startRaw) : false;
+        $endTs = $endRaw !== '' ? strtotime($endRaw) : false;
+
+        if ($startTs === false || $endTs === false) {
+            return in_array($status, ['IN-PROCESS', 'IN PROCESS'], true);
+        }
+
+        return $startTs <= $now && $now <= $endTs;
+    }
+
+    /**
+     * Return true only for current or future circuit maintenances (excluding cancelled, completed, re-scheduled, and past ones).
      *
      * @param array<string, mixed> $m
      */
     public static function isCurrentOrFutureCircuitMaintenance(array $m, ?int $nowTs = null): bool
     {
         $status = strtoupper(trim((string) ($m['status'] ?? '')));
-        if (in_array($status, ['CANCELLED', 'CANCELED', 'COMPLETED'], true)) {
+        if (in_array($status, ['CANCELLED', 'CANCELED', 'COMPLETED', 'RE-SCHEDULED', 'RESCHEDULED'], true)) {
             return false;
         }
         $now = $nowTs ?? time();
@@ -5481,6 +5524,12 @@ GQL;
     /** @return list<array{name:string,role:string,scope:string,phone:string,email:string,team:string,comments:string}> */
     private function fetchContacts(array $nbDevice): array
     {
+        return $this->fetchContactsWithMeta($nbDevice)['items'];
+    }
+
+    /** @return array{items:list<array{name:string,role:string,scope:string,phone:string,email:string,team:string,comments:string}>,complete:bool} */
+    private function fetchContactsWithMeta(array $nbDevice): array
+    {
         $scopes = [
             'Device' => (string) ($nbDevice['id'] ?? ''),
             'Location' => (string) ($nbDevice['location_id'] ?? ''),
@@ -5493,6 +5542,7 @@ GQL;
         ];
         $seen = [];
         $out = [];
+        $complete = true;
         foreach ($scopes as $scope => $objId) {
             if ($objId === '') {
                 continue;
@@ -5504,6 +5554,7 @@ GQL;
                 'limit' => 25,
             ]);
             if (! $res['available']) {
+                $complete = false;
                 continue;
             }
             foreach ($res['items'] as $assoc) {
@@ -5532,11 +5583,17 @@ GQL;
             }
         }
 
-        return $out;
+        return ['items' => $out, 'complete' => $complete];
     }
 
     /** @return list<array{id:string,name:string,scope:string,proxy_url:string,nautobot_url:string}> */
     private function fetchImages(array $nbDevice): array
+    {
+        return $this->fetchImagesWithMeta($nbDevice)['items'];
+    }
+
+    /** @return array{items:list<array{id:string,name:string,scope:string,proxy_url:string,nautobot_url:string}>,complete:bool} */
+    private function fetchImagesWithMeta(array $nbDevice): array
     {
         $scopes = [
             'Device' => (string) ($nbDevice['id'] ?? ''),
@@ -5550,6 +5607,7 @@ GQL;
             'Tenant' => 'tenancy.tenant',
         ];
         $out = [];
+        $complete = true;
         foreach ($scopes as $scope => $objId) {
             if ($objId === '') {
                 continue;
@@ -5560,6 +5618,7 @@ GQL;
                 'limit' => 10,
             ]);
             if (! $res['available']) {
+                $complete = false;
                 continue;
             }
             foreach ($res['items'] as $img) {
@@ -5577,7 +5636,7 @@ GQL;
             }
         }
 
-        return $out;
+        return ['items' => $out, 'complete' => $complete];
     }
 
     /** @return array<string, mixed>|null */
@@ -6053,6 +6112,7 @@ GQL;
 
         $nbAll = [];
         $serialCounts = [];
+        $nbIpCounts = [];
         foreach ($nbDevices as $raw) {
             $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
             $locId = (string) ($norm['location_id'] ?? '');
@@ -6065,8 +6125,25 @@ GQL;
             if ($sn !== '') {
                 $serialCounts[$sn] = ($serialCounts[$sn] ?? 0) + 1;
             }
+            $ipKey = LocalDeviceResolver::canonicalIp((string) ($norm['primary_ip_clean'] ?? ''));
+            if ($ipKey !== '') {
+                $nbIpCounts[$ipKey] = ($nbIpCounts[$ipKey] ?? 0) + 1;
+            }
         }
         $dupSerials = array_keys(array_filter($serialCounts, static fn (int $c): bool => $c > 1));
+
+        $lnmsSerialCounts = [];
+        $lnmsIpCounts = [];
+        foreach ($lnmsDevices as $ld) {
+            $lsn = strtolower(trim((string) ($ld->serial ?? '')));
+            if ($lsn !== '') {
+                $lnmsSerialCounts[$lsn] = ($lnmsSerialCounts[$lsn] ?? 0) + 1;
+            }
+            $lip = LocalDeviceResolver::canonicalIp(DeviceMatcher::extractIp($ld));
+            if ($lip !== '') {
+                $lnmsIpCounts[$lip] = ($lnmsIpCounts[$lip] ?? 0) + 1;
+            }
+        }
 
         // Reuse LocalDeviceResolver + groupByDeviceId() purely via in-memory index (zero DB queries).
         $resolver = new LocalDeviceResolver($deviceBindings, $deviceMap);
@@ -6082,6 +6159,31 @@ GQL;
         foreach ($nbAll as $nb) {
             $matched = $resolver->resolveIndexed($nb['name'], $nb['id'] !== '' ? $nb['id'] : null, $lnmsIndex);
             if ($matched['ambiguous']) {
+                // Fleet audit only: disambiguate same-name devices using UNIQUE serial, then UNIQUE IP on both sides.
+                $lnmsCandidates = [];
+                foreach ($matched['candidate_ids'] as $cid) {
+                    if (isset($lnmsIndex['by_id'][$cid])) {
+                        $lnmsCandidates[] = $lnmsIndex['by_id'][$cid];
+                    }
+                }
+                $disamb = LocalDeviceResolver::disambiguateLnmsCandidatesBySerialOrIp(
+                    $nb,
+                    $lnmsCandidates,
+                    $serialCounts,
+                    $lnmsSerialCounts,
+                    $nbIpCounts,
+                    $lnmsIpCounts
+                );
+                if ($disamb !== null) {
+                    $resolvedEntries[] = [
+                        'nb' => $nb,
+                        'device' => $disamb,
+                        'device_id' => (int) ($disamb->device_id ?? 0),
+                        'matched_by' => $matched['matched_by'].'_serial_or_ip',
+                    ];
+                    continue;
+                }
+
                 $ambNbKey = $nb['id'] !== '' ? $nb['id'] : strtolower($nb['name']);
                 $ambiguousNbIds[$ambNbKey] = true;
                 foreach ($matched['candidate_ids'] as $cid) {
@@ -6118,8 +6220,27 @@ GQL;
         $grouped = LocalDeviceResolver::groupByDeviceId($resolvedEntries, $resolver->pinnedUuidMap());
 
         foreach ($grouped['ambiguous'] as $devId => $amb) {
-            $matchedLnmsIds[$devId] = true;
             $ld = $amb['device'];
+            // Reverse direction (N Nautobot -> 1 LibreNMS): disambiguate strictly by UNIQUE serial/IP on both sides.
+            $disambNb = LocalDeviceResolver::disambiguateNbCandidatesBySerialOrIp(
+                $ld,
+                $amb['records'],
+                $serialCounts,
+                $lnmsSerialCounts,
+                $nbIpCounts,
+                $lnmsIpCounts
+            );
+            if ($disambNb !== null) {
+                $grouped['unique'][$devId] = [
+                    'nb' => $disambNb,
+                    'device' => $ld,
+                    'device_id' => $devId,
+                    'matched_by' => 'serial_or_ip',
+                ];
+                continue;
+            }
+
+            $matchedLnmsIds[$devId] = true;
             $pollInfo = self::classifyLastPolled($ld->last_polled ?? null);
             $locs = [];
             foreach ($amb['records'] as $rec) {
@@ -7019,11 +7140,27 @@ GQL;
             'Hardware EoL Notices' => $hwNotices,
             'CVEs' => $cvesRes,
             'Circuit Maintenances' => $maintenances,
+            'Circuit Impacts' => $circuitImpacts,
         ] as $dsLabel => $dsRes) {
             if (! empty($dsRes['truncated'])) {
                 $truncatedDatasets[] = $dsLabel.' ('.count($dsRes['items']).' / '.($dsRes['count'] ?? count($dsRes['items'])).')';
             }
         }
+
+        // Filter upcoming/current maintenances once and sort by start_time ascending (used by overview, count, and site package).
+        $upcomingMaintenances = array_values(array_filter(
+            $maintenances['items'],
+            static fn (mixed $m): bool => is_array($m) && self::isCurrentOrFutureCircuitMaintenance($m)
+        ));
+        usort($upcomingMaintenances, static function (array $a, array $b): int {
+            $ta = strtotime(trim((string) ($a['start_time'] ?? '')));
+            $tb = strtotime(trim((string) ($b['start_time'] ?? '')));
+            $va = $ta !== false ? $ta : PHP_INT_MAX;
+            $vb = $tb !== false ? $tb : PHP_INT_MAX;
+
+            return $va <=> $vb;
+        });
+        $circuitImpactsAvailable = $maintenances['available'] ? (bool) ($circuitImpacts['available'] ?? false) : true;
 
         $normalizedDevices = [];
         $nonActiveDevices = [];
@@ -7190,7 +7327,7 @@ GQL;
                 'gc_compliance_pct' => $gcPct,
                 'hw_notices' => $hwNotices['available'] ? $hwNotices['count'] : null,
                 'cves' => $cvesRes['available'] ? $cvesRes['count'] : null,
-                'maintenances' => $maintenances['available'] ? $maintenances['count'] : null,
+                'maintenances' => $maintenances['available'] ? count($upcomingMaintenances) : null,
                 'shadow_devices' => count($audit['shadowDevices']),
                 'monitoring_gaps' => count($audit['monitoringGaps']),
                 'drift_devices' => count($audit['driftDevices']),
@@ -7203,18 +7340,28 @@ GQL;
             'devices' => $normalizedDevices,
             'circuits' => array_slice($circuitsRes['items'], 0, 25),
             'circuitHealth' => $circuitHealth,
+            'circuitImpacts' => $circuitImpacts['items'],
+            'circuitImpactsAvailable' => $circuitImpactsAvailable,
+            'maintenancesAvailable' => (bool) $maintenances['available'],
             'resilienceAudit' => $resilienceAudit,
             'firmwareCampaign' => $firmwareCampaign,
             'cveExposure' => $cveExposure,
             'cveExposureTotal' => $cveExposureMeta['total_findings'],
+            'cveP0Count' => $cveExposureMeta['p0_count'],
+            'cveP1Count' => $cveExposureMeta['p1_count'],
+            'cveWithFixCount' => $cveExposureMeta['with_fix_count'],
             'cveUnlinkedCount' => $cveExposureMeta['unlinked_cves'],
+            'cveNotAffectingCount' => $cveExposureMeta['not_affecting_cves'],
             'cveUnknownM2mCount' => $cveExposureMeta['unknown_m2m_cves'],
+            'cveDevicesWithoutSoftware' => $cveExposureMeta['devices_without_software'],
+            'cvesAvailable' => (bool) $cvesRes['available'],
+            'cvesTruncated' => ! empty($cvesRes['truncated']),
             'gcNonCompliant' => $gcNonCompliant['items'],
             'gcCategories' => $gcCategories,
             'gcTrend' => $gcTrend,
             'hwNotices' => $hwEnriched,
             'cves' => $cvesRes['items'],
-            'maintenances' => $maintenances['items'],
+            'maintenances' => $upcomingMaintenances,
             'audit' => $audit,
             'filterOptions' => [
                 'locations' => $locList,

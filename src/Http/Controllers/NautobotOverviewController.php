@@ -300,6 +300,49 @@ final class NautobotOverviewController
             static fn (array $g): bool => $siteName === '' || strcasecmp((string) ($g['location'] ?? ''), $siteName) === 0
         ));
 
+        $rawMaintenances = is_array($fleet['maintenances'] ?? null) ? $fleet['maintenances'] : [];
+        $upcomingMaintenances = array_values(array_filter(
+            $rawMaintenances,
+            static fn (mixed $m): bool => is_array($m) && NautobotDataService::isCurrentOrFutureCircuitMaintenance($m)
+        ));
+        $circuitImpactsAvailable = ! array_key_exists('circuitImpactsAvailable', $fleet) || ! empty($fleet['circuitImpactsAvailable']);
+        $circuitImpacts = is_array($fleet['circuitImpacts'] ?? null) ? $fleet['circuitImpacts'] : [];
+        $maintAllSites = false;
+
+        if ($siteName !== '') {
+            if (! $circuitImpactsAvailable) {
+                $maintAllSites = true;
+            } else {
+                $siteCircuitIds = [];
+                foreach ($circuits as $c) {
+                    $cid = trim((string) ($c['id'] ?? ''));
+                    if ($cid !== '') {
+                        $siteCircuitIds[$cid] = true;
+                    }
+                }
+                $siteMaintIds = [];
+                foreach ($circuitImpacts as $imp) {
+                    if (! is_array($imp)) {
+                        continue;
+                    }
+                    $cObj = $imp['circuit'] ?? null;
+                    $cId = is_array($cObj) ? trim((string) ($cObj['id'] ?? '')) : trim((string) $cObj);
+                    if ($cId === '' || ! isset($siteCircuitIds[$cId])) {
+                        continue;
+                    }
+                    $mObj = $imp['maintenance'] ?? null;
+                    $mId = is_array($mObj) ? trim((string) ($mObj['id'] ?? '')) : trim((string) $mObj);
+                    if ($mId !== '') {
+                        $siteMaintIds[$mId] = true;
+                    }
+                }
+                $upcomingMaintenances = array_values(array_filter(
+                    $upcomingMaintenances,
+                    static fn (array $m): bool => isset($siteMaintIds[trim((string) ($m['id'] ?? ''))])
+                ));
+            }
+        }
+
         return view('nautobot::site.package', [
             'siteName' => $siteName !== '' ? $siteName : 'All Sites',
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
@@ -308,7 +351,9 @@ final class NautobotOverviewController
             'devices' => $devices,
             'racks' => $racks,
             'circuits' => $circuits,
-            'maintenances' => is_array($fleet['maintenances'] ?? null) ? $fleet['maintenances'] : [],
+            'maintenances' => $upcomingMaintenances,
+            'maintenancesAllSites' => $maintAllSites,
+            'circuitImpactsAvailable' => $circuitImpactsAvailable,
             'hwNotices' => is_array($fleet['hwNotices'] ?? null) ? $fleet['hwNotices'] : [],
             'drift' => $drift,
             'gaps' => $gaps,

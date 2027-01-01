@@ -156,6 +156,10 @@
                             <label for="nb-gc-remediation-job">Golden Config Remediation Job <small class="text-muted">(explicit name or UUID, must also be in Allowed Jobs)</small></label>
                             <input type="text" class="form-control input-sm" id="nb-gc-remediation-job" name="golden_config_remediation_job" value="{{ $settings['golden_config_remediation_job'] ?? '' }}" placeholder="Optional — leave blank to hide the Golden Config remediation button">
                         </div>
+                        <div class="form-group">
+                            <label for="nb-cve-exploited-cf">CVE Exploited Custom Field <small class="text-muted">(boolean custom field name in Nautobot, optional)</small></label>
+                            <input type="text" class="form-control input-sm" id="nb-cve-exploited-cf" name="cve_exploited_custom_field" value="{{ $settings['cve_exploited_custom_field'] ?? '' }}" placeholder="Optional — e.g. known_exploited">
+                        </div>
                     </div>
                 </div>
 
