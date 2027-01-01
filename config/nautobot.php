@@ -96,4 +96,11 @@ return [
     // Optional Nautobot CVE custom field name indicating a known exploited vulnerability (KEV).
     // When empty, no CVE is marked as Known Exploited.
     'cve_exploited_custom_field' => (string) env('NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD', ''),
+    /*
+     * Who can view raw configuration text (Golden Config actual/intended/missing/extra diffs & config_context).
+     * Defaults to 'admin' for both new and existing installations. API tokens without a user get no config text
+     * unless api_allow_config_text is explicitly enabled.
+     */
+    'config_text_access' => (string) env('NAUTOBOT_CONFIG_TEXT_ACCESS', 'admin'),
+    'api_allow_config_text' => (bool) env('NAUTOBOT_API_ALLOW_CONFIG_TEXT', false),
 ];

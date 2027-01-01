@@ -2847,4 +2847,50 @@ ok(str_contains($migE, 'nautobot_doc_exceptions')
     && $badStillExists,
     'pr2b-e: doc/compliance migration defines 3 idempotent tables, Health warns on missing tables, README documents ./lnms migrate, and damaged JSON is kept untouched');
 
+// ---------------------------------------------------------------------------
+// PR 2b — Commit F: Configuration text access control (2.11)
+// ---------------------------------------------------------------------------
+$fSecretCtx = [
+    'found' => true,
+    'device' => ['name' => 'fw-1', 'local_config_context_data' => ['snmp' => 'S3cretCommunity']],
+    'contextInfo' => ['enabled' => true, 'config_context' => ['community' => 'S3cretCommunity'], 'dynamic_groups' => []],
+    'goldenConfig' => [
+        'enabled' => true,
+        'installed' => true,
+        'items' => [[
+            'feature' => 'SNMP',
+            'compliant' => false,
+            'actual' => 'snmp-server community S3cretCommunity',
+            'intended' => 'snmp-server community S3cretCommunity',
+            'missing' => 'snmp-server community S3cretCommunity',
+            'extra' => 'snmp-server community S3cretCommunity',
+            'diff' => '-snmp-server community S3cretCommunity',
+        ]],
+    ],
+    'gcNonCompliant' => [[
+        'actual' => 'S3cretCommunity',
+        'intended' => 'S3cretCommunity',
+        'missing' => 'S3cretCommunity',
+        'extra' => 'S3cretCommunity',
+    ]],
+];
+$hasRedactFn = method_exists(NautobotDataService::class, 'redactConfigText');
+$redactedF = $hasRedactFn ? NautobotDataService::redactConfigText($fSecretCtx) : $fSecretCtx;
+$redactedJsonF = (string) json_encode($redactedF);
+$origJsonF = (string) json_encode($fSecretCtx);
+ok($hasRedactFn
+    && ! str_contains($redactedJsonF, 'S3cretCommunity')
+    && str_contains($origJsonF, 'S3cretCommunity')
+    && ! empty($redactedF['contextInfo']['config_context_redacted'])
+    && ! empty($redactedF['goldenConfig']['items'][0]['redacted']),
+    'pr2b-f1: redactConfigText strips S3cretCommunity from config_context, local_config_context_data, actual, intended, missing, extra, diff, and gcNonCompliant without mutating cached copy');
+
+$hasCanViewCfg = method_exists(\LibreNMS\Plugins\Nautobot\Services\SettingsStore::class, 'canViewConfigText');
+ok($hasCanViewCfg
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, false) === false
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('config_text_access', 'missing') === 'admin'
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', true) === false,
+    'pr2b-f2: config_text_access defaults to admin and API token without user gets no configuration text by default');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

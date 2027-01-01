@@ -267,6 +267,58 @@ final class NautobotDataService
     }
 
     /**
+     * Server-side redaction of raw configuration text (config_context, local_config_context_data,
+     * and Golden Config actual/intended/missing/extra/diff). Never mutates the caller's cached array.
+     *
+     * @param array<string, mixed> $ctx
+     * @return array<string, mixed>
+     */
+    public static function redactConfigText(array $ctx): array
+    {
+        if (isset($ctx['device']) && is_array($ctx['device']) && array_key_exists('local_config_context_data', $ctx['device'])) {
+            $ctx['device']['local_config_context_data'] = null;
+            $ctx['device']['local_config_context_redacted'] = true;
+        }
+        if (isset($ctx['contextInfo']) && is_array($ctx['contextInfo'])) {
+            $ctx['contextInfo']['config_context'] = null;
+            $ctx['contextInfo']['config_context_redacted'] = true;
+        }
+        foreach (['goldenConfig', 'golden_config'] as $gcKey) {
+            if (! isset($ctx[$gcKey]) || ! is_array($ctx[$gcKey]) || ! isset($ctx[$gcKey]['items']) || ! is_array($ctx[$gcKey]['items'])) {
+                continue;
+            }
+            foreach ($ctx[$gcKey]['items'] as &$item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+                foreach (['actual', 'intended', 'missing', 'extra', 'diff'] as $field) {
+                    if (array_key_exists($field, $item)) {
+                        $item[$field] = '';
+                    }
+                }
+                $item['redacted'] = true;
+            }
+            unset($item);
+        }
+        if (isset($ctx['gcNonCompliant']) && is_array($ctx['gcNonCompliant'])) {
+            foreach ($ctx['gcNonCompliant'] as &$row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                foreach (['actual', 'intended', 'missing', 'extra', 'diff'] as $field) {
+                    if (array_key_exists($field, $row)) {
+                        $row[$field] = '';
+                    }
+                }
+                $row['redacted'] = true;
+            }
+            unset($row);
+        }
+
+        return $ctx;
+    }
+
+    /**
      * Pure formatter converting a device context array into a standardized alert-enrichment payload.
      *
      * @param array<string, mixed> $ctx

@@ -93,7 +93,14 @@
                     <div class="col-md-12">
                         <div class="form-group" style="margin-top:0">
                             <label style="margin-right:16px"><input type="checkbox" id="nb-verify-ssl" name="verify_ssl" value="1" {{ !empty($settings['verify_ssl']) ? 'checked' : '' }}> Verify TLS Certificate</label>
-                            <label><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (Nautobot 2.x &amp; 3.x, auto-fallback to REST)</label>
+                            <label style="margin-right:16px"><input type="checkbox" id="nb-use-graphql" name="use_graphql" value="1" {{ !empty($settings['use_graphql']) ? 'checked' : '' }}> Use GraphQL Query Mode (Nautobot 2.x &amp; 3.x, auto-fallback to REST)</label>
+                            <label style="margin-right:16px">Config text access:
+                                <select name="config_text_access" class="form-control input-sm" style="display:inline-block;width:auto;margin-left:4px">
+                                    <option value="admin" {{ ($settings['config_text_access'] ?? 'admin') === 'admin' ? 'selected' : '' }}>Admins only (default)</option>
+                                    <option value="all_viewers" {{ ($settings['config_text_access'] ?? 'admin') === 'all_viewers' ? 'selected' : '' }}>All device viewers</option>
+                                </select>
+                            </label>
+                            <label><input type="checkbox" name="api_allow_config_text" value="1" {{ !empty($settings['api_allow_config_text']) ? 'checked' : '' }}> Allow API tokens (no user) to read config text</label>
                         </div>
                     </div>
                 </div>

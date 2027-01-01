@@ -31,6 +31,9 @@ final class NautobotTab implements DeviceTab
 
         $refresh = $request->query('refresh') === '1';
         $data = app(NautobotDataService::class)->forDevice($device, $refresh);
+        if (! \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($request->user(), false)) {
+            $data = NautobotDataService::redactConfigText($data);
+        }
         // Load per-user neighbours outside the shared Nautobot cache.
         if (! empty($data['found'])) {
             $data['connectedDevices'] = app(NautobotDataService::class)->connectedDevicesForUser($device, $request->user());

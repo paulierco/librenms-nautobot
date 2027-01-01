@@ -71,6 +71,8 @@ final class SettingsStore
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
             'golden_config_remediation_job' => (string) config('nautobot.golden_config_remediation_job', ''),
             'cve_exploited_custom_field' => (string) config('nautobot.cve_exploited_custom_field', ''),
+            'config_text_access' => (string) config('nautobot.config_text_access', 'admin'),
+            'api_allow_config_text' => (bool) config('nautobot.api_allow_config_text', false),
             'servicenow_url' => (string) config('nautobot.servicenow_url', ''),
             'ai_url' => (string) config('nautobot.ai_url', ''),
             'custom_links' => (string) config('nautobot.custom_links', '[]'),
@@ -142,6 +144,7 @@ final class SettingsStore
             'write_circuits',
             'write_notes_fields',
             'write_contracts_vpn',
+            'api_allow_config_text',
         ] as $boolKey) {
             if (array_key_exists($boolKey, $stored)) {
                 $defaults[$boolKey] = (bool) $stored[$boolKey];
@@ -159,7 +162,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights', 'golden_config_remediation_job', 'cve_exploited_custom_field'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights', 'golden_config_remediation_job', 'cve_exploited_custom_field', 'config_text_access'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -229,6 +232,13 @@ final class SettingsStore
             }
             if (array_key_exists('cve_exploited_custom_field', $input)) {
                 $next['cve_exploited_custom_field'] = trim((string) $input['cve_exploited_custom_field']);
+            }
+            if (array_key_exists('config_text_access', $input)) {
+                $cta = strtolower(trim((string) $input['config_text_access']));
+                $next['config_text_access'] = in_array($cta, ['admin', 'all_viewers'], true) ? $cta : 'admin';
+            }
+            if (array_key_exists('api_allow_config_text', $input)) {
+                $next['api_allow_config_text'] = ! empty($input['api_allow_config_text']);
             }
             if (array_key_exists('servicenow_url', $input)) {
                 $next['servicenow_url'] = trim((string) $input['servicenow_url']);
@@ -469,6 +479,26 @@ final class SettingsStore
      * Check whether a LibreNMS User may view fleet-wide Nautobot data (Overview, Site Packages, CSV exports, fleet MCP tools).
      * Requires administrator or LibreNMS `global-read` (matching DevicePolicy semantics).
      */
+    /**
+     * Check whether the caller may see raw configuration text (config_context, local_config_context_data,
+     * and Golden Config actual/intended/missing/extra/diff text).
+     * Defaults to 'admin'; Bearer API tokens without a user get no config text unless api_allow_config_text is true.
+     */
+    public static function canViewConfigText(?object $user, bool $isBearer = false): bool
+    {
+        if ($isBearer && $user === null) {
+            return (bool) self::get('api_allow_config_text', false);
+        }
+        if ($user === null) {
+            return false;
+        }
+        if (self::isAdmin($user)) {
+            return true;
+        }
+
+        return strtolower(trim((string) self::get('config_text_access', 'admin'))) === 'all_viewers';
+    }
+
     public static function canViewFleet(?object $user): bool
     {
         if ($user === null) {

@@ -24,9 +24,13 @@ final class NautobotOverviewController
         abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($request->user()), 403);
 
         $refresh = $request->query('refresh') === '1';
+        $fleet = $service->fleetOverview($refresh);
+        if (! SettingsStore::canViewConfigText($request->user(), false)) {
+            $fleet = NautobotDataService::redactConfigText($fleet);
+        }
 
         return view('nautobot::overview.index', [
-            'fleet' => $service->fleetOverview($refresh),
+            'fleet' => $fleet,
             'last24Hours' => IssueHistoryStore::last24HoursSummary(),
             'eolWindow' => (int) $request->query('eol_days', 0),
             'filterLocation' => trim((string) $request->query('location', '')),
@@ -259,6 +263,9 @@ final class NautobotOverviewController
 
         $siteName = trim((string) $request->query('site', ''));
         $fleet = $service->fleetOverview(false);
+        if (! SettingsStore::canViewConfigText($request->user(), false)) {
+            $fleet = NautobotDataService::redactConfigText($fleet);
+        }
         $audit = is_array($fleet['audit'] ?? null) ? $fleet['audit'] : [];
 
         $siteScore = null;

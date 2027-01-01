@@ -372,6 +372,9 @@ final class NautobotMcpController
             Gate::authorize('view', $device);
         }
         $ctx = $service->forDevice($device, false);
+        if (! SettingsStore::canViewConfigText(request()->user(), $isBearer)) {
+            $ctx = NautobotDataService::redactConfigText($ctx);
+        }
 
         return response()->json(['ok' => true, 'result' => $projector($ctx)]);
     }
