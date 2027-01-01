@@ -20,6 +20,18 @@ final class ApiMetricsStore
     private const MAX_SAMPLES = 200;
     private const METRICS_TABLE = 'nautobot_api_metrics';
     private const SAMPLES_TABLE = 'nautobot_api_samples';
+    private const TASK_RUNS_TABLE = 'nautobot_task_runs';
+
+    /** @var array<string, array{label:string,expected_seconds:int|null}> */
+    public const SCHEDULED_TASKS = [
+        'nautobot:sync-cache' => ['label' => 'Cache warm-up', 'expected_seconds' => 3600],
+        'nautobot:record-changes' => ['label' => 'Fleet changes (24h)', 'expected_seconds' => 3600],
+        'nautobot:record-topology' => ['label' => 'Topology history', 'expected_seconds' => 3600],
+        'nautobot:sync-status' => ['label' => 'Device status mute sync', 'expected_seconds' => 3600],
+        'nautobot:sync-maintenance' => ['label' => 'Maintenance window sync', 'expected_seconds' => 300],
+        'nautobot:sync-locations' => ['label' => 'Location / GPS sync', 'expected_seconds' => 86400],
+        'nautobot:import-legacy-state' => ['label' => 'Legacy JSON import', 'expected_seconds' => null],
+    ];
 
     public static function recordRequest(int $latencyMs, bool $ok, int $status = 200, ?string $pathOverride = null): void
     {
@@ -102,6 +114,163 @@ final class ApiMetricsStore
         $state['last_sync_processed'] = $processed;
         $state['last_sync_ok'] = $ok;
         self::save($state, $pathOverride);
+    }
+
+    /** Redact tokens, Bearer credentials, and configured secrets from stored task error strings. */
+    public static function sanitizeTaskError(string $error): string
+    {
+        $clean = trim($error);
+        if ($clean === '') {
+            return '';
+        }
+        $clean = preg_replace('/\b(Token|Bearer)\s+[A-Za-z0-9._\-+=:\/]+/i', '$1 [REDACTED]', $clean) ?? $clean;
+        foreach (['token', 'write_token', 'webhook_secret', 'api_token'] as $sk) {
+            try {
+                $val = trim((string) SettingsStore::get($sk, ''));
+                if (strlen($val) >= 6) {
+                    $clean = str_replace($val, '[REDACTED]', $clean);
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return mb_substr($clean, 0, 500, 'UTF-8');
+    }
+
+    /**
+     * Record the latest execution status for a specific `nautobot:*` Artisan command.
+     *
+     * @param array{started_at?:string,finished_at?:string,ok?:bool,counts?:array<string,int|string>,error?:string} $meta
+     */
+    public static function recordTaskRun(string $task, array $meta, ?string $pathOverride = null): void
+    {
+        $task = trim($task);
+        if ($task === '') {
+            return;
+        }
+        $nowIso = gmdate('Y-m-d\TH:i:s\Z');
+        $startedAt = trim((string) ($meta['started_at'] ?? '')) ?: $nowIso;
+        $finishedAt = trim((string) ($meta['finished_at'] ?? '')) ?: $nowIso;
+        $ok = ! empty($meta['ok']);
+        $counts = is_array($meta['counts'] ?? null) ? $meta['counts'] : [];
+        $error = self::sanitizeTaskError((string) ($meta['error'] ?? ''));
+
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TASK_RUNS_TABLE)) {
+            try {
+                $prev = DB::table(self::TASK_RUNS_TABLE)->where('task', $task)->first();
+                $lastSuccess = $ok ? $finishedAt : (string) ($prev->last_success_at ?? '');
+                DB::table(self::TASK_RUNS_TABLE)->updateOrInsert(
+                    ['task' => mb_substr($task, 0, 64, 'UTF-8')],
+                    [
+                        'started_at' => mb_substr($startedAt, 0, 32, 'UTF-8'),
+                        'finished_at' => mb_substr($finishedAt, 0, 32, 'UTF-8'),
+                        'ok' => $ok ? 1 : 0,
+                        'counts_json' => (string) json_encode($counts, JSON_UNESCAPED_SLASHES),
+                        'error' => $error !== '' ? $error : null,
+                        'last_success_at' => $lastSuccess !== '' ? mb_substr($lastSuccess, 0, 32, 'UTF-8') : null,
+                    ]
+                );
+
+                return;
+            } catch (Throwable) {
+            }
+        }
+
+        $state = self::load($pathOverride);
+        $tasks = is_array($state['tasks'] ?? null) ? $state['tasks'] : [];
+        $prev = is_array($tasks[$task] ?? null) ? $tasks[$task] : [];
+        $lastSuccess = $ok ? $finishedAt : (string) ($prev['last_success_at'] ?? '');
+        $tasks[$task] = [
+            'started_at' => $startedAt,
+            'finished_at' => $finishedAt,
+            'ok' => $ok,
+            'counts' => $counts,
+            'error' => $error,
+            'last_success_at' => $lastSuccess,
+        ];
+        $state['tasks'] = $tasks;
+        self::save($state, $pathOverride);
+    }
+
+    /**
+     * Return status rows for every scheduled/known `nautobot:*` task.
+     *
+     * @return list<array{task:string,label:string,expected_seconds:int|null,state:string,state_label:string,started_at:string,finished_at:string,ok:bool,counts:array<string,mixed>,error:string,last_success_at:string}>
+     */
+    public static function taskStatuses(?int $nowTs = null, ?string $pathOverride = null): array
+    {
+        $now = $nowTs ?? time();
+        $rows = [];
+        if ($pathOverride === null && StateTableHelper::hasTable(self::TASK_RUNS_TABLE)) {
+            try {
+                foreach (DB::table(self::TASK_RUNS_TABLE)->get() as $r) {
+                    $k = (string) ($r->task ?? '');
+                    if ($k === '') {
+                        continue;
+                    }
+                    $decodedCounts = json_decode((string) ($r->counts_json ?? '{}'), true);
+                    $rows[$k] = [
+                        'started_at' => (string) ($r->started_at ?? ''),
+                        'finished_at' => (string) ($r->finished_at ?? ''),
+                        'ok' => ! empty($r->ok),
+                        'counts' => is_array($decodedCounts) ? $decodedCounts : [],
+                        'error' => (string) ($r->error ?? ''),
+                        'last_success_at' => (string) ($r->last_success_at ?? ''),
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        } else {
+            $state = self::load($pathOverride);
+            if (is_array($state['tasks'] ?? null)) {
+                $rows = $state['tasks'];
+            }
+        }
+
+        $out = [];
+        foreach (self::SCHEDULED_TASKS as $task => $meta) {
+            $r = is_array($rows[$task] ?? null) ? $rows[$task] : null;
+            $startedAt = (string) ($r['started_at'] ?? '');
+            $finishedAt = (string) ($r['finished_at'] ?? '');
+            $ok = ! empty($r['ok']);
+            $counts = is_array($r['counts'] ?? null) ? $r['counts'] : [];
+            $error = (string) ($r['error'] ?? '');
+            $lastSuccess = (string) ($r['last_success_at'] ?? '');
+            $expected = $meta['expected_seconds'];
+
+            if ($r === null || $startedAt === '') {
+                $status = 'never_run';
+                $label = 'Never run';
+            } elseif ($expected !== null && (
+                $lastSuccess === ''
+                || (($ts = strtotime($lastSuccess)) !== false && ($now - $ts) > (3 * $expected))
+            )) {
+                $status = 'stopped';
+                $label = 'Stopped';
+            } elseif (! $ok) {
+                $status = 'failed';
+                $label = 'Failed';
+            } else {
+                $status = 'ok';
+                $label = 'OK';
+            }
+
+            $out[] = [
+                'task' => $task,
+                'label' => $meta['label'],
+                'expected_seconds' => $expected,
+                'state' => $status,
+                'state_label' => $label,
+                'started_at' => $startedAt,
+                'finished_at' => $finishedAt,
+                'ok' => $ok,
+                'counts' => $counts,
+                'error' => $error,
+                'last_success_at' => $lastSuccess,
+            ];
+        }
+
+        return $out;
     }
 
     /**

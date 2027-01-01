@@ -1011,7 +1011,11 @@
                                     @endif
                                 </div>
                             </h4>
-                            @if(!$gc['installed'])
+                            @if(($gc['state'] ?? '') === 'no_permission')
+                                <p class="text-warning" style="font-size:12px;margin:0">No permission to read Golden Config compliance (HTTP 401/403).</p>
+                            @elseif(($gc['state'] ?? '') === 'failed')
+                                <p class="text-danger" style="font-size:12px;margin:0">Could not load Golden Config compliance{{ !empty($gc['truncated']) ? ' (incomplete results)' : '' }}.</p>
+                            @elseif(!$gc['installed'])
                                 <p class="text-muted" style="font-size:12px;margin:0">Install <code>nautobot-golden-config</code> in Nautobot to display per-feature configuration compliance and intended-vs-actual diffs here.</p>
                             @elseif(count($gc['items']) === 0)
                                 <p class="text-muted" style="font-size:12px;margin:0">No Golden Config compliance checks have been run for this device yet.</p>
@@ -1077,7 +1081,11 @@
                                     @endif
                                 </span>
                             </h4>
-                            @if(!$dlm['installed'])
+                            @if(($dlm['state'] ?? '') === 'no_permission')
+                                <p class="text-warning" style="font-size:12px;margin:0">No permission to read Device Lifecycle data (HTTP 401/403).</p>
+                            @elseif(($dlm['state'] ?? '') === 'failed')
+                                <p class="text-danger" style="font-size:12px;margin:0">Could not load Device Lifecycle data.</p>
+                            @elseif(!$dlm['installed'])
                                 <p class="text-muted" style="font-size:12px;margin:0">Install <code>nautobot-device-lifecycle-mgmt</code> in Nautobot to display Hardware End-of-Sale/End-of-Support notices, Support Contracts, and Software CVEs here.</p>
                             @else
                                 @if(count($dlm['hardware']) > 0)

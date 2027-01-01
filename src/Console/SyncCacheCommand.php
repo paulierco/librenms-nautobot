@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 
 use App\Models\Device;
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
@@ -28,8 +29,15 @@ final class SyncCacheCommand extends Command
 
     public function handle(NautobotClient $client, NautobotDataService $service): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured.');
+            ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
@@ -98,6 +106,11 @@ final class SyncCacheCommand extends Command
             }
 
             ApiMetricsStore::recordSync('full_cache', $warmed, $errors === 0);
+            ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
+                'started_at' => $startedAt,
+                'ok' => $errors === 0,
+                'counts' => ['warmed' => $warmed, 'errors' => $errors],
+            ]);
             $this->info("Done. Warmed {$warmed} device(s), errors: {$errors}.");
 
             return self::SUCCESS;

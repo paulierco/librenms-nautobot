@@ -122,6 +122,7 @@ $m3 = $pluginRoot.'/database/migrations/2026_12_30_000003_create_nautobot_issues
 $m4 = $pluginRoot.'/database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php';
 $m5 = $pluginRoot.'/database/migrations/2027_01_01_000005_add_history_version_and_accepted_columns.php';
 $m6 = $pluginRoot.'/database/migrations/2027_01_01_000006_add_exception_target_columns.php';
+$m7 = $pluginRoot.'/database/migrations/2027_01_01_000007_create_nautobot_task_runs_table.php';
 if (is_file($m1) && ! Schema::hasTable('nautobot_api_metrics')) {
     (require $m1)->up();
 }
@@ -136,6 +137,9 @@ if (is_file($m5)) {
 }
 if (is_file($m6)) {
     (require $m6)->up();
+}
+if (is_file($m7)) {
+    (require $m7)->up();
 }
 
 // Seed plugin row and users.
@@ -4666,7 +4670,7 @@ try {
     // alertContext uses cache first and never blocks alerting.
     Cache::forget('nautobot.circuit_breaker');
     $pr3ConnHits = 0;
-    $pr3BreakerClient = new NautobotClient('https://pr3-down.invalid', 'pr3-tok', true, 2, 1);
+    $pr3BreakerClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://pr3-down.invalid', 'pr3-tok', true, 2, 1);
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use (&$pr3ConnHits) {
         $pr3ConnHits++;
@@ -4702,7 +4706,7 @@ try {
 
     // pr3-2: Proxy next URL with different scheme/host requests configured baseUrl only (token never leaks).
     $pr3ProxyUrls = [];
-    $pr3ProxyClient = new NautobotClient('https://nb-configured.test', 'pr3-secret-tok', true, 5, 2);
+    $pr3ProxyClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-configured.test', 'pr3-secret-tok', true, 5, 2);
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use (&$pr3ProxyUrls) {
         $pr3ProxyUrls[] = $req->url();
@@ -4724,7 +4728,7 @@ try {
 
     // pr3-3: Golden Config distinguishes ok / not_installed / no_permission / failed, reads all pages,
     // and only reports compliant=true when complete.
-    $pr3GcClient = new NautobotClient('https://nb-gc.test', 'tok', true, 5, 2);
+    $pr3GcClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-gc.test', 'tok', true, 5, 2);
     $pr3GcMode = '403';
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use (&$pr3GcMode) {
@@ -4768,7 +4772,7 @@ try {
 
     // pr3-4: Port cache versioned per device, cleared by forgetDeviceCache(), stores refresh=1, and surfaces interface-list failure.
     $pr3PortObj = Port::query()->where('device_id', $d1->device_id)->first();
-    $pr3PortClient = new NautobotClient('https://nb-port.test', 'tok', true, 5, 2);
+    $pr3PortClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-port.test', 'tok', true, 5, 2);
     $pr3PortSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3PortClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3PortClient));
     $pr3PortFail = true;
     Http::swap(new \Illuminate\Http\Client\Factory());
@@ -4801,7 +4805,7 @@ try {
 
     // pr3-5: fetchContextAndGroups avoids 50 per-device HTTP calls.
     $pr3DgCalls = 0;
-    $pr3DgClient = new NautobotClient('https://nb-dg.test', 'tok', true, 5, 2);
+    $pr3DgClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-dg.test', 'tok', true, 5, 2);
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use (&$pr3DgCalls) {
         $pr3DgCalls++;
@@ -4838,7 +4842,7 @@ try {
 
     // pr3-6: fetchDeviceJobResults scans up to 5 pages and reports "in the latest N jobs".
     $pr3JobPages = 0;
-    $pr3JobClient = new NautobotClient('https://nb-jobs.test', 'tok', true, 5, 2);
+    $pr3JobClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-jobs.test', 'tok', true, 5, 2);
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use (&$pr3JobPages) {
         $pr3JobPages++;
@@ -4888,7 +4892,7 @@ try {
     );
 
     // pr3-10: createNautobotDeviceFromProposal refuses duplicate active device with same name & location.
-    $pr3ImpClient = new NautobotClient('https://nb-imp.test', 'tok', true, 5, 2);
+    $pr3ImpClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-imp.test', 'tok', true, 5, 2);
     $pr3PostHit = false;
     Http::swap(new \Illuminate\Http\Client\Factory());
     Http::fake(function (ClientRequest $req) use (&$pr3PostHit) {

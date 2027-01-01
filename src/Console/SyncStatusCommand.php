@@ -7,6 +7,8 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 use App\Models\Device;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
@@ -39,8 +41,15 @@ final class SyncStatusCommand extends Command
 
     public function handle(NautobotClient $client): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured (set NAUTOBOT_URL and NAUTOBOT_TOKEN in .env or Settings UI).');
+            ApiMetricsStore::recordTaskRun('nautobot:sync-status', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
@@ -316,6 +325,19 @@ final class SyncStatusCommand extends Command
                 $this->warn("Warning: {$trackedDev->hostname} (#{$trackedId}) has nautobot_status mute but was not matched in Nautobot inventory (deleted or renamed?). Leaving disable_notify unchanged.");
                 $missingCount++;
             }
+        }
+
+        if (! $dryRun) {
+            ApiMetricsStore::recordTaskRun('nautobot:sync-status', [
+                'started_at' => $startedAt,
+                'ok' => $skippedErrors === 0,
+                'counts' => [
+                    'muted' => $muted,
+                    'unmuted' => $unmuted,
+                    'preserved' => $preservedManual,
+                    'errors' => $skippedErrors,
+                ],
+            ]);
         }
 
         $this->info("Done. Muted: {$muted}, Unmuted: {$unmuted}, Preserved (manual/other reason): {$preservedManual}, Missing from Nautobot: {$missingCount}, Other status: {$otherStatusCount}, Skipped ambiguous: {$skippedAmbiguous}, Errors: {$skippedErrors}.");

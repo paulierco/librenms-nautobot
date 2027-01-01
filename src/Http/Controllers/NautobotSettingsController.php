@@ -29,9 +29,42 @@ final class NautobotSettingsController
     {
         $this->authorizeAdmin($request);
 
+        $current = SettingsStore::all(true);
+        $oldUrl = rtrim(trim((string) ($current['url'] ?? '')), '/');
+        $newUrl = rtrim(trim((string) $request->input('url', '')), '/');
+        $newToken = trim((string) $request->input('token', ''));
+        $originChanged = $oldUrl !== '' && $newUrl !== '' && ! NautobotClient::matchesOrigin($oldUrl, $newUrl);
+
+        if ($originChanged && $newToken === '') {
+            return redirect()
+                ->route('nautobot.settings')
+                ->with('nb_err', 'Enter an API token when changing the Nautobot URL (the saved token is never reused for a different host/scheme/port).');
+        }
+
         $saved = SettingsStore::save($request->all());
         try {
             Cache::forget('nautobot.fleet.overview');
+            if ($originChanged) {
+                $oldHash = sha1($oldUrl);
+                Cache::forget('nautobot.version.'.$oldHash);
+                Cache::forget('nautobot.apps.'.$oldHash);
+                Cache::forget('nautobot.dynamic_groups.members.'.$oldHash);
+                Cache::forget('nautobot.circuit_breaker');
+                // Bump global host cache version to invalidate all port caches immediately.
+                $hv = (int) Cache::get('nautobot.host_ver', 1);
+                Cache::put('nautobot.host_ver', $hv + 1, 86400 * 30);
+                // Clear all tracked device cache keys from the old host.
+                $knownDevIds = Cache::get('nautobot.cached_device_ids', []);
+                if (is_array($knownDevIds)) {
+                    foreach ($knownDevIds as $kid) {
+                        $kidInt = (int) $kid;
+                        if ($kidInt > 0) {
+                            Cache::forget('nautobot.device.'.$kidInt);
+                        }
+                    }
+                }
+                Cache::forget('nautobot.cached_device_ids');
+            }
         } catch (\Throwable) {
             // ignore cache driver errors
         }
@@ -156,6 +189,7 @@ final class NautobotSettingsController
             'unresolved_devices' => $unresolvedCount,
             'missing_tables' => $missingTables,
             'damaged_legacy_files' => $damagedLegacy,
+            'tasks' => ApiMetricsStore::taskStatuses(),
             'freshness_policy' => [
                 ['module' => 'Device mapping', 'recommended' => '15–60 minutes'],
                 ['module' => 'Rack information', 'recommended' => '1 hour'],

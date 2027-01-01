@@ -32,8 +32,11 @@ class NautobotClient
     private string $caBundle;
     private int $timeout;
     private int $connectTimeout;
+    private ?float $deadlineAt = null;
     private ?NautobotAdapterInterface $adapterOverride = null;
     private ?string $detectedVersion = null;
+    /** @var list<string>|null */
+    private ?array $installedApps = null;
 
     public function __construct(
         ?string $baseUrl = null,
@@ -88,6 +91,80 @@ class NautobotClient
         return $this->baseUrl;
     }
 
+    /** Set a total wall-clock budget (in seconds) for subsequent HTTP calls on this client instance. */
+    public function setBudgetSeconds(float $seconds): void
+    {
+        $this->deadlineAt = microtime(true) + max(0.5, $seconds);
+    }
+
+    /** Set or clear an explicit absolute microtime deadline. */
+    public function setDeadline(?float $deadlineAt): void
+    {
+        $this->deadlineAt = $deadlineAt;
+    }
+
+    public function getDeadline(): ?float
+    {
+        return $this->deadlineAt;
+    }
+
+    public function clearDeadline(): void
+    {
+        $this->deadlineAt = null;
+    }
+
+    public function remainingBudgetSeconds(): ?float
+    {
+        if ($this->deadlineAt === null) {
+            return null;
+        }
+
+        return max(0.0, $this->deadlineAt - microtime(true));
+    }
+
+    /** Return cached list of installed Nautobot apps from `/api/status/`, or null if unknown. @return list<string>|null */
+    public function installedApps(): ?array
+    {
+        if ($this->installedApps !== null) {
+            return $this->installedApps;
+        }
+        if (! $this->isConfigured()) {
+            return null;
+        }
+        $cacheKey = 'nautobot.apps.'.sha1($this->baseUrl);
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return $this->installedApps = array_values(array_map('strval', $cached));
+            }
+        } catch (Throwable) {
+        }
+
+        return null;
+    }
+
+    /** Classify a Nautobot fetch result into ok / not_installed / no_permission / failed. @param list<string>|null $installedApps */
+    public static function classifyFetchStatus(int $httpStatus, ?string $appName = null, ?array $installedApps = null): string
+    {
+        if ($appName !== null && $appName !== '' && $installedApps !== null) {
+            $lower = array_map('strtolower', $installedApps);
+            if (! in_array(strtolower($appName), $lower, true)) {
+                return 'not_installed';
+            }
+        }
+        if ($httpStatus >= 200 && $httpStatus < 300) {
+            return 'ok';
+        }
+        if ($httpStatus === 404) {
+            return 'not_installed';
+        }
+        if ($httpStatus === 401 || $httpStatus === 403) {
+            return 'no_permission';
+        }
+
+        return 'failed';
+    }
+
     /** Inject a specific Nautobot API version adapter (primarily for tests or explicit pinning). */
     public function setAdapter(NautobotAdapterInterface $adapter): void
     {
@@ -114,14 +191,24 @@ class NautobotClient
         }
 
         $res = $this->get('/api/status/');
-        if ($res['ok'] && is_array($res['data']) && ! empty($res['data']['nautobot-version'])) {
-            $ver = trim((string) $res['data']['nautobot-version']);
-            try {
-                Cache::put($cacheKey, $ver, 600);
-            } catch (Throwable) {
+        if ($res['ok'] && is_array($res['data'])) {
+            if (isset($res['data']['nautobot-apps']) && is_array($res['data']['nautobot-apps'])) {
+                $apps = array_values(array_map('strval', array_keys($res['data']['nautobot-apps'])));
+                $this->installedApps = $apps;
+                try {
+                    Cache::put('nautobot.apps.'.sha1($this->baseUrl), $apps, 600);
+                } catch (Throwable) {
+                }
             }
+            if (! empty($res['data']['nautobot-version'])) {
+                $ver = trim((string) $res['data']['nautobot-version']);
+                try {
+                    Cache::put($cacheKey, $ver, 600);
+                } catch (Throwable) {
+                }
 
-            return $this->detectedVersion = $ver;
+                return $this->detectedVersion = $ver;
+            }
         }
 
         return $this->detectedVersion = '3.x';
@@ -159,10 +246,17 @@ class NautobotClient
         $lastStatus = 0;
 
         for ($attempt = 0; $attempt <= self::MAX_GET_RETRIES; $attempt++) {
+            $remaining = $this->remainingBudgetSeconds();
+            if ($remaining !== null && $remaining <= 0.05) {
+                return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot request time limit exceeded.'];
+            }
+            $reqTimeout = $remaining !== null ? max(1, (int) min($this->timeout, ceil($remaining))) : $this->timeout;
+            $reqConnectTimeout = min($reqTimeout, $this->connectTimeout);
+
             $t0 = microtime(true);
             try {
-                $resp = Http::connectTimeout($this->connectTimeout)
-                    ->timeout($this->timeout)
+                $resp = Http::connectTimeout($reqConnectTimeout)
+                    ->timeout($reqTimeout)
                     ->withOptions(['verify' => $this->effectiveVerifyOption()])
                     ->withHeaders([
                         'Authorization' => 'Token '.$this->token,
@@ -183,15 +277,18 @@ class NautobotClient
                 $lastError = 'Nautobot HTTP '.$lastStatus;
                 if (self::isRetryableStatus($lastStatus) && $attempt < self::MAX_GET_RETRIES) {
                     $delayMs = self::computeRetryDelayMs($attempt, $resp->header('Retry-After'));
-                    $this->logEvent('warning', 'Transient Nautobot GET error; retrying', [
-                        'request_id' => $reqId,
-                        'path' => $path,
-                        'status' => $lastStatus,
-                        'attempt' => $attempt + 1,
-                        'delay_ms' => $delayMs,
-                    ]);
-                    usleep($delayMs * 1000);
-                    continue;
+                    $remAfter = $this->remainingBudgetSeconds();
+                    if ($remAfter === null || ($remAfter * 1000) > $delayMs + 250) {
+                        $this->logEvent('warning', 'Transient Nautobot GET error; retrying', [
+                            'request_id' => $reqId,
+                            'path' => $path,
+                            'status' => $lastStatus,
+                            'attempt' => $attempt + 1,
+                            'delay_ms' => $delayMs,
+                        ]);
+                        usleep($delayMs * 1000);
+                        continue;
+                    }
                 }
 
                 if ($lastStatus >= 500) {
@@ -205,24 +302,23 @@ class NautobotClient
                     'data' => $resp->json(),
                     'error' => $lastError,
                 ];
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                // Never retry a failed connection; open the circuit breaker immediately.
+                $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
+                $lastStatus = 0;
+                $lastError = $e->getMessage();
+                ApiMetricsStore::recordRequest($elapsedMs, false, 0);
+                $this->recordFailure($reqId, $path, 0, $lastError, true);
+
+                return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $lastError];
             } catch (Throwable $e) {
                 $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
                 $lastStatus = 0;
                 $lastError = $e->getMessage();
-                if ($attempt < self::MAX_GET_RETRIES) {
-                    $delayMs = self::computeRetryDelayMs($attempt, null);
-                    $this->logEvent('warning', 'Nautobot GET transport error; retrying', [
-                        'request_id' => $reqId,
-                        'path' => $path,
-                        'attempt' => $attempt + 1,
-                        'delay_ms' => $delayMs,
-                        'error' => $lastError,
-                    ]);
-                    usleep($delayMs * 1000);
-                    continue;
-                }
                 ApiMetricsStore::recordRequest($elapsedMs, false, 0);
-                $this->recordFailure($reqId, $path, 0, $lastError);
+                $this->recordFailure($reqId, $path, 0, $lastError, true);
+
+                return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $lastError];
             }
         }
 
@@ -318,7 +414,7 @@ class NautobotClient
         }
     }
 
-    private function recordFailure(string $reqId, string $path, int $status, string $error): void
+    private function recordFailure(string $reqId, string $path, int $status, string $error, bool $openImmediately = false): void
     {
         $this->logEvent('error', 'Nautobot API request failed', [
             'request_id' => $reqId,
@@ -332,7 +428,7 @@ class NautobotClient
         try {
             $state = Cache::get(self::CIRCUIT_KEY);
             $failures = is_array($state) ? ((int) ($state['failures'] ?? 0) + 1) : 1;
-            $openUntil = $failures >= self::CIRCUIT_FAILURE_THRESHOLD ? (time() + self::CIRCUIT_OPEN_SECONDS) : 0;
+            $openUntil = ($openImmediately || $failures >= self::CIRCUIT_FAILURE_THRESHOLD) ? (time() + self::CIRCUIT_OPEN_SECONDS) : 0;
             Cache::put(self::CIRCUIT_KEY, ['failures' => $failures, 'open_until' => $openUntil], self::CIRCUIT_OPEN_SECONDS * 2);
         } catch (Throwable) {
         }
@@ -556,14 +652,16 @@ class NautobotClient
     public function listPage(string $path, array $query = []): array
     {
         $res = $this->get($path, $query);
-        if ($res['status'] === 404) {
-            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'not_found'];
+        $httpStatus = (int) ($res['status'] ?? 0);
+        if ($httpStatus === 404) {
+            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'not_found', 'state' => 'not_installed', 'http_status' => 404];
         }
         if (! $res['ok'] || ! is_array($res['data'])) {
             $err = $res['error'] ?? 'Invalid response';
-            $errType = self::classifyHttpError((int) $res['status'], $err);
+            $errType = self::classifyHttpError($httpStatus, $err);
+            $state = self::classifyFetchStatus($httpStatus);
 
-            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => $err, 'error_type' => $errType];
+            return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => $err, 'error_type' => $errType, 'state' => $state, 'http_status' => $httpStatus];
         }
         $items = isset($res['data']['results']) && is_array($res['data']['results'])
             ? array_values(array_filter($res['data']['results'], 'is_array'))
@@ -582,6 +680,8 @@ class NautobotClient
             'truncated' => $truncated,
             'error' => null,
             'error_type' => 'none',
+            'state' => 'ok',
+            'http_status' => $httpStatus,
         ];
     }
 
@@ -624,6 +724,8 @@ class NautobotClient
                     'truncated' => false,
                     'error' => $page['error'],
                     'error_type' => $page['error_type'],
+                    'state' => $page['state'] ?? 'failed',
+                    'http_status' => $page['http_status'] ?? 0,
                 ];
 
                 return;
@@ -633,7 +735,7 @@ class NautobotClient
             $slice = count($page['items']) > $remaining ? array_slice($page['items'], 0, $remaining) : $page['items'];
             $seenItems += count($slice);
 
-            $resolvedNext = $page['next'] !== null ? $this->resolveSameOriginNext($page['next']) : null;
+            $resolvedNext = $page['next'] !== null ? $this->resolveSameOriginNext($page['next'], $path) : null;
             $hitLimit = $resolvedNext !== null && ($pageNum >= $maxPages || $seenItems >= $maxItems);
             $hitItemCap = count($slice) < count($page['items']);
 
@@ -644,6 +746,8 @@ class NautobotClient
                 'page' => $pageNum,
                 'truncated' => $hitLimit || $hitItemCap,
                 'error' => null,
+                'state' => 'ok',
+                'http_status' => $page['http_status'] ?? 200,
             ];
 
             if ($resolvedNext === null || $hitLimit || $hitItemCap) {
@@ -675,10 +779,18 @@ class NautobotClient
         foreach ($this->paginate($path, $query, $maxPages, $maxItems) as $page) {
             if (! $page['available']) {
                 if ($pages === 0) {
-                    return ['available' => false, 'items' => [], 'count' => 0, 'pages' => 0, 'truncated' => false, 'error' => $page['error'], 'error_type' => $page['error_type'] ?? 'api_error'];
+                    return [
+                        'available' => false, 'items' => [], 'count' => 0, 'pages' => 0, 'truncated' => false,
+                        'error' => $page['error'], 'error_type' => $page['error_type'] ?? 'api_error',
+                        'state' => $page['state'] ?? 'failed', 'http_status' => $page['http_status'] ?? 0,
+                    ];
                 }
                 // Partial failure mid-pagination: mark truncated & surface error.
-                return ['available' => true, 'items' => $all, 'count' => $totalCount, 'pages' => $pages, 'truncated' => true, 'error' => $page['error'], 'error_type' => $page['error_type'] ?? 'incomplete'];
+                return [
+                    'available' => true, 'items' => $all, 'count' => $totalCount, 'pages' => $pages, 'truncated' => true,
+                    'error' => $page['error'], 'error_type' => $page['error_type'] ?? 'incomplete',
+                    'state' => $page['state'] ?? 'failed', 'http_status' => $page['http_status'] ?? 0,
+                ];
             }
             $available = true;
             $pages = $page['page'];
@@ -703,16 +815,19 @@ class NautobotClient
             'truncated' => $truncated,
             'error' => null,
             'error_type' => $truncated ? 'incomplete' : 'none',
+            'state' => 'ok',
+            'http_status' => 200,
         ];
     }
 
     /**
-     * Parse a Nautobot pagination `next` URL into a same-origin path + query array
-     * (validates scheme, host, and effective port to prevent SSRF and HTTPS downgrade).
+     * Extract ONLY path and query from a Nautobot pagination `next` URL so requests behind a
+     * reverse proxy (different scheme/host) always go to the configured base URL and never leak
+     * the API token to the host inside `next`. Rejects path traversal and mismatched API paths.
      *
      * @return array{path:string,query:array<string,mixed>}|null
      */
-    public function resolveSameOriginNext(string $nextUrl): ?array
+    public function resolveSameOriginNext(string $nextUrl, string $expectedPath = ''): ?array
     {
         $nextUrl = trim($nextUrl);
         if ($nextUrl === '') {
@@ -722,12 +837,11 @@ class NautobotClient
         if (! is_array($parsed) || empty($parsed['path'])) {
             return null;
         }
-        if (! empty($parsed['host']) || ! empty($parsed['scheme'])) {
-            if (! self::matchesOrigin($this->baseUrl, $nextUrl)) {
-                return null;
-            }
-        }
         $nextPath = (string) $parsed['path'];
+        // Reject path traversal sequences.
+        if (str_contains($nextPath, '..') || str_contains(rawurldecode($nextPath), '..')) {
+            return null;
+        }
         // Strip baseUrl path prefix (e.g. '/nautobot') so subsequent get($path) does not double it.
         $basePath = rtrim((string) (parse_url($this->baseUrl, PHP_URL_PATH) ?? ''), '/');
         if ($basePath !== '' && $basePath !== '/') {
@@ -735,6 +849,14 @@ class NautobotClient
                 $nextPath = substr($nextPath, strlen($basePath));
             } elseif ($nextPath === $basePath) {
                 $nextPath = '/';
+            }
+        }
+        $nextPath = '/'.ltrim($nextPath, '/');
+        if ($expectedPath !== '') {
+            $expNorm = rtrim('/'.ltrim(trim($expectedPath), '/'), '/');
+            $gotNorm = rtrim($nextPath, '/');
+            if ($expNorm !== $gotNorm) {
+                return null;
             }
         }
         $query = [];

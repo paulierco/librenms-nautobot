@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Console;
 
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
@@ -25,10 +27,17 @@ final class RecordChangesCommand extends Command
 
     public function handle(NautobotClient $client, NautobotDataService $service): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         $dryRun = (bool) $this->option('dry-run');
 
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured.');
+            ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
@@ -55,7 +64,7 @@ final class RecordChangesCommand extends Command
         try {
             $fleet = $service->fleetOverview(true);
 
-            return $this->recordFleet($fleet, $dryRun);
+            return $this->recordFleet($fleet, $dryRun, $startedAt);
         } finally {
             SuppressionStateStore::releaseLock($lock);
         }
@@ -66,7 +75,7 @@ final class RecordChangesCommand extends Command
      *
      * @param array<string, mixed> $fleet
      */
-    public function recordFleet(array $fleet, bool $dryRun = false): int
+    public function recordFleet(array $fleet, bool $dryRun = false, ?string $startedAt = null): int
     {
         if (empty($fleet['connected']) || ! empty($fleet['error'])) {
             $err = trim((string) ($fleet['error'] ?? 'Nautobot is not connected.'));
@@ -111,6 +120,18 @@ final class RecordChangesCommand extends Command
                 ."new={$res['new']}, reopened={$res['reopened']}, still_open={$res['still_open']}, "
                 ."pending_gone={$res['pending_gone']}, no_longer_reported={$res['gone']}, pruned={$res['pruned']}."
             );
+        }
+
+        if (! $dryRun) {
+            ApiMetricsStore::recordTaskRun('nautobot:record-changes', [
+                'started_at' => $startedAt ?? gmdate('Y-m-d\TH:i:s\Z'),
+                'ok' => true,
+                'counts' => [
+                    'new' => (int) ($res['new'] ?? 0),
+                    'gone' => (int) ($res['gone'] ?? 0),
+                    'still_open' => (int) ($res['still_open'] ?? 0),
+                ],
+            ]);
         }
 
         return self::SUCCESS;

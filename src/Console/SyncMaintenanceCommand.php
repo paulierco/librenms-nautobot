@@ -8,6 +8,8 @@ use App\Models\AlertSchedule;
 use App\Models\Device;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
@@ -37,8 +39,15 @@ final class SyncMaintenanceCommand extends Command
 
     public function handle(NautobotClient $client): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured (set NAUTOBOT_URL and NAUTOBOT_TOKEN in .env).');
+            ApiMetricsStore::recordTaskRun('nautobot:sync-maintenance', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
@@ -258,6 +267,19 @@ final class SyncMaintenanceCommand extends Command
             SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_MAINTENANCE);
             $this->info("Ended [Nautobot Auto] maintenance window for device #{$deviceId}");
             $expired++;
+        }
+
+        if (! $dryRun) {
+            ApiMetricsStore::recordTaskRun('nautobot:sync-maintenance', [
+                'started_at' => $startedAt,
+                'ok' => true,
+                'counts' => [
+                    'created' => $created,
+                    'renewed' => $renewed,
+                    'ended' => $expired,
+                    'skipped_ambiguous' => $skippedAmbiguous,
+                ],
+            ]);
         }
 
         $this->info("Done. New: {$created}, Renewed: {$renewed}, Ended: {$expired}, Skipped ambiguous: {$skippedAmbiguous}.");

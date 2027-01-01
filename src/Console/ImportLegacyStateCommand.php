@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Console;
 
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore;
 use LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore;
 use LibreNMS\Plugins\Nautobot\Services\StateTableHelper;
@@ -26,6 +28,12 @@ final class ImportLegacyStateCommand extends Command
 
     public function handle(): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         StateTableHelper::resetCache();
 
         $sup = SuppressionStateStore::importLegacyJson();
@@ -55,6 +63,16 @@ final class ImportLegacyStateCommand extends Command
         }
 
         $totalFailed = $sup['failed'] + $topo['failed'] + ($docOk ? 0 : 1) + ($trendOk ? 0 : 1);
+        ApiMetricsStore::recordTaskRun('nautobot:import-legacy-state', [
+            'started_at' => $startedAt,
+            'ok' => $totalFailed === 0,
+            'counts' => [
+                'suppression_imported' => $sup['imported'],
+                'topology_events' => $topo['events_imported'],
+                'failed' => $totalFailed,
+            ],
+            'error' => $errors !== [] ? implode('; ', array_slice($errors, 0, 3)) : '',
+        ]);
 
         return $totalFailed > 0 ? self::FAILURE : self::SUCCESS;
     }

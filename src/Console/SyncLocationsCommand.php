@@ -6,6 +6,8 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 
 use App\Models\Location;
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
@@ -35,8 +37,15 @@ final class SyncLocationsCommand extends Command
 
     public function handle(NautobotClient $client): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured (set NAUTOBOT_URL and NAUTOBOT_TOKEN in .env or Settings UI).');
+            ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
@@ -243,6 +252,18 @@ final class SyncLocationsCommand extends Command
 
             $this->info("Synced {$device->hostname} -> {$locMeta['name']}{$coordStr} (override_sysLocation=1)");
             $changed++;
+        }
+
+        if (! $dryRun) {
+            ApiMetricsStore::recordTaskRun('nautobot:sync-locations', [
+                'started_at' => $startedAt,
+                'ok' => true,
+                'counts' => [
+                    'changed' => $changed,
+                    'skipped_override' => $skippedOverride,
+                    'skipped_ambiguous' => $skippedAmbiguous,
+                ],
+            ]);
         }
 
         $this->info("Done. Changed: {$changed}, Skipped override: {$skippedOverride}, Skipped ambiguous: {$skippedAmbiguous}.");

@@ -9,6 +9,7 @@ use App\Models\Link;
 use App\Models\Port;
 use DateTimeInterface;
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 use LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore;
@@ -33,6 +34,12 @@ final class RecordTopologyHistoryCommand extends Command
 
     public function handle(): int
     {
+        if (! NautobotServiceProvider::isEnabled()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         $dryRun = (bool) $this->option('dry-run');
         $lock = null;
         if (! $dryRun) {
@@ -91,12 +98,18 @@ final class RecordTopologyHistoryCommand extends Command
                         $this->line(sprintf('[dry-run] device #%d (%s, last_discovered=%s): %d active link(s)', $deviceId, (string) ($dev->hostname ?? ''), $lastDisc ?: 'never', count($links)));
                         $recorded++;
                     } else {
-                        $res = TopologyHistoryStore::recordIfDiscovered($deviceId, $links, $lastDisc);
-                        if (! empty($res['skipped'])) {
-                            $skippedUnchanged++;
-                        } else {
-                            $eventsTotal += count($res['events']);
-                            $recorded++;
+                        try {
+                            $res = TopologyHistoryStore::recordIfDiscovered($deviceId, $links, $lastDisc);
+                            if (! empty($res['skipped'])) {
+                                $skippedUnchanged++;
+                            } else {
+                                $eventsTotal += count($res['events']);
+                                $recorded++;
+                            }
+                        } catch (Throwable $e) {
+                            $failed++;
+                            $this->error(sprintf('Failed recording topology for device #%d (%s): %s — continuing.', $deviceId, (string) ($dev->hostname ?? ''), $e->getMessage()));
+                            continue;
                         }
                     }
                 }
@@ -106,6 +119,11 @@ final class RecordTopologyHistoryCommand extends Command
 
             if (! $dryRun) {
                 ApiMetricsStore::recordSync('topology_history', $recorded, $failed === 0);
+                ApiMetricsStore::recordTaskRun('nautobot:record-topology', [
+                    'started_at' => $startedAt,
+                    'ok' => $failed === 0,
+                    'counts' => ['recorded' => $recorded, 'skipped' => $skippedUnchanged, 'failed' => $failed],
+                ]);
             }
 
             $this->info(sprintf(
@@ -120,6 +138,11 @@ final class RecordTopologyHistoryCommand extends Command
         } catch (Throwable $e) {
             if (! $dryRun) {
                 ApiMetricsStore::recordSync('topology_history', 0, false);
+                ApiMetricsStore::recordTaskRun('nautobot:record-topology', [
+                    'started_at' => $startedAt,
+                    'ok' => false,
+                    'error' => $e->getMessage(),
+                ]);
             }
             $this->error('Topology snapshot failed: '.$e->getMessage());
 
