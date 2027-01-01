@@ -3541,8 +3541,8 @@ try {
     );
 
     // Item 4: sync-status still skips same-name devices even when they have unique serial numbers.
-    $syncA = Device::create(['hostname' => 's7rev.a.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN1', 'os' => 'ios', 'status' => 1, 'disable_notify' => 0]);
-    $syncB = Device::create(['hostname' => 's7rev.b.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN2', 'os' => 'ios', 'status' => 1, 'disable_notify' => 0]);
+    $syncA = Device::create(['hostname' => 's7rev.a.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN1', 'os' => 'ios', 'status' => 1, 'status_reason' => '', 'disable_notify' => 0]);
+    $syncB = Device::create(['hostname' => 's7rev.b.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN2', 'os' => 'ios', 'status' => 1, 'status_reason' => '', 'disable_notify' => 0]);
     $pr1CreatedDeviceIds[] = $syncA->device_id;
     $pr1CreatedDeviceIds[] = $syncB->device_id;
     $nbExtraDevices = [
