@@ -46,7 +46,7 @@ final class StateTableHelper
             return self::$columnCache[$key];
         }
         if (! self::hasTable($table) || ! class_exists(Schema::class)) {
-            return self::$columnCache[$key] = false;
+            return false;
         }
         try {
             return self::$columnCache[$key] = (bool) Schema::hasColumn($table, $column);

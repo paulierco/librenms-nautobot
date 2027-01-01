@@ -3713,6 +3713,7 @@ try {
     DB::table('nautobot_doc_exceptions')->delete();
 
     // Point 2: Accepted is NOT gone (3 snapshots -> accept -> 3 snapshots -> remove -> 2 snapshots).
+    \LibreNMS\Plugins\Nautobot\Services\StateTableHelper::resetCache();
     DB::table('nautobot_issues')->delete();
     DB::table('nautobot_api_metrics')->whereIn('metric_key', ['issues_last_checked_at', 'issues_history_version'])->delete();
     $mkP2Fleet = static fn (bool $accepted): array => [
