@@ -2575,4 +2575,48 @@ ok(str_contains($settingsBladeSrc, 'name="cve_exploited_custom_field"')
     && str_contains($configDocSrc, 'NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD'),
     'pr7-rev-5-doc: cve_exploited_custom_field is present in settings UI and docs/configuration.md');
 
+// ---------------------------------------------------------------------------
+// PR 2b — Commit A: PR #7 leftovers
+// ---------------------------------------------------------------------------
+
+// A2: clear match removed before reporting remaining ambiguous candidates; disjoint partition; order-independent.
+$a2NbFwd = [
+    ['id' => 'a2-nb-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'Site A'], 'serial' => 'SN1'],
+    ['id' => 'a2-nb-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'Site B'], 'serial' => ''],
+];
+$a2LnmsFwd = [
+    (object) ['device_id' => 301, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => 'SN1', 'ip' => '', 'status' => 1],
+    (object) ['device_id' => 302, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => '', 'ip' => '', 'status' => 1],
+];
+$a2ResFwd = NautobotDataService::buildFleetAudit($a2NbFwd, $a2LnmsFwd, 'https://nb.example.com');
+$a2ResRev = NautobotDataService::buildFleetAudit(array_reverse($a2NbFwd), array_reverse($a2LnmsFwd), 'https://nb.example.com');
+$a2AmbFwdIds = array_column($a2ResFwd['ambiguousDevices'] ?? [], 'device_id');
+$a2AmbRevIds = array_column($a2ResRev['ambiguousDevices'] ?? [], 'device_id');
+$a2SumFwd = ($a2ResFwd['matchedCount'] ?? -1) + count($a2ResFwd['shadowDevices'] ?? []) + count($a2ResFwd['ambiguousDevices'] ?? []);
+$a2SumRev = ($a2ResRev['matchedCount'] ?? -1) + count($a2ResRev['shadowDevices'] ?? []) + count($a2ResRev['ambiguousDevices'] ?? []);
+ok(($a2ResFwd['matchedCount'] ?? -1) === 1
+    && $a2AmbFwdIds === [302]
+    && $a2SumFwd === count($a2LnmsFwd)
+    && ($a2ResRev['matchedCount'] ?? -1) === 1
+    && $a2AmbRevIds === [302]
+    && $a2SumRev === count($a2LnmsFwd),
+    'pr2b-a2: buildFleetAudit removes clearly matched device before listing ambiguous (only sw1.b.com ambiguous), satisfies matched+missing+ambiguous=all, and is order-independent');
+
+// A1 & A3: security.blade.php wording when 0 devices have software, when some lack software, and grey text for not_affecting.
+$secSrcA = (string) file_get_contents(__DIR__.'/../resources/views/overview/security.blade.php');
+$secWarnStart = strpos($secSrcA, 'class="alert alert-warning"');
+$secNotAffPos = strpos($secSrcA, 'not running on your devices');
+$secMutedPos = strpos($secSrcA, 'class="text-muted"', $secWarnStart !== false ? $secWarnStart : 0);
+ok(str_contains($secSrcA, 'CVE exposure could not be checked')
+    && str_contains($secSrcA, 'devices that could be checked')
+    && $secWarnStart !== false && $secMutedPos !== false && $secNotAffPos !== false
+    && $secMutedPos < $secNotAffPos,
+    'pr2b-a1-a3: security.blade.php handles 0/partial devices with software and shows not_affecting as grey text outside alert-warning');
+
+// A4: MCP get_circuit_context always recalculates `active` (never trusts cached value).
+$mcpSrcA = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/NautobotMcpController.php');
+ok(! str_contains($mcpSrcA, "array_key_exists('active', \$m)")
+    && str_contains($mcpSrcA, 'NautobotDataService::isCircuitMaintenanceActive($m)'),
+    'pr2b-a4: MCP get_circuit_context always recalculates active instead of returning cached value');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

@@ -6156,6 +6156,7 @@ GQL;
         $shadowDevices = [];
         $driftDevices = [];
 
+        $pendingAmbiguous = [];
         foreach ($nbAll as $nb) {
             $matched = $resolver->resolveIndexed($nb['name'], $nb['id'] !== '' ? $nb['id'] : null, $lnmsIndex);
             if ($matched['ambiguous']) {
@@ -6184,25 +6185,10 @@ GQL;
                     continue;
                 }
 
-                $ambNbKey = $nb['id'] !== '' ? $nb['id'] : strtolower($nb['name']);
-                $ambiguousNbIds[$ambNbKey] = true;
-                foreach ($matched['candidate_ids'] as $cid) {
-                    $matchedLnmsIds[$cid] = true;
-                    $ld = $lnmsIndex['by_id'][$cid] ?? null;
-                    if ($ld !== null) {
-                        $pollInfo = self::classifyLastPolled($ld->last_polled ?? null);
-                        $ambiguousDevices[$cid] = [
-                            'device_id' => $cid,
-                            'hostname' => (string) ($ld->hostname ?? ''),
-                            'reason' => 'Two possible matches',
-                            'candidate_count' => count($matched['candidate_ids']),
-                            'locations' => $nb['location'],
-                            'last_polled' => $pollInfo['label'],
-                            'last_polled_bucket' => $pollInfo['bucket'],
-                            'issue_types' => ['ambiguous_match'],
-                        ];
-                    }
-                }
+                $pendingAmbiguous[] = [
+                    'nb' => $nb,
+                    'candidate_ids' => $matched['candidate_ids'],
+                ];
                 continue;
             }
             if ($matched['device'] === null) {
@@ -6219,6 +6205,7 @@ GQL;
 
         $grouped = LocalDeviceResolver::groupByDeviceId($resolvedEntries, $resolver->pinnedUuidMap());
 
+        $deferredGroupAmbiguous = [];
         foreach ($grouped['ambiguous'] as $devId => $amb) {
             $ld = $amb['device'];
             // Reverse direction (N Nautobot -> 1 LibreNMS): disambiguate strictly by UNIQUE serial/IP on both sides.
@@ -6239,7 +6226,21 @@ GQL;
                 ];
                 continue;
             }
+            $deferredGroupAmbiguous[$devId] = $amb;
+        }
 
+        // Track clearly matched LibreNMS device IDs FIRST so they can never also appear as ambiguous or missing.
+        $uniqueMatchedLnmsIds = [];
+        foreach ($grouped['unique'] as $devId => $entry) {
+            $uniqueMatchedLnmsIds[(int) $devId] = true;
+            $matchedLnmsIds[(int) $devId] = true;
+        }
+
+        foreach ($deferredGroupAmbiguous as $devId => $amb) {
+            if (isset($uniqueMatchedLnmsIds[$devId])) {
+                continue;
+            }
+            $ld = $amb['device'];
             $matchedLnmsIds[$devId] = true;
             $pollInfo = self::classifyLastPolled($ld->last_polled ?? null);
             $locs = [];
@@ -6265,6 +6266,41 @@ GQL;
                 'last_polled_bucket' => $pollInfo['bucket'],
                 'issue_types' => ['ambiguous_match'],
             ];
+        }
+
+        // Pass 2: remove clearly matched LibreNMS devices from pending ambiguous candidates.
+        // Never auto-match the last remaining candidate even if only one is left.
+        foreach ($pendingAmbiguous as $pend) {
+            $nb = $pend['nb'];
+            $remainingIds = [];
+            foreach ($pend['candidate_ids'] as $cid) {
+                $cid = (int) $cid;
+                if ($cid > 0 && ! isset($uniqueMatchedLnmsIds[$cid])) {
+                    $remainingIds[] = $cid;
+                }
+            }
+            $ambNbKey = $nb['id'] !== '' ? $nb['id'] : strtolower($nb['name']);
+            $ambiguousNbIds[$ambNbKey] = true;
+            foreach ($remainingIds as $cid) {
+                $matchedLnmsIds[$cid] = true;
+                if (isset($ambiguousDevices[$cid])) {
+                    continue;
+                }
+                $ld = $lnmsIndex['by_id'][$cid] ?? null;
+                if ($ld !== null) {
+                    $pollInfo = self::classifyLastPolled($ld->last_polled ?? null);
+                    $ambiguousDevices[$cid] = [
+                        'device_id' => $cid,
+                        'hostname' => (string) ($ld->hostname ?? ''),
+                        'reason' => 'Two possible matches',
+                        'candidate_count' => count($pend['candidate_ids']),
+                        'locations' => $nb['location'],
+                        'last_polled' => $pollInfo['label'],
+                        'last_polled_bucket' => $pollInfo['bucket'],
+                        'issue_types' => ['ambiguous_match'],
+                    ];
+                }
+            }
         }
 
         $matchedCount = 0;

@@ -201,9 +201,7 @@ final class NautobotMcpController
                     if (! is_array($m)) {
                         continue;
                     }
-                    $m['active'] = array_key_exists('active', $m)
-                        ? (bool) $m['active']
-                        : NautobotDataService::isCircuitMaintenanceActive($m);
+                    $m['active'] = NautobotDataService::isCircuitMaintenanceActive($m);
                     $maints[] = $m;
                 }
 
