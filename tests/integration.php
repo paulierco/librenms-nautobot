@@ -5459,7 +5459,9 @@ try {
     $r2TaskRows = array_column(\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::taskStatuses($r2Now), null, 'task');
     $r2MaintInt = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-maintenance']['expected_seconds'] ?? -1;
     $r2StatInt = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-status']['expected_seconds'] ?? -1;
-    $r2CacheInt = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-cache']['expected_seconds'] ?? 'unset';
+    $r2CacheInt = array_key_exists('expected_seconds', \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-cache'])
+        ? \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-cache']['expected_seconds']
+        : 'unset';
     // Trigger record-changes failure with 0 Nautobot devices and verify it records ok=false.
     $r2RecCmd = new \LibreNMS\Plugins\Nautobot\Console\RecordChangesCommand();
     $r2RecCmd->setOutput(new \Illuminate\Console\OutputStyle(new \Symfony\Component\Console\Input\ArrayInput([]), new \Symfony\Component\Console\Output\NullOutput()));
