@@ -62,14 +62,14 @@ final class SyncMaintenanceCommand extends Command
 
         SuppressionStateStore::setSharedAlertLockHeld(true);
         try {
-            return $this->runLocked($client);
+            return $this->runLocked($client, $startedAt);
         } finally {
             SuppressionStateStore::setSharedAlertLockHeld(false);
             SuppressionStateStore::releaseLock($lock);
         }
     }
 
-    private function runLocked(NautobotClient $client): int
+    private function runLocked(NautobotClient $client, ?string $startedAt = null): int
     {
         $hours = max(1, min(168, (int) $this->option('hours')));
         $dryRun = (bool) $this->option('dry-run');
@@ -271,7 +271,7 @@ final class SyncMaintenanceCommand extends Command
 
         if (! $dryRun) {
             ApiMetricsStore::recordTaskRun('nautobot:sync-maintenance', [
-                'started_at' => $startedAt,
+                'started_at' => $startedAt ?? gmdate('Y-m-d\TH:i:s\Z'),
                 'ok' => true,
                 'counts' => [
                     'created' => $created,

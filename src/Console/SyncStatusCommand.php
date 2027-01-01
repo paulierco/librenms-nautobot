@@ -64,14 +64,14 @@ final class SyncStatusCommand extends Command
 
         SuppressionStateStore::setSharedAlertLockHeld(true);
         try {
-            return $this->runLocked($client);
+            return $this->runLocked($client, $startedAt);
         } finally {
             SuppressionStateStore::setSharedAlertLockHeld(false);
             SuppressionStateStore::releaseLock($lock);
         }
     }
 
-    private function runLocked(NautobotClient $client): int
+    private function runLocked(NautobotClient $client, ?string $startedAt = null): int
     {
         $dryRun = (bool) $this->option('dry-run');
         $unmuteActive = (bool) $this->option('unmute-active');
@@ -329,7 +329,7 @@ final class SyncStatusCommand extends Command
 
         if (! $dryRun) {
             ApiMetricsStore::recordTaskRun('nautobot:sync-status', [
-                'started_at' => $startedAt,
+                'started_at' => $startedAt ?? gmdate('Y-m-d\TH:i:s\Z'),
                 'ok' => $skippedErrors === 0,
                 'counts' => [
                     'muted' => $muted,

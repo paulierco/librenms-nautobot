@@ -4693,6 +4693,7 @@ try {
         return Http::response([], 500);
     });
     Cache::put('nautobot.device.'.$d1->device_id, [
+        'found' => true,
         'device' => ['name' => 'sw-alpha', 'location' => 'HQ', 'rack' => 'R1', 'role' => 'Switch', 'status' => 'Active', 'ui_url' => ''],
         'goldenConfig' => ['installed' => true, 'state' => 'ok', 'compliant' => true, 'summary' => ['total' => 1, 'compliant' => 1, 'non_compliant' => 0], 'items' => []],
     ], 120);

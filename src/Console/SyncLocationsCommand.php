@@ -58,13 +58,13 @@ final class SyncLocationsCommand extends Command
         }
 
         try {
-            return $this->runLocked($client);
+            return $this->runLocked($client, $startedAt);
         } finally {
             SuppressionStateStore::releaseLock($lock);
         }
     }
 
-    private function runLocked(NautobotClient $client): int
+    private function runLocked(NautobotClient $client, ?string $startedAt = null): int
     {
         $dryRun = (bool) $this->option('dry-run');
         $force = (bool) $this->option('force');
@@ -256,7 +256,7 @@ final class SyncLocationsCommand extends Command
 
         if (! $dryRun) {
             ApiMetricsStore::recordTaskRun('nautobot:sync-locations', [
-                'started_at' => $startedAt,
+                'started_at' => $startedAt ?? gmdate('Y-m-d\TH:i:s\Z'),
                 'ok' => true,
                 'counts' => [
                     'changed' => $changed,
