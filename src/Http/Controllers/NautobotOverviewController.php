@@ -278,8 +278,10 @@ final class NautobotOverviewController
                     $lnmsExact[$lid] = ['type' => 'librenms_device', 'id' => $lid, 'name' => (string) $ld->hostname];
                 }
                 if ($lnmsExact === []) {
+                    $likeTarget = \LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver::escapeLike(strtolower($target));
+                    $escapeSql = \LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver::likeEscapeClause();
                     $shortRows = Device::query()
-                        ->whereRaw("LOWER(hostname) LIKE ? ESCAPE '\\'", [strtolower($likeTarget).'.%'])
+                        ->whereRaw("LOWER(hostname) LIKE ? {$escapeSql}", [$likeTarget.'.%'])
                         ->get(['device_id', 'hostname', 'sysName']);
                     foreach ($shortRows as $ld) {
                         $lid = (string) ((int) $ld->device_id);

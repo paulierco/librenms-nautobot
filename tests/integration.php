@@ -3880,12 +3880,14 @@ try {
     $p2Sw1->sysName = 'sw-site-a-01';
     $p2Sw1->os = 'iosxe';
     $p2Sw1->serial = 'P2SN1';
+    $p2Sw1->status_reason = '';
     $p2Sw1->save();
     $p2Sw2 = new Device();
     $p2Sw2->hostname = 'sw-site-a-peer.example.com';
     $p2Sw2->sysName = 'sw-site-a-peer';
     $p2Sw2->os = 'iosxe';
     $p2Sw2->serial = 'P2SN2';
+    $p2Sw2->status_reason = '';
     $p2Sw2->save();
     $pr1CreatedDeviceIds[] = $p2Sw1->device_id;
     $pr1CreatedDeviceIds[] = $p2Sw2->device_id;
@@ -4045,6 +4047,7 @@ try {
     $p4Lnms->sysName = 'p4-dev';
     $p4Lnms->os = 'iosxe';
     $p4Lnms->serial = '';
+    $p4Lnms->status_reason = '';
     $p4Lnms->save();
     $pr1CreatedDeviceIds[] = $p4Lnms->device_id;
     $p4Nb = [
