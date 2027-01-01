@@ -28,6 +28,8 @@ final class DocumentationScoreStore
         'compliance_information' => ['label' => 'Compliance information', 'weight' => 10],
     ];
 
+    public const CURRENT_CALC_VERSION = 2;
+
     /**
      * Compute weighted documentation completeness score from category completion percentages (0-100 or null when not measured).
      * Unmeasured categories are excluded from the total weight. If nothing is measured, overall is null.
@@ -35,11 +37,13 @@ final class DocumentationScoreStore
      * @param array<string, int|float|null> $completions Map of category key => completion % (0..100) or null
      * @param array<string, int>|null       $customWeights Optional custom weight overrides
      * @param array<string, string>         $reasons Optional short explanation per unmeasured category
-     * @return array{overall:?int,categories:list<array{key:string,label:string,weight:int,completion:?int,reason:?string}>}
+     * @param array<string, int>            $acceptedCounts Optional accepted-exception count per category
+     * @return array{overall:?int,categories:list<array{key:string,label:string,weight:int,completion:?int,reason:?string,accepted_count:int}>,measured_keys:list<string>}
      */
-    public static function computeWeightedScore(array $completions, ?array $customWeights = null, array $reasons = []): array
+    public static function computeWeightedScore(array $completions, ?array $customWeights = null, array $reasons = [], array $acceptedCounts = []): array
     {
         $rows = [];
+        $measuredKeys = [];
         $weightSum = 0;
         $weightedTotal = 0.0;
 
@@ -47,6 +51,7 @@ final class DocumentationScoreStore
             $w = ($customWeights !== null && isset($customWeights[$key]) && is_numeric($customWeights[$key]))
                 ? max(0, (int) $customWeights[$key])
                 : $meta['weight'];
+            $accCnt = max(0, (int) ($acceptedCounts[$key] ?? 0));
             $rawVal = $completions[$key] ?? null;
             if ($rawVal === null || ! is_numeric($rawVal)) {
                 $reason = trim((string) ($reasons[$key] ?? ''));
@@ -56,26 +61,31 @@ final class DocumentationScoreStore
                     'weight' => $w,
                     'completion' => null,
                     'reason' => $reason !== '' ? $reason : 'Not measured.',
+                    'accepted_count' => $accCnt,
                 ];
                 continue;
             }
             $pct = max(0, min(100, (int) round((float) $rawVal)));
+            $measuredKeys[] = $key;
             $rows[] = [
                 'key' => $key,
                 'label' => $meta['label'],
                 'weight' => $w,
                 'completion' => $pct,
                 'reason' => null,
+                'accepted_count' => $accCnt,
             ];
             $weightSum += $w;
             $weightedTotal += $pct * $w;
         }
 
+        sort($measuredKeys);
         $overall = $weightSum > 0 ? (int) round($weightedTotal / $weightSum) : null;
 
         return [
             'overall' => $overall,
             'categories' => $rows,
+            'measured_keys' => $measuredKeys,
         ];
     }
 
@@ -121,20 +131,65 @@ final class DocumentationScoreStore
         return $map[$clean] ?? null;
     }
 
-    /** Record the current month's overall documentation completeness snapshot (skipping null) and return up to 12 months. @return list<array{month:string,score:int}> */
-    public static function recordMonthlyProgress(?int $score, ?string $month = null, ?string $pathOverride = null): array
-    {
+    /**
+     * Record the current month's overall documentation completeness snapshot (skipping null) and return up to 12 months.
+     *
+     * @param list<string>|null $measuredCategories
+     * @return list<array{month:string,score:int,calc_version:int,measured_categories:list<string>,calculated_differently:bool,delta:?int}>
+     */
+    public static function recordMonthlyProgress(
+        ?int $score,
+        ?string $month = null,
+        ?string $pathOverride = null,
+        int $calcVersion = self::CURRENT_CALC_VERSION,
+        ?array $measuredCategories = null
+    ): array {
         $m = $month ?? gmdate('Y-m');
+        $catsNorm = $measuredCategories !== null ? array_values($measuredCategories) : null;
+        if ($catsNorm !== null) {
+            sort($catsNorm);
+        }
         if ($pathOverride === null && self::useDatabase(self::MONTHLY_TABLE)) {
             try {
+                $hasMetaCols = StateTableHelper::hasColumn(self::MONTHLY_TABLE, 'calc_version')
+                    && StateTableHelper::hasColumn(self::MONTHLY_TABLE, 'measured_categories');
                 if ($score !== null) {
                     $row = ['month' => $m, 'score' => max(0, min(100, $score)), 'updated_at' => gmdate('Y-m-d H:i:s')];
-                    DB::table(self::MONTHLY_TABLE)->upsert([$row], ['month'], ['score', 'updated_at']);
+                    $updateCols = ['score', 'updated_at'];
+                    if ($hasMetaCols) {
+                        $row['calc_version'] = $calcVersion;
+                        $row['measured_categories'] = $catsNorm !== null ? (string) json_encode($catsNorm) : null;
+                        $updateCols[] = 'calc_version';
+                        $updateCols[] = 'measured_categories';
+                    }
+                    DB::table(self::MONTHLY_TABLE)->upsert([$row], ['month'], $updateCols);
                 }
-                $rows = DB::table(self::MONTHLY_TABLE)->orderBy('month')->get(['month', 'score']);
+                $selectCols = $hasMetaCols ? ['month', 'score', 'calc_version', 'measured_categories'] : ['month', 'score'];
+                $rows = DB::table(self::MONTHLY_TABLE)->orderBy('month')->get($selectCols);
                 $out = [];
+                $prev = null;
                 foreach ($rows as $r) {
-                    $out[] = ['month' => (string) $r->month, 'score' => (int) $r->score];
+                    $cv = $hasMetaCols ? (int) ($r->calc_version ?? 1) : 1;
+                    $mc = [];
+                    if ($hasMetaCols && isset($r->measured_categories) && is_string($r->measured_categories) && trim($r->measured_categories) !== '') {
+                        $dec = json_decode($r->measured_categories, true);
+                        if (is_array($dec)) {
+                            $mc = array_values(array_map('strval', $dec));
+                            sort($mc);
+                        }
+                    }
+                    $diff = $prev !== null && ($prev['calc_version'] !== $cv || $prev['measured_categories'] !== $mc);
+                    $delta = ($prev !== null && ! $diff) ? ((int) $r->score - $prev['score']) : null;
+                    $entry = [
+                        'month' => (string) $r->month,
+                        'score' => (int) $r->score,
+                        'calc_version' => $cv,
+                        'measured_categories' => $mc,
+                        'calculated_differently' => $diff,
+                        'delta' => $delta,
+                    ];
+                    $out[] = $entry;
+                    $prev = $entry;
                 }
                 if (count($out) > 12) {
                     $out = array_slice($out, -12);
@@ -161,22 +216,33 @@ final class DocumentationScoreStore
         }
 
         $out = [];
+        $prevScore = null;
         foreach ($monthly as $ym => $val) {
-            $out[] = ['month' => (string) $ym, 'score' => (int) $val];
+            $iv = (int) $val;
+            $out[] = [
+                'month' => (string) $ym,
+                'score' => $iv,
+                'calc_version' => 1,
+                'measured_categories' => [],
+                'calculated_differently' => false,
+                'delta' => $prevScore !== null ? ($iv - $prevScore) : null,
+            ];
+            $prevScore = $iv;
         }
 
         return $out;
     }
 
     /**
-     * Add an accepted documentation exception (e.g. legacy unmanaged device without rack or serial).
+     * Add or update an accepted documentation exception (e.g. legacy unmanaged device without rack or serial).
      *
      * @param array<string, mixed> $input
      * @return array<string, mixed>
      */
     public static function addException(array $input, ?string $pathOverride = null): array
     {
-        $id = 'exc-'.substr(md5(uniqid('', true)), 0, 8);
+        $existingId = trim((string) ($input['id'] ?? ''));
+        $id = $existingId !== '' ? $existingId : ('exc-'.substr(md5(uniqid('', true)), 0, 8));
         $entry = [
             'id' => $id,
             'target' => trim((string) ($input['target'] ?? '')),
@@ -188,7 +254,7 @@ final class DocumentationScoreStore
         ];
 
         if ($pathOverride === null && self::useDatabase(self::EXCEPTIONS_TABLE)) {
-            DB::table(self::EXCEPTIONS_TABLE)->insert([
+            $row = [
                 'id' => $entry['id'],
                 'target' => mb_substr($entry['target'], 0, 255, 'UTF-8'),
                 'category' => mb_substr($entry['category'], 0, 128, 'UTF-8'),
@@ -196,13 +262,21 @@ final class DocumentationScoreStore
                 'owner' => mb_substr($entry['owner'], 0, 128, 'UTF-8'),
                 'expires_at' => $entry['expires_at'] !== '' ? mb_substr($entry['expires_at'], 0, 32, 'UTF-8') : null,
                 'created_at' => $entry['created_at'],
-            ]);
+            ];
+            if ($existingId !== '') {
+                DB::table(self::EXCEPTIONS_TABLE)->upsert([$row], ['id'], ['target', 'category', 'reason', 'owner', 'expires_at']);
+            } else {
+                DB::table(self::EXCEPTIONS_TABLE)->insert($row);
+            }
 
             return $entry;
         }
 
         $state = self::load($pathOverride);
         $list = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
+        if ($existingId !== '') {
+            $list = array_values(array_filter($list, static fn (array $e): bool => (string) ($e['id'] ?? '') !== $existingId));
+        }
         $list[] = $entry;
         $state['exceptions'] = $list;
         self::save($state, $pathOverride);
@@ -294,13 +368,18 @@ final class DocumentationScoreStore
         if ($status === 'expired') {
             return false;
         }
-        $exCat = strtolower(trim((string) ($exception['category'] ?? '')));
+        $exCat = array_key_exists('category_key', $exception)
+            ? $exception['category_key']
+            : self::translateLegacyCategory((string) ($exception['category'] ?? ''));
+        if (! is_string($exCat) || trim($exCat) === '') {
+            return false;
+        }
         $exTarget = strtolower(trim((string) ($exception['target'] ?? '')));
-        if ($exCat === '' || $exTarget === '') {
+        if ($exTarget === '') {
             return false;
         }
 
-        return $exCat === strtolower(trim($category))
+        return strtolower(trim($exCat)) === strtolower(trim($category))
             && $exTarget === strtolower(trim($target));
     }
 
@@ -453,10 +532,11 @@ final class DocumentationScoreStore
                     if (! is_string($ym) || ! preg_match('/\A\d{4}-\d{2}\z/', $ym) || ! is_numeric($val)) {
                         continue;
                     }
-                    DB::table(self::MONTHLY_TABLE)->updateOrInsert(
-                        ['month' => $ym],
-                        ['score' => max(0, min(100, (int) $val)), 'updated_at' => gmdate('Y-m-d H:i:s')]
-                    );
+                    DB::table(self::MONTHLY_TABLE)->insertOrIgnore([
+                        'month' => $ym,
+                        'score' => max(0, min(100, (int) $val)),
+                        'updated_at' => gmdate('Y-m-d H:i:s'),
+                    ]);
                 }
             });
             @rename($path, $path.'.migrated');
@@ -469,19 +549,15 @@ final class DocumentationScoreStore
         }
     }
 
-    /** Check whether the legacy JSON file exists and is damaged/unreadable. */
+    /** Return the legacy JSON path if it still exists (either damaged or not yet imported). */
     public static function hasDamagedLegacyFile(?string $pathOverride = null): ?string
     {
         $path = $pathOverride ?? self::defaultPath();
         if ($path === '' || ! is_file($path)) {
             return null;
         }
-        $raw = @file_get_contents($path);
-        if (! is_string($raw) || trim($raw) === '' || ! is_array(json_decode($raw, true))) {
-            return $path;
-        }
 
-        return null;
+        return $path;
     }
 
     private static function useDatabase(string $table): bool

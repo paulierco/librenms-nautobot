@@ -205,10 +205,11 @@ final class ComplianceTrendStore
                     if (! preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $day)) {
                         continue;
                     }
-                    DB::table(self::TABLE)->updateOrInsert(
-                        ['trend_date' => $day],
-                        ['pct' => max(0, min(100, (int) $pt['pct'])), 'updated_at' => gmdate('Y-m-d H:i:s')]
-                    );
+                    DB::table(self::TABLE)->insertOrIgnore([
+                        'trend_date' => $day,
+                        'pct' => max(0, min(100, (int) $pt['pct'])),
+                        'updated_at' => gmdate('Y-m-d H:i:s'),
+                    ]);
                 }
             });
             @rename($file, $file.'.migrated');
@@ -221,19 +222,15 @@ final class ComplianceTrendStore
         }
     }
 
-    /** Check whether the legacy JSON file exists and is damaged/unreadable. */
+    /** Return the legacy JSON path if it still exists (either damaged or not yet imported). */
     public static function hasDamagedLegacyFile(?string $pathOverride = null): ?string
     {
         $file = $pathOverride ?? self::storagePath();
         if ($file === null || $file === '' || ! is_file($file)) {
             return null;
         }
-        $raw = @file_get_contents($file);
-        if (! is_string($raw) || trim($raw) === '' || ! is_array(json_decode($raw, true))) {
-            return $file;
-        }
 
-        return null;
+        return $file;
     }
 
     private static function logError(string $op, string $msg): void

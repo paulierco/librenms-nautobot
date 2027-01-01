@@ -3654,6 +3654,162 @@ try {
         'checked 4 roles'
     );
     $setSaveReq(['config_text_access' => 'admin', 'api_allow_config_text' => '0']);
+
+    // ------------------------------------------------------------------
+    // PR #8 FINAL ROUND — Integration tests for points 1 to 9
+    // ------------------------------------------------------------------
+    // Point 1: Old legacy exception in DB ("Rack placement" / "Site A") hides rack_missing for Site A.
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'exc-legacy-p1',
+        'target' => 'Site A',
+        'category' => 'Rack placement',
+        'reason' => 'Old free-text exception',
+        'owner' => 'admin',
+        'expires_at' => '2099-12-31',
+        'created_at' => '2026-12-01',
+    ]);
+    $p1Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit(
+        [
+            ['id' => 'uuid-p1-a', 'name' => 'p1-sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'la', 'name' => 'Site A'], 'serial' => 'P1A', 'rack' => null],
+            ['id' => 'uuid-p1-b', 'name' => 'p1-sw2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'la', 'name' => 'Site A'], 'serial' => 'P1B', 'rack' => ['id' => 'r1', 'name' => 'R1']],
+        ],
+        [],
+        'https://nautobot.test'
+    );
+    $p1Sup = (int) ($p1Audit['reconciliationQueue']['suppressed_count'] ?? 0);
+    $p1RackItems = array_values(array_filter(
+        $p1Audit['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['issue_type'] ?? '') === 'rack_missing'
+    ));
+    $p1RackScore = $p1Audit['quality']['rack_placement'] ?? null;
+    $p1RackAcc = 0;
+    foreach ($p1Audit['docAssessment']['categories'] ?? [] as $catRow) {
+        if (($catRow['key'] ?? '') === 'rack_placement') {
+            $p1RackAcc = (int) ($catRow['accepted_count'] ?? 0);
+        }
+    }
+    $check(
+        $p1Sup >= 1 && $p1RackItems === [],
+        'pr8f-1: legacy DB exception ("Rack placement" / "Site A") hides rack_missing for Site A',
+        "suppressed={$p1Sup} remainingRack=".count($p1RackItems)
+    );
+    // Point 8: 2 devices, one without rack and accepted -> rack_placement is 100%, "1 accepted".
+    $check(
+        $p1RackScore === 100 && $p1RackAcc === 1,
+        'pr8f-8: accepted missing-rack device is excluded from rack_placement score (100%, 1 accepted)',
+        "rackScore=".json_encode($p1RackScore)." accepted={$p1RackAcc}"
+    );
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // Point 2: Accepted is NOT gone (3 snapshots -> accept -> 3 snapshots -> remove -> 2 snapshots).
+    DB::table('nautobot_issues')->delete();
+    DB::table('nautobot_api_metrics')->whereIn('metric_key', ['issues_last_checked_at', 'issues_history_version'])->delete();
+    $mkP2Fleet = static fn (bool $accepted): array => [
+        'audit' => [
+            'reconciliationQueue' => [
+                'items' => $accepted ? [] : [['issue_key' => 'rack_missing:uuid-p2', 'issue_type' => 'rack_missing', 'device' => 'p2-sw', 'device_id' => null, 'url' => '']],
+                'accepted_items' => $accepted ? [['issue_key' => 'rack_missing:uuid-p2', 'issue_type' => 'rack_missing', 'device' => 'p2-sw', 'device_id' => null, 'url' => '']] : [],
+            ],
+        ],
+    ];
+    $p2Ts = strtotime('2027-01-01 10:00:00 UTC');
+    for ($i = 0; $i < 3; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($mkP2Fleet(false), false, $p2Ts + ($i * 3600));
+    }
+    $p2Before = DB::table('nautobot_issues')->where('issue_key', 'rack_missing:uuid-p2')->first();
+    $p2SumBefore = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 7200);
+    for ($i = 3; $i < 6; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($mkP2Fleet(true), false, $p2Ts + ($i * 3600));
+    }
+    $p2During = DB::table('nautobot_issues')->where('issue_key', 'rack_missing:uuid-p2')->first();
+    $p2SumDuring = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 18000);
+    for ($i = 6; $i < 8; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($mkP2Fleet(false), false, $p2Ts + ($i * 3600));
+    }
+    $p2After = DB::table('nautobot_issues')->where('issue_key', 'rack_missing:uuid-p2')->first();
+    $p2SumAfter = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 25200);
+    $check(
+        $p2Before !== null && $p2During !== null && $p2After !== null
+        && (int) $p2During->accepted === 1 && $p2During->gone_at === null
+        && (int) $p2After->accepted === 0 && $p2After->gone_at === null
+        && $p2Before->first_seen_at === $p2After->first_seen_at
+        && $p2SumBefore['new_count'] === $p2SumDuring['new_count'] && $p2SumDuring['new_count'] === $p2SumAfter['new_count']
+        && $p2SumBefore['gone_count'] === $p2SumDuring['gone_count'] && $p2SumDuring['gone_count'] === $p2SumAfter['gone_count'],
+        'pr8f-2: accepted issue sets accepted=1 (not gone), restores accepted=0 with original first_seen_at, 0 new/gone delta',
+        "new={$p2SumBefore['new_count']}/{$p2SumDuring['new_count']}/{$p2SumAfter['new_count']} gone={$p2SumBefore['gone_count']}/{$p2SumDuring['gone_count']}/{$p2SumAfter['gone_count']}"
+    );
+
+    // Point 3: Upgrade with legacy key & missing issues_history_version -> 4 snapshots give 0 new and 0 gone.
+    DB::table('nautobot_issues')->delete();
+    DB::table('nautobot_api_metrics')->whereIn('metric_key', ['issues_last_checked_at', 'issues_history_version'])->delete();
+    DB::table('nautobot_issues')->insert([
+        ['issue_key' => 'legacy_removed_key', 'issue_type' => 'rack_missing', 'subject' => 'Old Site', 'device_id' => null, 'url' => null, 'baseline' => 1, 'accepted' => 0, 'miss_count' => 0, 'first_seen_at' => '2026-12-01 00:00:00', 'last_seen_at' => '2026-12-31 00:00:00', 'gone_at' => null],
+        ['issue_key' => 'missing_in_nautobot:901', 'issue_type' => 'missing_in_nautobot', 'subject' => 'kept-sw', 'device_id' => 901, 'url' => null, 'baseline' => 1, 'accepted' => 0, 'miss_count' => 0, 'first_seen_at' => '2026-12-01 00:00:00', 'last_seen_at' => '2026-12-31 00:00:00', 'gone_at' => null],
+    ]);
+    DB::table('nautobot_api_metrics')->insert(['metric_key' => 'issues_last_checked_at', 'int_val' => $p2Ts, 'text_val' => '2026-12-31 00:00:00', 'updated_at' => '2026-12-31 00:00:00']);
+    $p3Fleet = ['audit' => ['reconciliationQueue' => ['items' => [['issue_key' => 'missing_in_nautobot:901', 'issue_type' => 'missing_in_nautobot', 'device' => 'kept-sw', 'device_id' => 901, 'url' => '']], 'accepted_items' => []]]];
+    for ($i = 0; $i < 4; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($p3Fleet, false, $p2Ts + ($i * 3600));
+    }
+    $p3Sum = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 14400);
+    $p3OldGone = DB::table('nautobot_issues')->where('issue_key', 'legacy_removed_key')->exists();
+    $p3Kept = DB::table('nautobot_issues')->where('issue_key', 'missing_in_nautobot:901')->first();
+    $check(
+        $p3Sum['new_count'] === 0 && $p3Sum['gone_count'] === 0 && ! $p3OldGone && $p3Kept !== null && $p3Kept->first_seen_at === '2026-12-01 00:00:00',
+        'pr8f-3: upgrade version change deletes stale keys without marking gone, keeps first_seen_at, 0 new & 0 gone across 4 runs',
+        "new={$p3Sum['new_count']} gone={$p3Sum['gone_count']} oldExists=".json_encode($p3OldGone)
+    );
+
+    // Point 4: nautobot:import-legacy-state imports doc-score.json without overwriting newer DB rows.
+    DB::table('nautobot_doc_monthly')->delete();
+    DB::table('nautobot_doc_monthly')->insert(['month' => '2026-11', 'score' => 99, 'updated_at' => '2026-11-30 00:00:00', 'calc_version' => 2, 'measured_categories' => '[]']);
+    $docLegacyPath = storage_path('app/nautobot-metrics/doc-score.json');
+    @mkdir(dirname($docLegacyPath), 0750, true);
+    file_put_contents($docLegacyPath, (string) json_encode([
+        'monthly' => ['2026-10' => 55, '2026-11' => 11],
+        'exceptions' => [['id' => 'exc-leg-4', 'target' => 'Site A', 'category' => 'Rack placement', 'reason' => 'Imported', 'owner' => 'admin', 'expires_at' => '2099-01-01', 'created_at' => '2026-10-01']],
+    ]));
+    $p4Code = Artisan::call('nautobot:import-legacy-state');
+    $p4M10 = DB::table('nautobot_doc_monthly')->where('month', '2026-10')->value('score');
+    $p4M11 = DB::table('nautobot_doc_monthly')->where('month', '2026-11')->value('score');
+    $p4Exc = DB::table('nautobot_doc_exceptions')->where('id', 'exc-leg-4')->exists();
+    $p4Renamed = ! is_file($docLegacyPath) && is_file($docLegacyPath.'.migrated');
+    @unlink($docLegacyPath.'.migrated');
+    @unlink($docLegacyPath);
+    DB::table('nautobot_doc_exceptions')->where('id', 'exc-leg-4')->delete();
+    $check(
+        $p4Code === 0 && (int) $p4M10 === 55 && (int) $p4M11 === 99 && $p4Exc && $p4Renamed,
+        'pr8f-4: nautobot:import-legacy-state imports doc-score.json, renames to .migrated, and never overwrites newer monthly DB row',
+        "code={$p4Code} m10=".json_encode($p4M10).' m11='.json_encode($p4M11).' exc='.json_encode($p4Exc).' renamed='.json_encode($p4Renamed)
+    );
+
+    // Point 6: POST /plugin/nautobot/exception rejects non-existent target "Site Aa" with 422 "No device or site with this name."
+    $p6BadTarget = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'Site Aa',
+        'category' => 'rack_missing',
+        'reason' => 'Non-existent target test',
+    ]), $admin);
+    $p6Body = json_decode((string) $p6BadTarget->getContent(), true);
+    $check(
+        $p6BadTarget->getStatusCode() === 422 && str_contains((string) ($p6Body['message'] ?? ''), 'No device or site with this name'),
+        'pr8f-6: POST /plugin/nautobot/exception returns 422 "No device or site with this name." for unknown target',
+        "status={$p6BadTarget->getStatusCode()} msg=".json_encode($p6Body['message'] ?? '')
+    );
+
+    // Point 7c: Monthly score writes calc_version & measured_categories and flags calculated_differently when changed.
+    DB::table('nautobot_doc_monthly')->delete();
+    DB::table('nautobot_doc_monthly')->insert(['month' => '2026-12', 'score' => 65, 'updated_at' => '2026-12-31 00:00:00', 'calc_version' => 1, 'measured_categories' => null]);
+    $p7Hist = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress(48, '2027-01', null, 2, ['device_identity', 'rack_placement']);
+    $p7Jan = $p7Hist[count($p7Hist) - 1] ?? [];
+    $check(
+        ($p7Jan['month'] ?? '') === '2027-01'
+        && ($p7Jan['calc_version'] ?? 0) === 2
+        && ($p7Jan['calculated_differently'] ?? false) === true
+        && array_key_exists('delta', $p7Jan) && $p7Jan['delta'] === null,
+        'pr8f-7c: monthly score writes calc_version & measured_categories and marks calculated_differently with null delta',
+        json_encode($p7Jan)
+    );
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];

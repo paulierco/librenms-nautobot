@@ -131,7 +131,11 @@ final class ResilienceService
 
         $totalFindings = count($findings);
 
-        return ['findings' => array_slice($findings, 0, 50), 'total_findings' => $totalFindings];
+        return [
+            'findings' => array_slice($findings, 0, 50),
+            'all_findings' => $findings,
+            'total_findings' => $totalFindings,
+        ];
     }
 
     /**

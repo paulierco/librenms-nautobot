@@ -12,7 +12,7 @@ Run them as the `librenms` user in `/opt/librenms`. **Always try `--dry-run` fir
 | `nautobot:record-topology` | Records when neighbours appear or disappear |
 | `nautobot:record-changes` | Records newly detected and no longer reported fleet issues for the Last 24 hours card |
 | `nautobot:sync-cache` | Loads Nautobot data in advance so pages open faster |
-| `nautobot:import-legacy-state` | Retries importing files from versions before 1.27 |
+| `nautobot:import-legacy-state` | Retries importing legacy JSON state files (`owned.json`, topology history, `doc-score.json`, and `trends.json`) into SQL tables |
 
 The first three commands share these safety rules:
 

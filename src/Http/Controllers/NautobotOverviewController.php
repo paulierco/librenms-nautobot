@@ -179,8 +179,8 @@ final class NautobotOverviewController
         }
     }
 
-    /** Record an accepted documentation exception (admin only). */
-    public function addException(Request $request): JsonResponse
+    /** Record or update an accepted documentation exception (admin only). */
+    public function addException(Request $request, NautobotDataService $service): JsonResponse
     {
         abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()), 403);
 
@@ -194,8 +194,51 @@ final class NautobotOverviewController
         if ($catKey === null) {
             return response()->json(['ok' => false, 'message' => 'Unknown exception category. Please select a valid problem type from the list.'], 422);
         }
+
+        // Validate target against Nautobot sites, Nautobot devices, and LibreNMS devices.
+        $fleet = $service->fleetOverview(false);
+        if (empty($fleet['connected'])) {
+            return response()->json(['ok' => false, 'message' => 'Cannot validate target: Nautobot fleet data is unavailable.'], 503);
+        }
+        $targetLow = strtolower($target);
+        $matched = false;
+        foreach (is_array($fleet['filterOptions']['locations'] ?? null) ? $fleet['filterOptions']['locations'] : [] as $locName) {
+            if (strtolower(trim((string) $locName)) === $targetLow) {
+                $matched = true;
+                break;
+            }
+        }
+        if (! $matched) {
+            foreach (is_array($fleet['audit']['siteScores'] ?? null) ? $fleet['audit']['siteScores'] : [] as $ss) {
+                if (strtolower(trim((string) ($ss['site'] ?? ''))) === $targetLow) {
+                    $matched = true;
+                    break;
+                }
+            }
+        }
+        if (! $matched) {
+            foreach (is_array($fleet['devices'] ?? null) ? $fleet['devices'] : [] as $nbd) {
+                $n = strtolower(trim((string) ($nbd['name'] ?? '')));
+                $short = str_contains($n, '.') ? explode('.', $n, 2)[0] : $n;
+                if ($n === $targetLow || ($short !== '' && $short === $targetLow)) {
+                    $matched = true;
+                    break;
+                }
+            }
+        }
+        if (! $matched && class_exists(Device::class)) {
+            $exact = Device::query()->where('hostname', $target)->orWhere('sysName', $target)->count();
+            if ($exact === 1) {
+                $matched = true;
+            }
+        }
+        if (! $matched) {
+            return response()->json(['ok' => false, 'message' => 'No device or site with this name.'], 422);
+        }
+
         try {
             $entry = DocumentationScoreStore::addException([
+                'id' => trim((string) $request->input('id', '')),
                 'target' => $target,
                 'category' => $catKey,
                 'reason' => $reason,

@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Console;
 
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore;
+use LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore;
 use LibreNMS\Plugins\Nautobot\Services\StateTableHelper;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 use LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore;
 
 /**
- * Re-runnable command to import legacy JSON suppression (`owned.json`) and topology
- * (`device-*.json`) files into the plugin's SQL state tables.
+ * Re-runnable command to import legacy JSON suppression (`owned.json`), topology
+ * (`device-*.json`), documentation score (`doc-score.json`), and compliance trend
+ * (`trends.json`) files into the plugin's SQL state tables.
  *
  * Exits non-zero if any file failed to read, parse, import, or rename.
  */
@@ -27,6 +30,8 @@ final class ImportLegacyStateCommand extends Command
 
         $sup = SuppressionStateStore::importLegacyJson();
         $topo = TopologyHistoryStore::importLegacyJson();
+        $docOk = DocumentationScoreStore::importLegacyJson();
+        $trendOk = ComplianceTrendStore::importLegacyJson();
 
         $this->info(sprintf(
             'Suppression: imported=%d merged=%d renamed=%s failed=%d',
@@ -41,12 +46,16 @@ final class ImportLegacyStateCommand extends Command
             $topo['events_imported'],
             $topo['failed']
         ));
+        $this->info('Documentation score JSON import: '.($docOk ? 'ok' : 'failed'));
+        $this->info('Compliance trends JSON import: '.($trendOk ? 'ok' : 'failed'));
 
         $errors = array_merge($sup['errors'], $topo['errors']);
         foreach ($errors as $err) {
             $this->error($err);
         }
 
-        return ($sup['failed'] + $topo['failed']) > 0 ? self::FAILURE : self::SUCCESS;
+        $totalFailed = $sup['failed'] + $topo['failed'] + ($docOk ? 0 : 1) + ($trendOk ? 0 : 1);
+
+        return $totalFailed > 0 ? self::FAILURE : self::SUCCESS;
     }
 }

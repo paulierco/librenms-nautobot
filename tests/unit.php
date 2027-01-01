@@ -1289,6 +1289,9 @@ $qRes = NautobotDataService::buildReconciliationQueue([
     'ambiguousDevices' => [
         ['hostname' => 'core-sw01', 'candidate_count' => 2, 'locations' => 'SiteA, SiteB', 'device_id' => 10],
     ],
+    'missingRackDevices' => [
+        ['id' => 'uuid-rack-1', 'name' => 'sw-ro-unracked', 'location' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'ui_url' => 'https://nb.local/d/r1'],
+    ],
     'siteScores' => [
         ['site' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'device_count' => 10, 'rack_pct' => 80, 'ip_pct' => 100],
     ],
@@ -1793,10 +1796,10 @@ ok(isset($extractedIssues['missing_in_nautobot:53'])
     && isset($extractedIssues['duplicate_serial:52'])
     && isset($extractedIssues['serial_unavailable_snmp:52'])
     && ! isset($extractedIssues['serial_missing_in_nautobot:uuid-gap-only'])
-    && ! isset($extractedIssues['ip_missing:uuid-gap-only'])
-    && ! isset($extractedIssues['rack_missing:uuid-gap-only'])
+    && isset($extractedIssues['ip_missing:uuid-gap-only'])
+    && isset($extractedIssues['rack_missing:uuid-gap-only'])
     && ($ihAudit['monitoringGaps'][0]['id'] ?? '') === 'uuid-gap-only',
-    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys including serial_unavailable_snmp and ignores extra monitoringGap types');
+    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys including serial_unavailable_snmp and per-device rack/ip missing');
 
 $mkCur = static fn (string $k, string $t, string $s, ?int $did = null): array => [
     'issue_key' => $k, 'issue_type' => $t, 'subject' => $s, 'device_id' => $did, 'url' => $did !== null ? "/device/device={$did}/tab=nautobot/" : null,

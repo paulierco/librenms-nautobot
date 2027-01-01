@@ -29,7 +29,7 @@
             @if($damagedLegacy !== [])
                 <div class="alert alert-danger" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
                     <i class="fa fa-exclamation-circle"></i>
-                    <strong>Old data was not imported (damaged or unreadable legacy JSON file kept untouched):</strong> {{ implode(', ', $damagedLegacy) }}. Check logs and repair or retry with <code>php artisan nautobot:import-legacy-state</code>.
+                    <strong>Old data was not imported (legacy JSON file still present):</strong> {{ implode(', ', $damagedLegacy) }}. Repair if damaged or retry with <code>php artisan nautobot:import-legacy-state</code>.
                 </div>
             @endif
 
