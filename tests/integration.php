@@ -3066,6 +3066,498 @@ try {
         'pr1-rev-wh: webhook clears device cache for every candidate_id on ambiguous name match',
         'status='.$rWhAmbClear->getStatusCode().' ids='.json_encode($whAmbClearIds)
     );
+
+    // =================================================================
+    // PR 2a: Wrong Nautobot requests and false results (2.1, 2.2, 2.3, zero-device guard)
+    // =================================================================
+    echo "\n=== PR 2a: Wrong Nautobot requests and false results ===\n";
+
+    // Zero-device guard on sync-status and sync-locations (before any cleanup, even with --force).
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('nautobot_suppression_state')->insert([
+        'device_id' => 987654,
+        'manual_preexisting' => 0,
+        'reasons_json' => json_encode(['nautobot_status' => ['since' => '2026-12-01T00:00:00Z', 'status' => 'Planned', 'owned_by_status' => true]]),
+        'updated_at' => gmdate('Y-m-d H:i:s'),
+    ]);
+    $nbZeroDevices = true;
+    $exitStatZero = Artisan::call('nautobot:sync-status');
+    $outStatZero = Artisan::output();
+    $exitStatZeroForce = Artisan::call('nautobot:sync-status', ['--force' => true]);
+    $outStatZeroForce = Artisan::output();
+    $orphanStillThere = DB::table('nautobot_suppression_state')->where('device_id', 987654)->exists();
+    $exitLocZero = Artisan::call('nautobot:sync-locations');
+    $outLocZero = Artisan::output();
+    $exitLocZeroForce = Artisan::call('nautobot:sync-locations', ['--force' => true]);
+    $outLocZeroForce = Artisan::output();
+    $nbZeroDevices = false;
+    DB::table('nautobot_suppression_state')->delete();
+    $zeroMsg = 'Nautobot returned no devices. Check the token permissions. Nothing was changed.';
+    $check(
+        $exitStatZero !== 0 && str_contains($outStatZero, $zeroMsg)
+        && $exitStatZeroForce !== 0 && str_contains($outStatZeroForce, $zeroMsg)
+        && $orphanStillThere === true
+        && $exitLocZero !== 0 && str_contains($outLocZero, $zeroMsg)
+        && $exitLocZeroForce !== 0 && str_contains($outLocZeroForce, $zeroMsg),
+        'pr2a-zero-guard: sync-status and sync-locations abort on 0 Nautobot devices before any cleanup (even with --force)',
+        "stat={$exitStatZero}/{$exitStatZeroForce} orphan=".var_export($orphanStillThere, true)." loc={$exitLocZero}/{$exitLocZeroForce} outStat=".trim($outStatZero).' outLoc='.trim($outLocZero)
+    );
+
+    // 2.1 + 2.2 + 2.3: Strict Nautobot 3 mock (404 on old circuit-maintenance URL, 400 on unknown filters,
+    // M2M fields omitted unless exclude_m2m=false, dcim.rack photos, resilient multi-scope fetch).
+    $pr2aRequests = [];
+    $pr2aOldMaintHits = 0;
+    $pr2aBadFilterHits = 0;
+    $pr2aClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb3-strict.test', 'tok-pr2a', true, 5, 3);
+    $pr2aClient->setAdapter(new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
+
+    $cmM1Id = 'cm-0001';
+    $cmM2Id = 'cm-0002';
+    $cmPastId = 'cm-0003';
+    $cmCancelId = 'cm-0004';
+    $cmDoneId = 'cm-0005';
+    $circ1Id = 'circ-0001';
+    $futureStart = gmdate('Y-m-d\TH:i:s\Z', time() + 3600);
+    $futureEnd1 = gmdate('Y-m-d\TH:i:s\Z', time() + 7200);
+    $futureStart2 = gmdate('Y-m-d\TH:i:s\Z', time() + 86400);
+    $futureEnd2 = gmdate('Y-m-d\TH:i:s\Z', time() + 90000);
+    $pastStart = gmdate('Y-m-d\TH:i:s\Z', time() - 86400);
+    $pastEnd = gmdate('Y-m-d\TH:i:s\Z', time() - 3600);
+    $allMaintRows = [
+        ['id' => $cmM1Id, 'name' => 'MAINT-ACTIVE-1', 'status' => 'CONFIRMED', 'start_time' => $futureStart, 'end_time' => $futureEnd1, 'description' => 'Active 1'],
+        ['id' => $cmM2Id, 'name' => 'MAINT-UPCOMING-2', 'status' => 'IN-PROCESS', 'start_time' => $futureStart2, 'end_time' => $futureEnd2, 'description' => 'Active 2'],
+        ['id' => $cmPastId, 'name' => 'MAINT-PAST', 'status' => 'CONFIRMED', 'start_time' => $pastStart, 'end_time' => $pastEnd, 'description' => 'Past'],
+        ['id' => $cmCancelId, 'name' => 'MAINT-CANCELLED', 'status' => 'CANCELLED', 'start_time' => $futureStart, 'end_time' => $futureEnd1, 'description' => 'Cancelled'],
+        ['id' => $cmDoneId, 'name' => 'MAINT-COMPLETED', 'status' => 'COMPLETED', 'start_time' => $futureStart, 'end_time' => $futureEnd1, 'description' => 'Completed'],
+    ];
+    $allImpactRows = array_map(static fn (array $m): array => [
+        'id' => 'imp-'.$m['id'],
+        'maintenance' => $m,
+        'circuit' => ['id' => $circ1Id, 'cid' => 'ISP-CIRC-1'],
+        'impact' => 'OUTAGE',
+    ], $allMaintRows);
+
+    $pr2aMock = static function (ClientRequest $req) use (&$pr2aRequests, &$pr2aOldMaintHits, &$pr2aBadFilterHits, $allMaintRows, $allImpactRows, $circ1Id, $d1Uuid, $d1RackUuid, $d1LocUuid, $nbDeviceA): mixed {
+        $url = $req->url();
+        $host = (string) (parse_url($url, PHP_URL_HOST) ?? '');
+        if ($host !== 'nb3-strict.test' && $host !== 'nb2-strict.test') {
+            return null;
+        }
+        $path = (string) (parse_url($url, PHP_URL_PATH) ?? '');
+        parse_str((string) (parse_url($url, PHP_URL_QUERY) ?? ''), $qs);
+        $isV3 = $host === 'nb3-strict.test';
+        $hasExcludeM2mFalse = ($qs['exclude_m2m'] ?? '') === 'false';
+        $pr2aRequests[] = ['host' => $host, 'path' => $path, 'qs' => $qs];
+
+        if ($path === '/api/status/') {
+            return Http::response(['nautobot-version' => $isV3 ? '3.2.11' : '2.4.5', 'nautobot-apps' => []], 200);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/circuit-maintenance/') {
+            $pr2aOldMaintHits++;
+
+            return Http::response(['detail' => 'Not found.'], 404);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/maintenance/') {
+            return Http::response(['count' => count($allMaintRows), 'next' => null, 'results' => $allMaintRows], 200);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/circuitimpact/') {
+            return Http::response(['count' => count($allImpactRows), 'next' => null, 'results' => $allImpactRows], 200);
+        }
+        if ($path === '/api/extras/contact-associations/') {
+            if (array_key_exists('content_type', $qs)) {
+                $pr2aBadFilterHits++;
+
+                return Http::response(['content_type' => ['Unknown filter field.']], 400);
+            }
+            if (($qs['associated_object_type'] ?? '') === 'dcim.device') {
+                return Http::response(['detail' => 'simulated device contact error'], 500);
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                'id' => 'ca-loc-1',
+                'associated_object_id' => $d1LocUuid,
+                'contact' => ['name' => 'Site Owner RO', 'email' => 'owner@example.com', 'phone' => '123'],
+                'role' => ['name' => 'Site Responsible'],
+            ]]], 200);
+        }
+        if ($path === '/api/extras/image-attachments/') {
+            $ct = (string) ($qs['content_type'] ?? '');
+            if ($ct === 'dcim.device') {
+                return Http::response(['detail' => 'simulated device photo error'], 500);
+            }
+            if ($ct === 'dcim.rack') {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                    'id' => 'img-rack-1', 'name' => 'Rack Front', 'image' => "https://{$host}/media/image-attachments/rack.png",
+                ]]], 200);
+            }
+            if ($ct === 'dcim.location') {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                    'id' => 'img-loc-1', 'name' => 'Site Room', 'image' => "https://{$host}/media/image-attachments/loc.png",
+                ]]], 200);
+            }
+
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
+        if ($path === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [$nbDeviceA]], 200);
+        }
+        if ($path === '/api/dcim/locations/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ']]], 200);
+        }
+        if ($path === '/api/dcim/interfaces/') {
+            $iface = [
+                'id' => 'if-circ-1',
+                'name' => '1/1/1',
+                'cable' => [
+                    'id' => 'cab-c1',
+                    'termination_a_type' => 'dcim.interface',
+                    'termination_a_id' => 'if-circ-1',
+                    'termination_b_type' => 'circuits.circuittermination',
+                    'termination_b_id' => 'ct-1',
+                ],
+            ];
+            if (! $isV3 || $hasExcludeM2mFalse) {
+                $iface['tagged_vlans'] = [['vid' => 100]];
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [$iface]], 200);
+        }
+        if ($path === '/api/circuits/circuits/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $circ1Id, 'cid' => 'ISP-CIRC-1', 'status' => ['name' => 'Active'], 'provider' => ['name' => 'ISP1'], 'circuit_type' => ['name' => 'DIA'], 'commit_rate' => 1000000]]], 200);
+        }
+        if ($path === "/api/circuits/circuits/{$circ1Id}/") {
+            return Http::response(['id' => $circ1Id, 'cid' => 'ISP-CIRC-1', 'status' => ['name' => 'Active'], 'provider' => ['name' => 'ISP1'], 'circuit_type' => ['name' => 'DIA'], 'commit_rate' => 1000000], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'ct-1', 'term_side' => 'A', 'circuit' => ['id' => $circ1Id], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ']]]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct-1/') {
+            return Http::response(['id' => 'ct-1', 'term_side' => 'A', 'circuit' => ['id' => $circ1Id, 'cid' => 'ISP-CIRC-1']], 200);
+        }
+        if ($path === '/api/plugins/nautobot-device-lifecycle-mgmt/cve/') {
+            $row = ['id' => 'cve-1', 'name' => 'CVE-2026-9999', 'cvss' => 7.5];
+            if (! $isV3 || $hasExcludeM2mFalse) {
+                $row['affected_softwares'] = [['id' => 'sv-1', 'version' => '8.10.93.R03']];
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [$row]], 200);
+        }
+        if ($path === '/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/') {
+            $row = ['id' => 'vs-1', 'preferred' => true, 'software' => ['id' => 'sv-1', 'version' => '8.10.93.R03', 'platform' => ['name' => 'AOS8']]];
+            if (! $isV3 || $hasExcludeM2mFalse) {
+                $row['device_types'] = [['id' => 'dt-1']];
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [$row]], 200);
+        }
+        if ($path === '/api/plugins/nautobot-device-lifecycle-mgmt/contract/') {
+            $row = ['id' => 'ctr-1', 'name' => 'Contract 1'];
+            if (! $isV3 || $hasExcludeM2mFalse) {
+                $row['devices'] = [['id' => $d1Uuid]];
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [$row]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    };
+
+    // Temporarily prepend strict PR 2a handler via global Http::fake fallback? In Laravel Http::fake(),
+    // invoke service methods using a custom client subclass so existing Http::fake stub stays clean!
+    $strictSvcFactory = static function (string $host, \LibreNMS\Plugins\Nautobot\Adapters\NautobotAdapterInterface $adapter) use ($pr2aMock): \LibreNMS\Plugins\Nautobot\Services\NautobotDataService {
+        $c = new class("https://{$host}", 'tok-pr2a', $pr2aMock) extends \LibreNMS\Plugins\Nautobot\Services\NautobotClient {
+            /** @var \Closure */
+            private \Closure $handler;
+            public function __construct(string $baseUrl, string $token, \Closure $handler) {
+                parent::__construct($baseUrl, $token, true, 5, 3);
+                $this->handler = $handler;
+            }
+            public function get(string $path, array $query = []): array {
+                $qs = $query !== [] ? '?'.http_build_query($query) : '';
+                $psr = new \GuzzleHttp\Psr7\Request('GET', $this->baseUrl().'/'.ltrim($path, '/').$qs);
+                $resp = ($this->handler)(new ClientRequest($psr));
+                if ($resp === null) {
+                    return ['ok' => false, 'status' => 404, 'data' => null, 'error' => 'unmocked'];
+                }
+                if ($resp instanceof \GuzzleHttp\Promise\PromiseInterface) {
+                    $psrResp = $resp->wait();
+                    $resp = new \Illuminate\Http\Client\Response($psrResp);
+                }
+                return ['ok' => $resp->ok(), 'status' => $resp->status(), 'data' => $resp->json(), 'error' => $resp->ok() ? null : 'HTTP '.$resp->status()];
+            }
+        };
+        $c->setAdapter($adapter);
+
+        return new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($c, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($c));
+    };
+
+    $svcV3 = $strictSvcFactory('nb3-strict.test', new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
+    $rmFetchCirc = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchCircuits');
+    $rmFetchCirc->setAccessible(true);
+    $rmFetchImg = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchImages');
+    $rmFetchImg->setAccessible(true);
+    $rmFetchCon = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchContacts');
+    $rmFetchCon->setAccessible(true);
+    $rmFleet = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'loadFleetUncached');
+    $rmFleet->setAccessible(true);
+    $rmLife = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchLifecycle');
+    $rmLife->setAccessible(true);
+
+    $circV3 = $rmFetchCirc->invoke($svcV3, $d1Uuid, 'https://nb3-strict.test');
+    $maintNamesV3 = array_map(static fn (array $m): string => (string) ($m['name'] ?? ''), $circV3['maintenances'] ?? []);
+    $imgV3 = $rmFetchImg->invoke($svcV3, ['id' => $d1Uuid, 'rack_id' => $d1RackUuid, 'location_id' => $d1LocUuid]);
+    $imgScopesV3 = array_map(static fn (array $i): string => (string) ($i['scope'] ?? ''), $imgV3);
+    $conV3 = $rmFetchCon->invoke($svcV3, ['id' => $d1Uuid, 'location_id' => $d1LocUuid, 'tenant_id' => '']);
+    $lifeV3 = $rmLife->invoke($svcV3, ['id' => $d1Uuid, 'device_type_id' => 'dt-1', 'software_version_id' => 'sv-1'], 'https://nb3-strict.test');
+    $fleetV3 = $rmFleet->invoke($svcV3);
+
+    $v3DevicesHadM2m = false;
+    $v3CveHadM2m = false;
+    $v3VsHadM2m = false;
+    $v3ContractHadM2m = false;
+    $v3IfHadM2m = false;
+    foreach ($pr2aRequests as $r) {
+        if ($r['host'] !== 'nb3-strict.test') { continue; }
+        if ($r['path'] === '/api/dcim/devices/' && array_key_exists('exclude_m2m', $r['qs'])) { $v3DevicesHadM2m = true; }
+        if ($r['path'] === '/api/plugins/nautobot-device-lifecycle-mgmt/cve/' && ($r['qs']['exclude_m2m'] ?? '') === 'false') { $v3CveHadM2m = true; }
+        if ($r['path'] === '/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/' && ($r['qs']['exclude_m2m'] ?? '') === 'false') { $v3VsHadM2m = true; }
+        if ($r['path'] === '/api/plugins/nautobot-device-lifecycle-mgmt/contract/' && ($r['qs']['exclude_m2m'] ?? '') === 'false') { $v3ContractHadM2m = true; }
+        if ($r['path'] === '/api/dcim/interfaces/' && ($r['qs']['exclude_m2m'] ?? '') === 'false') { $v3IfHadM2m = true; }
+    }
+
+    $fleetMaintStr = (string) ($fleetV3['circuitHealth'][0]['maintenance'] ?? '');
+    $fleetSiteResp = (string) ($fleetV3['audit']['siteScores'][0]['responsible'] ?? '');
+
+    $check(
+        $pr2aOldMaintHits === 0
+        && in_array('MAINT-ACTIVE-1', $maintNamesV3, true)
+        && in_array('MAINT-UPCOMING-2', $maintNamesV3, true)
+        && ! in_array('MAINT-PAST', $maintNamesV3, true)
+        && ! in_array('MAINT-CANCELLED', $maintNamesV3, true)
+        && ! in_array('MAINT-COMPLETED', $maintNamesV3, true)
+        && str_contains($fleetMaintStr, 'MAINT-ACTIVE-1')
+        && str_contains($fleetMaintStr, 'MAINT-UPCOMING-2'),
+        'pr2a-2.1: circuit maintenance uses /maintenance/ + /circuitimpact/, never old URL (404), keeps all current/future and drops past/cancelled/completed',
+        "oldHits={$pr2aOldMaintHits} maintNames=".json_encode($maintNamesV3)." fleetMaint={$fleetMaintStr}"
+    );
+    $check(
+        $v3DevicesHadM2m === false
+        && $v3CveHadM2m === true
+        && $v3VsHadM2m === true
+        && $v3ContractHadM2m === true
+        && $v3IfHadM2m === true,
+        'pr2a-2.2-v3: Nautobot 3 requests add exclude_m2m=false only on cve, validated-software, contract, and interfaces (never dcim/devices)',
+        "dev={$v3DevicesHadM2m} cve={$v3CveHadM2m} vs={$v3VsHadM2m} ctr={$v3ContractHadM2m} if={$v3IfHadM2m}"
+    );
+    $check(
+        $pr2aBadFilterHits === 0
+        && $fleetSiteResp === 'Site Owner RO'
+        && in_array('Rack', $imgScopesV3, true)
+        && in_array('Location', $imgScopesV3, true)
+        && count($conV3) === 1,
+        'pr2a-2.3: site contacts use associated_object_type (no HTTP 400), fetchImages requests dcim.rack, and failed device scope does not stop remaining scopes',
+        "badFilters={$pr2aBadFilterHits} siteResp={$fleetSiteResp} imgScopes=".json_encode($imgScopesV3).' contacts='.count($conV3)
+    );
+
+    // Nautobot 2.x must NEVER send exclude_m2m on any request.
+    $pr2aRequests = [];
+    $svcV2 = $strictSvcFactory('nb2-strict.test', new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV2Adapter());
+    $rmFetchCirc->invoke($svcV2, $d1Uuid, 'https://nb2-strict.test');
+    $rmLife->invoke($svcV2, ['id' => $d1Uuid, 'device_type_id' => 'dt-1', 'software_version_id' => 'sv-1'], 'https://nb2-strict.test');
+    $rmFleet->invoke($svcV2);
+    $v2ExcludeHits = array_values(array_filter($pr2aRequests, static fn (array $r): bool => $r['host'] === 'nb2-strict.test' && array_key_exists('exclude_m2m', $r['qs'])));
+    $check(
+        $v2ExcludeHits === [],
+        'pr2a-2.2-v2: Nautobot 2.x requests never contain exclude_m2m',
+        'hits='.json_encode($v2ExcludeHits)
+    );
+
+    // ------------------------------------------------------------------
+    // PR #7 review fixes integration tests
+    // ------------------------------------------------------------------
+    // Helper factory matching $strictSvcFactory so Laravel's earlier Http::fake() wildcard cannot shadow these routes.
+    $makeMockSvc = static function (string $host, \Closure $handler): \LibreNMS\Plugins\Nautobot\Services\NautobotDataService {
+        $c = new class("https://{$host}", 'tok-pr7rev', $handler) extends \LibreNMS\Plugins\Nautobot\Services\NautobotClient {
+            /** @var \Closure */
+            private \Closure $handler;
+
+            public function __construct(string $url, string $tok, \Closure $handler)
+            {
+                parent::__construct($url, $tok, true, 5, 3);
+                $this->handler = $handler;
+            }
+
+            public function get(string $path, array $query = []): array
+            {
+                $qs = $query !== [] ? '?'.http_build_query($query) : '';
+                $psr = new \GuzzleHttp\Psr7\Request('GET', $this->baseUrl().'/'.ltrim($path, '/').$qs);
+                $resp = ($this->handler)(new ClientRequest($psr));
+                if ($resp instanceof \GuzzleHttp\Promise\PromiseInterface) {
+                    $resp = new \Illuminate\Http\Client\Response($resp->wait());
+                }
+
+                return [
+                    'ok' => $resp->ok(),
+                    'status' => $resp->status(),
+                    'data' => $resp->json(),
+                    'error' => $resp->ok() ? null : 'Nautobot HTTP '.$resp->status(),
+                ];
+            }
+        };
+        $c->setAdapter(new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter());
+
+        return new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($c, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($c));
+    };
+
+    // Item 5a: circuitimpact 404 stops after the first request (not once per circuit).
+    $ci404Hits = 0;
+    $svcCi404 = $makeMockSvc('nb-ci404.test', static function (\Illuminate\Http\Client\Request $req) use (&$ci404Hits) {
+        $path = parse_url($req->url(), PHP_URL_PATH) ?: '';
+        if ($path === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 2, 'next' => null, 'results' => [
+                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'i1', 'termination_b_type' => 'circuits.circuittermination', 'termination_b_id' => 'ct1']],
+                ['id' => 'i2', 'name' => 'Gi0/2', 'cable' => ['id' => 'c2', 'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'i2', 'termination_b_type' => 'circuits.circuittermination', 'termination_b_id' => 'ct2']],
+            ]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct1/') {
+            return Http::response(['id' => 'ct1', 'term_side' => 'A', 'circuit' => ['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct2/') {
+            return Http::response(['id' => 'ct2', 'term_side' => 'A', 'circuit' => ['id' => 'cir2', 'cid' => 'C-2', 'provider' => ['name' => 'ISP']]], 200);
+        }
+        if ($path === '/api/circuits/circuits/cir1/') {
+            return Http::response(['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']], 200);
+        }
+        if ($path === '/api/circuits/circuits/cir2/') {
+            return Http::response(['id' => 'cir2', 'cid' => 'C-2', 'provider' => ['name' => 'ISP']], 200);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/circuitimpact/') {
+            $ci404Hits++;
+
+            return Http::response(['detail' => 'Not found.'], 404);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $ci404Res = $rmFetchCirc->invoke($svcCi404, $d1Uuid, 'https://nb-ci404.test');
+    $check(
+        $ci404Hits === 1 && ($ci404Res['maintenances_complete'] ?? true) === true,
+        'pr7-rev-5a: fetchCircuits stops querying circuitimpact after first 404 (app not installed)',
+        "hits={$ci404Hits} maintComplete=".json_encode($ci404Res['maintenances_complete'] ?? null)
+    );
+
+    // Item 5b: circuitimpact 500 marks maintenances_complete = false.
+    $ci500Hits = 0;
+    $svcCi500 = $makeMockSvc('nb-ci500.test', static function (\Illuminate\Http\Client\Request $req) use (&$ci500Hits) {
+        $path = parse_url($req->url(), PHP_URL_PATH) ?: '';
+        if ($path === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [
+                ['id' => 'i1', 'name' => 'Gi0/1', 'cable' => ['id' => 'c1', 'termination_a_type' => 'dcim.interface', 'termination_a_id' => 'i1', 'termination_b_type' => 'circuits.circuittermination', 'termination_b_id' => 'ct1']],
+            ]], 200);
+        }
+        if ($path === '/api/circuits/circuit-terminations/ct1/') {
+            return Http::response(['id' => 'ct1', 'term_side' => 'A', 'circuit' => ['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']]], 200);
+        }
+        if ($path === '/api/circuits/circuits/cir1/') {
+            return Http::response(['id' => 'cir1', 'cid' => 'C-1', 'provider' => ['name' => 'ISP']], 200);
+        }
+        if ($path === '/api/plugins/circuit-maintenance/circuitimpact/') {
+            $ci500Hits++;
+
+            return Http::response(['detail' => 'Server error'], 500);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $ci500Res = $rmFetchCirc->invoke($svcCi500, $d1Uuid, 'https://nb-ci500.test');
+    $check(
+        $ci500Hits >= 1 && array_key_exists('maintenances_complete', $ci500Res) && $ci500Res['maintenances_complete'] === false,
+        'pr7-rev-5b: fetchCircuits marks maintenances_complete=false when circuitimpact returns 500',
+        "hits={$ci500Hits} maintComplete=".json_encode($ci500Res['maintenances_complete'] ?? null)
+    );
+
+    // Item 3 (view): security.blade.php must NOT say "No open CVE findings" when unknown > 0 or request failed/truncated,
+    // must show "N CVEs could not be checked" and "N devices have no software version...", and "not linked" only once.
+    $secHtmlUnknown = view('nautobot::overview.security', [
+        'isAdmin' => true,
+        'fleet' => [
+            'connected' => true,
+            'cvesAvailable' => true,
+            'cvesTruncated' => false,
+            'cveExposure' => [],
+            'cveExposureTotal' => 0,
+            'cveP0Count' => 0,
+            'cveP1Count' => 0,
+            'cveWithFixCount' => 0,
+            'cveUnlinkedCount' => 2,
+            'cveNotAffectingCount' => 3,
+            'cveUnknownM2mCount' => 7,
+            'cveDevicesWithoutSoftware' => 4,
+            'firmwareCampaign' => [],
+            'audit' => ['sparePlan' => []],
+        ],
+    ])->render();
+    $unlinkedOccurrences = substr_count($secHtmlUnknown, 'not linked to a software version');
+    $check(
+        ! str_contains($secHtmlUnknown, 'No open CVE findings')
+        && str_contains($secHtmlUnknown, '7 CVEs could not be checked')
+        && str_contains($secHtmlUnknown, '4 devices have no software version in Nautobot, so their CVEs cannot be checked')
+        && $unlinkedOccurrences === 1,
+        'pr7-rev-3-view: security.blade.php suppresses green empty message when unknown>0, shows unknown/no-sw warnings, and prints unlinked once',
+        "unlinkedCount={$unlinkedOccurrences} hasGreen=".(str_contains($secHtmlUnknown, 'No open CVE findings') ? 'yes' : 'no')
+    );
+
+    // Item 2 (view): overview calendar shows "Showing 25 of N" and "Could not load which circuits are affected".
+    $manyMaints = [];
+    for ($i = 1; $i <= 28; $i++) {
+        $manyMaints[] = ['id' => "m-{$i}", 'name' => "MAINT-{$i}", 'status' => 'CONFIRMED', 'start_time' => '2027-06-'.sprintf('%02d', min(28, $i)).'T00:00:00Z', 'end_time' => '2027-06-'.sprintf('%02d', min(28, $i)).'T02:00:00Z', 'description' => 'test'];
+    }
+    $ovHtmlMaint = view('nautobot::overview.index', [
+        'isAdmin' => true,
+        'last24Hours' => ['available' => false, 'recorded' => false],
+        'eolWindow' => 0,
+        'filterLocation' => '',
+        'filterRole' => '',
+        'filterTag' => '',
+        'fleet' => [
+            'configured' => true,
+            'connected' => true,
+            'version' => '3.0.0',
+            'baseUrl' => 'https://nb.test',
+            'counts' => ['devices' => 1, 'circuits' => 1, 'gc_compliance_pct' => null, 'drift_devices' => 0, 'hw_notices' => 0, 'maintenances' => 28],
+            'maintenances' => $manyMaints,
+            'circuitImpactsAvailable' => false,
+            'audit' => ['shadowDevices' => [], 'monitoringGaps' => [], 'driftDevices' => [], 'ambiguousDevices' => [], 'quality' => [], 'siteScores' => [], 'facets' => []],
+            'firmwareCampaign' => [],
+            'cveExposure' => [],
+            'filterOptions' => ['locations' => [], 'roles' => [], 'tags' => []],
+        ],
+    ])->render();
+    $check(
+        str_contains($ovHtmlMaint, 'Showing 25 of 28')
+        && str_contains($ovHtmlMaint, 'Could not load which circuits are affected'),
+        'pr7-rev-2-view: overview maintenance calendar shows "Showing 25 of 28" and warns when circuit impacts failed',
+        'hasShowing='.(str_contains($ovHtmlMaint, 'Showing 25 of 28') ? 'yes' : 'no').' hasImpWarn='.(str_contains($ovHtmlMaint, 'Could not load which circuits are affected') ? 'yes' : 'no')
+    );
+
+    // Item 4: sync-status still skips same-name devices even when they have unique serial numbers.
+    $syncA = Device::create(['hostname' => 's7rev.a.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN1', 'os' => 'ios', 'status' => 1, 'status_reason' => '', 'disable_notify' => 0]);
+    $syncB = Device::create(['hostname' => 's7rev.b.example.com', 'sysName' => 's7rev', 'serial' => 'S7-SN2', 'os' => 'ios', 'status' => 1, 'status_reason' => '', 'disable_notify' => 0]);
+    $pr1CreatedDeviceIds[] = $syncA->device_id;
+    $pr1CreatedDeviceIds[] = $syncB->device_id;
+    $nbExtraDevices = [
+        ['id' => '99990001-0000-4000-8000-000000000001', 'name' => 's7rev', 'serial' => 'S7-SN1', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => $d1LocUuid, 'name' => 'Site A']],
+        ['id' => '99990002-0000-4000-8000-000000000002', 'name' => 's7rev', 'serial' => 'S7-SN2', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => $d1LocUuid, 'name' => 'Site B']],
+    ];
+    Artisan::call('nautobot:sync-status');
+    $nbExtraDevices = [];
+    $syncA->refresh();
+    $syncB->refresh();
+    $check(
+        (int) $syncA->disable_notify === 0 && (int) $syncB->disable_notify === 0,
+        'pr7-rev-4d: sync-status still skips same-name devices even when serials are unique',
+        "a={$syncA->disable_notify} b={$syncB->disable_notify}"
+    );
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];

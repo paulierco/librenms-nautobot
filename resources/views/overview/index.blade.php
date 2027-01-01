@@ -105,7 +105,10 @@
                     $naGaps = (int) ($counts['monitoring_gaps'] ?? count($audit['monitoringGaps'] ?? []));
                     $naDrift = (int) ($counts['drift_devices'] ?? count($audit['driftDevices'] ?? []));
                     $naFw = count(array_filter($firmwareCampaign, static fn (array $r): bool => empty($r['approved'])));
-                    $naP0Cve = count(array_filter($cveExposure, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
+                    $naP0Cve = array_key_exists('cveP0Count', $fleet)
+                        ? (int) $fleet['cveP0Count']
+                        : count(array_filter($cveExposure, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
+                    $naTotalCve = (int) ($fleet['cveExposureTotal'] ?? count($cveExposure));
                 @endphp
                 <div class="nb-action-strip" id="nb-needs-action">
                     <a href="#nb-rec-queue" class="nb-action-card {{ ($naShadow + $naGaps + $naDrift) > 0 ? 'is-warn' : 'is-ok' }}">
@@ -121,7 +124,7 @@
                     <a href="{{ route('nautobot.security') }}" class="nb-action-card {{ $naP0Cve > 0 ? 'is-danger' : 'is-ok' }}">
                         <span class="nb-action-title">P0 CVE Exposure</span>
                         <span class="nb-action-val">{{ $naP0Cve }}</span>
-                        <span class="nb-action-sub">{{ count($cveExposure) }} total risk-ranked findings →</span>
+                        <span class="nb-action-sub">{{ $naTotalCve }} total risk-ranked findings →</span>
                     </a>
                     <a href="{{ route('nautobot.spares') }}" class="nb-action-card">
                         <span class="nb-action-title">Spare Planning</span>
@@ -853,8 +856,12 @@
 
                 {{-- 3.8 Network Resilience & Single-Point-of-Failure (SPOF) Audit --}}
                 @if(count($resilienceAudit['findings'] ?? []) > 0)
+                    @php
+                        $resShown = count($resilienceAudit['findings'] ?? []);
+                        $resTotal = (int) ($resilienceAudit['total_findings'] ?? $resShown);
+                    @endphp
                     <div class="nb-card">
-                        <h4 class="nb-section-title"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit ({{ count($resilienceAudit['findings']) }} findings)</h4>
+                        <h4 class="nb-section-title"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit (@if($resTotal > $resShown)Showing {{ $resShown }} of {{ $resTotal }}@else{{ $resTotal }} findings @endif)</h4>
                         <div class="table-responsive">
                             <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead><tr><th>SPOF Category</th><th>Target</th><th>Detail</th><th class="text-right">Severity</th></tr></thead>
@@ -972,24 +979,39 @@
                 @endif
 
                 {{-- Upcoming Circuit Maintenance Calendar --}}
-                @if(count($fleet['maintenances'] ?? []) > 0)
-                    <h4 class="nb-section-title"><i class="fa fa-wrench"></i> Upcoming Circuit Maintenance Calendar ({{ count($fleet['maintenances']) }})</h4>
-                    <div class="table-responsive" style="margin-bottom:16px">
-                        <table class="table table-condensed" style="font-size:12px">
-                            <thead><tr><th>Maintenance</th><th>Status</th><th>Start</th><th>End</th><th>Description</th></tr></thead>
-                            <tbody>
-                                @foreach(array_slice($fleet['maintenances'], 0, 25) as $m)
-                                    <tr>
-                                        <td><strong>{{ $m['name'] ?? '—' }}</strong></td>
-                                        <td><span class="label label-warning">{{ $m['status'] ?? 'Scheduled' }}</span></td>
-                                        <td class="text-nowrap">{{ $m['start_time'] ?? '—' }}</td>
-                                        <td class="text-nowrap">{{ $m['end_time'] ?? '—' }}</td>
-                                        <td>{{ $m['description'] ?? '—' }}</td>
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
-                    </div>
+                @php
+                    $upcomingMaintList = is_array($fleet['maintenances'] ?? null) ? $fleet['maintenances'] : [];
+                    $upcomingMaintCount = count($upcomingMaintList);
+                    $impactsAvailable = !array_key_exists('circuitImpactsAvailable', $fleet) || !empty($fleet['circuitImpactsAvailable']);
+                @endphp
+                @if($upcomingMaintCount > 0 || !$impactsAvailable)
+                    <h4 class="nb-section-title"><i class="fa fa-wrench"></i> Upcoming Circuit Maintenance Calendar ({{ $upcomingMaintCount }})</h4>
+                    @if(!$impactsAvailable)
+                        <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:8px;font-size:12px">
+                            <i class="fa fa-exclamation-triangle"></i> Could not load which circuits are affected.
+                        </div>
+                    @endif
+                    @if($upcomingMaintCount > 25)
+                        <div class="text-muted" style="font-size:12px;margin-bottom:6px">Showing 25 of {{ $upcomingMaintCount }}</div>
+                    @endif
+                    @if($upcomingMaintCount > 0)
+                        <div class="table-responsive" style="margin-bottom:16px">
+                            <table class="table table-condensed" style="font-size:12px">
+                                <thead><tr><th>Maintenance</th><th>Status</th><th>Start</th><th>End</th><th>Description</th></tr></thead>
+                                <tbody>
+                                    @foreach(array_slice($upcomingMaintList, 0, 25) as $m)
+                                        <tr>
+                                            <td><strong>{{ $m['name'] ?? '—' }}</strong></td>
+                                            <td><span class="label label-warning">{{ $m['status'] ?? 'Scheduled' }}</span></td>
+                                            <td class="text-nowrap">{{ $m['start_time'] ?? '—' }}</td>
+                                            <td class="text-nowrap">{{ $m['end_time'] ?? '—' }}</td>
+                                            <td>{{ $m['description'] ?? '—' }}</td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                    @endif
                 @endif
 
                 @if(count($nonActiveFiltered) > 0)

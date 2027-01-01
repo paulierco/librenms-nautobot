@@ -51,6 +51,11 @@ final class NautobotV3Adapter implements NautobotAdapterInterface
         return true;
     }
 
+    public function m2mQueryParams(): array
+    {
+        return ['exclude_m2m' => 'false'];
+    }
+
     /** Factory helper selecting the right adapter from a Nautobot version string (e.g. "3.2.11" or "2.4.5"). */
     public static function forVersion(string $version): NautobotAdapterInterface
     {

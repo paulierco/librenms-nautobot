@@ -23,4 +23,12 @@ interface NautobotAdapterInterface
 
     /** Whether this Nautobot major version supports structured 1xN breakout cable terminations. */
     public function supportsStructuredBreakout(): bool;
+
+    /**
+     * Extra query parameters required to include many-to-many fields on REST endpoints that need them.
+     * Nautobot 3.x excludes M2M fields by default unless `exclude_m2m=false` is passed.
+     *
+     * @return array<string, string>
+     */
+    public function m2mQueryParams(): array;
 }

@@ -43,4 +43,9 @@ final class NautobotV2Adapter implements NautobotAdapterInterface
     {
         return false;
     }
+
+    public function m2mQueryParams(): array
+    {
+        return [];
+    }
 }
