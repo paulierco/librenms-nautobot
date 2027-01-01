@@ -2706,7 +2706,7 @@ try {
         ['device_id' => $d1->device_id, 'entPhysicalIndex' => 20, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Hardware Box', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'BoxB', 'entPhysicalSerialNum' => 'DEF456', 'entPhysicalParentRelPos' => 0],
         ['device_id' => $d1->device_id, 'entPhysicalIndex' => 30, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Hardware Box', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'BoxC', 'entPhysicalSerialNum' => 'XYZ987', 'entPhysicalParentRelPos' => 0],
     ]);
-    $rTabFallback = $send('GET', "/device/{$d1->device_id}/tab=nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $rTabFallback = $send('GET', "/device/{$d1->device_id}/nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
     $tabFallbackHtml = (string) $rTabFallback->getContent();
     $writes = [];
     $rFallbackApprove = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([

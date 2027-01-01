@@ -76,6 +76,7 @@ namespace Illuminate\Support\Facades {
         public static function decryptString(string $payload): string { return $payload; }
     }
     class DB {
+        public static function connection(?string $name = null): mixed { return null; }
         public static function table(string $table): mixed { return null; }
         public static function transaction(callable $callback, int $attempts = 1): mixed { return $callback(); }
         public static function __callStatic(string $n, array $a): mixed { return null; }
