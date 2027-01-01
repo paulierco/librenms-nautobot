@@ -15,10 +15,12 @@ require_once __DIR__.'/../src/Services/DocumentationScoreStore.php';
 require_once __DIR__.'/../src/Services/IssueHistoryStore.php';
 require_once __DIR__.'/../src/Services/NautobotClient.php';
 require_once __DIR__.'/../src/Services/DeviceMatcher.php';
+require_once __DIR__.'/../src/Services/LocalDeviceResolver.php';
 require_once __DIR__.'/../src/Services/NautobotDataService.php';
 
 use LibreNMS\Plugins\Nautobot\Services\DeviceMatcher;
 use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
+use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
@@ -1920,5 +1922,237 @@ ok(str_contains($ovCleanTpl, 'nb-last-24h')
     && str_contains($ovCleanTpl, 'Last checked:')
     && is_file(__DIR__.'/../database/migrations/2026_12_30_000003_create_nautobot_issues_table.php'),
     'Overview template includes Last 24 hours card and migration 2026_12_30_000003 exists');
+
+// =========================================================================
+// PR 1: Alerts and writes that go wrong (pure unit tests for 1.6, 1.7, 1.8, 1.9)
+// =========================================================================
+
+// PR 1.9: formatAlertContext with real DeviceMatcher::normalizeDevice() output
+// (verifies ui_url -> nautobot_url and position 'U12' -> 'R1 / U12', never 'R1 / UU12').
+$rawApiDev19 = [
+    'id' => '99999999-1111-4111-8111-111111111111',
+    'name' => 'core-sw09',
+    'status' => ['name' => 'Active', 'color' => '22c55e'],
+    'role' => ['name' => 'Core Switch'],
+    'location' => ['id' => 'loc-9', 'name' => 'DC1'],
+    'rack' => ['id' => 'rack-1', 'name' => 'R1', 'u_height' => 42],
+    'position' => 12,
+    'face' => ['label' => 'Front'],
+    'device_type' => ['id' => 'dt-9', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'Alcatel-Lucent']],
+    'platform' => ['name' => 'AOS8'],
+    'software_version' => ['id' => 'sv-9', 'version' => '8.10.93.R03'],
+    'serial' => 'SN-09',
+    'primary_ip4' => ['address' => '10.9.0.1/24'],
+];
+$normDev19 = DeviceMatcher::normalizeDevice($rawApiDev19, 'https://nb.example.com');
+$alert19 = NautobotDataService::formatAlertContext([
+    'found' => true,
+    'device' => $normDev19,
+    'goldenConfig' => ['installed' => true, 'compliant' => true],
+    'lifecycle' => ['contracts' => []],
+    'contacts' => [],
+], 5);
+ok($alert19['nautobot_url'] === 'https://nb.example.com/dcim/devices/99999999-1111-4111-8111-111111111111/'
+    && $alert19['rack'] === 'R1 / U12'
+    && ! str_contains($alert19['text'], 'UU12')
+    && str_contains($alert19['text'], 'R1 / U12')
+    && str_contains($alert19['text'], 'https://nb.example.com/dcim/devices/99999999-1111-4111-8111-111111111111/')
+    && str_contains($alert19['markdown'], '[Open in Nautobot](https://nb.example.com/dcim/devices/99999999-1111-4111-8111-111111111111/)')
+    && ! str_contains($alert19['markdown'], 'UU12'),
+    'pr1-1.9: formatAlertContext with real normalizeDevice() sets nautobot_url from ui_url and formats R1 / U12 without double U');
+
+// PR 1.8: WriteAuditStore UTF-8 safe truncation with 'ț' at 300-byte boundary, nested arrays, invalid UTF-8, and unwritable path.
+$tmpAudit18 = sys_get_temp_dir().'/nb-pr1-18-'.getmypid().'.jsonl';
+@unlink($tmpAudit18);
+$utf8CutVal = str_repeat('a', 296).'ț'.str_repeat('b', 40); // 'ț' (2 bytes) straddles byte 297!
+$audRes18 = \LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::record(
+    (object) ['user_id' => 5, 'username' => 'ops'],
+    18,
+    'sw-ro-18',
+    'update_fields',
+    'uuid-18',
+    ['custom_fields' => ['owner' => 'old-owner']],
+    [
+        'notes' => $utf8CutVal,
+        'custom_fields' => [
+            'description' => str_repeat('ț', 200),
+            'api_secret' => 'MUST-STRIP',
+        ],
+        'bad_utf8' => "prefix-\xFF\xFE-suffix",
+    ],
+    true,
+    str_repeat('ț', 150),
+    $tmpAudit18
+);
+$audRows18 = \LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::recentForDevice(18, 10, $tmpAudit18);
+$badAuditPath = sys_get_temp_dir(); // directory path cannot be written with file_put_contents
+$audFail18 = \LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::record(
+    (object) ['user_id' => 5, 'username' => 'ops'],
+    18,
+    'sw-ro-18',
+    'update_status',
+    'uuid-18',
+    ['status' => 'Active'],
+    ['status' => 'Maintenance'],
+    true,
+    'Updated',
+    $badAuditPath
+);
+ok(count($audRows18) === 1
+    && ($audRes18['audit_saved'] ?? null) === true
+    && mb_check_encoding((string) ($audRows18[0]['after']['notes'] ?? ''), 'UTF-8') === true
+    && mb_check_encoding((string) ($audRows18[0]['message'] ?? ''), 'UTF-8') === true
+    && is_array($audRows18[0]['after']['custom_fields'] ?? null)
+    && mb_check_encoding((string) ($audRows18[0]['after']['custom_fields']['description'] ?? ''), 'UTF-8') === true
+    && ! array_key_exists('api_secret', $audRows18[0]['after']['custom_fields'])
+    && mb_check_encoding((string) ($audRows18[0]['after']['bad_utf8'] ?? ''), 'UTF-8') === true
+    && ($audFail18['audit_saved'] ?? null) === false,
+    'pr1-1.8: WriteAuditStore preserves multibyte UTF-8 across 300-char cuts, cleans nested arrays/secrets, substitutes invalid UTF-8, and flags audit_saved=false on failure');
+@unlink($tmpAudit18);
+
+// PR 1.6: Stack member replacement detection targets specific member UUID/serials and disables Approve when fallback numbering was used.
+$vcRecCertain = NautobotDataService::reconcileVirtualChassisSerials(
+    [
+        ['id' => 'vc-u1', 'vc_position' => 1, 'name' => 'sw-stack-1', 'serial' => 'ABC123', 'ui_url' => ''],
+        ['id' => 'vc-u2', 'vc_position' => 2, 'name' => 'sw-stack-2', 'serial' => 'DEF456', 'ui_url' => ''],
+        ['id' => 'vc-u3', 'vc_position' => 3, 'name' => 'sw-stack-3', 'serial' => 'GHI789', 'ui_url' => ''],
+    ],
+    [1 => 'ABC123', 2 => 'DEF456', 3 => 'XYZ987']
+);
+$rmaCertain = NautobotDataService::detectHardwareReplacement(
+    ['id' => 'vc-u1', 'name' => 'sw-stack-1', 'model' => 'OS6860N', 'serial' => 'ABC123'],
+    (object) ['hardware' => 'OS6860N', 'serial' => 'ABC123'],
+    [],
+    $vcRecCertain
+);
+$vcRecUncertain = NautobotDataService::reconcileVirtualChassisSerials(
+    [
+        ['id' => 'vc-u1', 'vc_position' => null, 'name' => 'sw-stack-1', 'serial' => 'ABC123', 'ui_url' => ''],
+        ['id' => 'vc-u2', 'vc_position' => null, 'name' => 'sw-stack-2', 'serial' => 'GHI789', 'ui_url' => ''],
+    ],
+    [1 => 'ABC123', 2 => 'XYZ987']
+);
+$rmaUncertain = NautobotDataService::detectHardwareReplacement(
+    ['id' => 'vc-u1', 'name' => 'sw-stack-1', 'model' => 'OS6860N', 'serial' => 'ABC123'],
+    (object) ['hardware' => 'OS6860N', 'serial' => 'ABC123'],
+    [],
+    $vcRecUncertain
+);
+ok($rmaCertain !== null
+    && ($rmaCertain['can_approve'] ?? null) === true
+    && is_array($rmaCertain['targets'] ?? null)
+    && count($rmaCertain['targets']) === 1
+    && ($rmaCertain['targets'][0]['member'] ?? null) === 3
+    && ($rmaCertain['targets'][0]['device_uuid'] ?? '') === 'vc-u3'
+    && ($rmaCertain['targets'][0]['documented_serial'] ?? '') === 'GHI789'
+    && ($rmaCertain['targets'][0]['detected_serial'] ?? '') === 'XYZ987'
+    && $rmaUncertain !== null
+    && ($rmaUncertain['can_approve'] ?? true) === false
+    && ($rmaUncertain['position_uncertain'] ?? false) === true,
+    'pr1-1.6: detectHardwareReplacement exposes exact VC member target and disables Approve when fallback numbering is used');
+
+// PR 1.7: createCableFromLldp requires write_safe for local & remote, complete interface lists, and exact interface match.
+$mockLldpClient = new class('https://nb.example.com', 'tok') extends NautobotClient {
+    public array $posts = [];
+    public string $mode = 'unsafe_remote';
+    public function listEndpoint(string $path, array $query = []): array {
+        if ($path === '/api/dcim/devices/') {
+            $name = (string) ($query['name'] ?? '');
+            if ($name === 'sw-local.example.com' || $name === 'sw-local') {
+                return ['available' => true, 'items' => [[
+                    'id' => 'loc-uuid', 'name' => 'sw-local', 'serial' => 'SN-LOC',
+                    'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                ]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($name === 'sw-far') {
+                // Only matches via short hostname when caller passed 'sw-far.corp.local' -> write_safe=false!
+                return ['available' => true, 'items' => [[
+                    'id' => 'far-uuid', 'name' => 'sw-far', 'serial' => 'SN-FAR',
+                    'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                ]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($name === 'sw-far-exact') {
+                return ['available' => true, 'items' => [[
+                    'id' => 'far-exact-uuid', 'name' => 'sw-far-exact', 'serial' => 'SN-FAR2',
+                    'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                ]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+        }
+        return ['available' => true, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+    }
+    public function listAll(string $path, array $query = [], int $maxPages = 50, int $maxItems = 10000): array {
+        if ($path === '/api/dcim/interfaces/') {
+            $dev = (string) ($query['device'] ?? $query['device_id'] ?? '');
+            if ($this->mode === 'truncated_ifs' && $dev === 'far-exact-uuid') {
+                return ['available' => true, 'items' => [['id' => 'if-f1', 'name' => '1/1/2', 'cable' => null]], 'count' => 500, 'pages' => 2, 'truncated' => true, 'error' => null, 'error_type' => 'incomplete'];
+            }
+            if ($this->mode === 'failed_ifs' && $dev === 'far-exact-uuid') {
+                return ['available' => false, 'items' => [], 'count' => 0, 'pages' => 0, 'truncated' => false, 'error' => 'Nautobot HTTP 500', 'error_type' => 'connection_failed'];
+            }
+            if ($this->mode === 'fuzzy_if' && $dev === 'far-exact-uuid') {
+                return ['available' => true, 'items' => [['id' => 'if-f1', 'name' => 'GigabitEthernet1/1', 'cable' => null]], 'count' => 1, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($dev === 'loc-uuid') {
+                return ['available' => true, 'items' => [['id' => 'if-l1', 'name' => '1/1/1', 'cable' => null]], 'count' => 1, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            return ['available' => true, 'items' => [['id' => 'if-f1', 'name' => '1/1/2', 'cable' => null]], 'count' => 1, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+        }
+        return ['available' => true, 'items' => [], 'count' => 0, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+    }
+    public function post(string $path, array $payload = [], bool $useWriteToken = true): array {
+        $this->posts[] = ['path' => $path, 'payload' => $payload];
+        return ['ok' => true, 'status' => 201, 'data' => ['id' => 'cab-1'], 'error' => null];
+    }
+};
+$lldpSvc = new NautobotDataService($mockLldpClient, new DeviceMatcher($mockLldpClient));
+$lnmsLocSafe = (object) ['device_id' => 1, 'hostname' => 'sw-local.example.com', 'sysName' => 'sw-local', 'serial' => 'SN-LOC', 'ip' => ''];
+$lnmsLocUnsafe = (object) ['device_id' => 2, 'hostname' => 'sw-local.example.com', 'sysName' => 'sw-local', 'serial' => 'WRONG-SERIAL', 'ip' => ''];
+// 1.7a: local match not write_safe (serial conflict)
+$r17Local = $lldpSvc->createCableFromLldp($lnmsLocUnsafe, '1/1/1', 'sw-far-exact', '1/1/2');
+// 1.7b: remote match not write_safe (short hostname fallback)
+$mockLldpClient->mode = 'unsafe_remote';
+$r17Remote = $lldpSvc->createCableFromLldp($lnmsLocSafe, '1/1/1', 'sw-far.corp.local', '1/1/2');
+// 1.7c: remote interface list truncated
+$mockLldpClient->mode = 'truncated_ifs';
+$r17Trunc = $lldpSvc->createCableFromLldp($lnmsLocSafe, '1/1/1', 'sw-far-exact', '1/1/2');
+// 1.7d: remote interface list failed
+$mockLldpClient->mode = 'failed_ifs';
+$r17Fail = $lldpSvc->createCableFromLldp($lnmsLocSafe, '1/1/1', 'sw-far-exact', '1/1/2');
+// 1.7e: remote interface only matched via non-exact normalized fallback (TenGigabitEthernet1/1 vs GigabitEthernet1/1)
+$mockLldpClient->mode = 'fuzzy_if';
+$r17Fuzzy = $lldpSvc->createCableFromLldp($lnmsLocSafe, '1/1/1', 'sw-far-exact', 'TenGigabitEthernet1/1');
+ok($r17Local['ok'] === false && str_contains($r17Local['message'], 'sw-local')
+    && $r17Remote['ok'] === false && str_contains($r17Remote['message'], 'sw-far')
+    && $r17Trunc['ok'] === false
+    && $r17Fail['ok'] === false
+    && $r17Fuzzy['ok'] === false
+    && count($mockLldpClient->posts) === 0,
+    'pr1-1.7: createCableFromLldp refuses non-write_safe local/remote, truncated/failed interface lists, and non-exact interface matches');
+
+// PR 1.1 & 1.3 pure helpers: LocalDeviceResolver::groupByDeviceId, escapeLike, likeEscapeClause, parseStackMemberSerialRows.
+$dupRecs11 = [
+    ['nb' => ['id' => 'dup-u1', 'name' => 'dup-sw', 'location' => ['name' => 'HQ']], 'device' => (object) ['device_id' => 10, 'hostname' => 'dup-sw'], 'device_id' => 10, 'matched_by' => 'hostname'],
+    ['nb' => ['id' => 'dup-u2', 'name' => 'dup-sw', 'location' => ['name' => 'DC2']], 'device' => (object) ['device_id' => 10, 'hostname' => 'dup-sw'], 'device_id' => 10, 'matched_by' => 'hostname'],
+];
+$grpUnpinned = LocalDeviceResolver::groupByDeviceId($dupRecs11, []);
+$grpPinned = LocalDeviceResolver::groupByDeviceId($dupRecs11, [10 => 'dup-u2']);
+$dupSum = isset($grpUnpinned['ambiguous'][10]) ? LocalDeviceResolver::formatDuplicateRecordsSummary($grpUnpinned['ambiguous'][10]['records']) : '';
+ok(isset($grpUnpinned['ambiguous'][10]) && empty($grpUnpinned['unique'])
+    && str_contains($dupSum, 'dup-u1 [HQ]') && str_contains($dupSum, 'dup-u2 [DC2]')
+    && isset($grpPinned['unique'][10]) && ($grpPinned['unique'][10]['nb']['id'] ?? '') === 'dup-u2' && empty($grpPinned['ambiguous']),
+    'pr1-1.1: LocalDeviceResolver::groupByDeviceId marks unpinned duplicates ambiguous with IDs/locations and picks pinned UUID');
+
+ok(LocalDeviceResolver::escapeLike('sw_a%b\\c') === 'sw\\_a\\%b\\\\c'
+    && LocalDeviceResolver::likeEscapeClause('sqlite') === "ESCAPE '\\'"
+    && LocalDeviceResolver::likeEscapeClause('mysql') === "ESCAPE '\\\\'",
+    'pr1-1.3: LocalDeviceResolver escapes backslash, percent and underscore for LIKE on SQLite and MariaDB');
+
+$parsedStack = NautobotDataService::parseStackMemberSerialRows([
+    (object) ['entPhysicalName' => 'Chassis 1', 'entPhysicalDescr' => 'Switch 1', 'entPhysicalSerialNum' => 'S1', 'entPhysicalParentRelPos' => 1],
+    (object) ['entPhysicalName' => 'GenericBox', 'entPhysicalDescr' => 'Chassis', 'entPhysicalSerialNum' => 'S2', 'entPhysicalParentRelPos' => 0],
+]);
+ok(($parsedStack['serials'][1] ?? '') === 'S1' && empty($parsedStack['uncertain'][1])
+    && ($parsedStack['serials'][2] ?? '') === 'S2' && ! empty($parsedStack['uncertain'][2]),
+    'pr1-1.6: parseStackMemberSerialRows marks fallback-numbered positions as uncertain');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

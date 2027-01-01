@@ -297,11 +297,16 @@ final class NautobotDataService
         $name = (string) ($d['name'] ?? '');
         $location = (string) ($d['location'] ?? '');
         $rack = (string) ($d['rack'] ?? '');
-        $pos = $d['position'] ?? null;
-        $rackStr = $rack !== '' ? ($pos !== null && $pos !== '' ? $rack.' / U'.$pos : $rack) : 'Unracked';
+        $posStr = trim((string) ($d['position'] ?? ''));
+        if ($posStr === '' && isset($d['position_num']) && is_numeric($d['position_num'])) {
+            $posStr = 'U'.(int) $d['position_num'];
+        } elseif ($posStr !== '' && ! str_starts_with(strtoupper($posStr), 'U')) {
+            $posStr = 'U'.$posStr;
+        }
+        $rackStr = $rack !== '' ? ($posStr !== '' ? $rack.' / '.$posStr : $rack) : 'Unracked';
         $role = (string) ($d['role'] ?? '');
         $status = (string) ($d['status'] ?? '');
-        $nautobotUrl = (string) ($d['url'] ?? '');
+        $nautobotUrl = (string) ($d['ui_url'] ?? $d['url'] ?? '');
 
         // Maintenance status (device status = Maintenance or active circuit maintenance)
         $maintenance = 'None';
@@ -622,15 +627,10 @@ final class NautobotDataService
             return $empty;
         }
         try {
-            $dev = \App\Models\Device::query()
-                ->where('hostname', $deviceName)
-                ->orWhere('hostname', 'LIKE', $deviceName.'.%')
-                ->orWhere('sysName', $deviceName)
-                ->first(['device_id']);
-            if ($dev === null) {
+            $devId = self::lookupLocalDeviceId($deviceName);
+            if ($devId === null) {
                 return $empty;
             }
-            $devId = (int) $dev->device_id;
             $sensors = self::loadDeviceOpticalSensors($devId);
             $optical = self::matchOpticalSensorsToPort($portName, $sensors);
 
@@ -1579,8 +1579,10 @@ final class NautobotDataService
         $goldenConfig = SettingsStore::get('enable_golden_config', true) ? $this->fetchGoldenConfig($deviceUuid, $baseUrl) : ['enabled' => false, 'installed' => false, 'items' => []];
         $lifecycle = SettingsStore::get('enable_lifecycle', true) ? $this->fetchLifecycle($nb, $baseUrl) : ['enabled' => false, 'installed' => false, 'hardware' => [], 'contracts' => [], 'cves' => []];
         $drift = DeviceMatcher::detectDrift($nb, $lnmsDevice);
-        $lnmsStackSerials = count($vcPeers) > 0 ? self::loadLibreNmsStackMemberSerials($lnmsDeviceId) : [];
-        $vcReconciliation = count($vcPeers) > 0 ? self::reconcileVirtualChassisSerials($vcPeers, $lnmsStackSerials) : ['members' => [], 'has_drift' => false, 'replacement_count' => 0, 'unavailable_count' => 0];
+        $lnmsStackInfo = count($vcPeers) > 0 ? self::loadLibreNmsStackMemberInfo($lnmsDeviceId) : ['serials' => [], 'uncertain' => []];
+        $vcReconciliation = count($vcPeers) > 0
+            ? self::reconcileVirtualChassisSerials($vcPeers, $lnmsStackInfo['serials'], $lnmsStackInfo['uncertain'])
+            : ['members' => [], 'has_drift' => false, 'replacement_count' => 0, 'unavailable_count' => 0];
 
         return [
             'configured' => true,
@@ -3775,16 +3777,28 @@ GQL;
         }
 
         $localMatch = $this->matcher->find($lnmsDevice);
+        $localLabel = trim((string) ($localMatch['device']['name'] ?? $lnmsDevice->hostname ?? 'local device'));
         if ($localMatch['device'] === null) {
-            return ['ok' => false, 'message' => 'Local device not found in Nautobot.'];
+            return ['ok' => false, 'message' => "Local device '{$localLabel}' not found in Nautobot."];
+        }
+        if (empty($localMatch['write_safe'])) {
+            return ['ok' => false, 'message' => "Refusing to create cable: local device '{$localLabel}' match is not write-safe (".($localMatch['confidence_reason'] ?? 'uncertain match').').'];
         }
         $localDevUuid = (string) ($localMatch['device']['id'] ?? '');
         $localDevName = (string) ($localMatch['device']['name'] ?? $lnmsDevice->hostname ?? '');
 
         $localIfs = $this->listInterfaces($localDevUuid, 300);
+        if (empty($localIfs['available']) || ! empty($localIfs['truncated'])) {
+            $why = ! empty($localIfs['truncated']) ? 'interface list was truncated' : ($localIfs['error'] ?? 'API request failed');
+
+            return ['ok' => false, 'message' => "Refusing to create cable: could not load complete interface list for local device '{$localDevName}' ({$why})."];
+        }
         $localIf = self::matchInterface($localIfs['items'], $localIfName, '');
         if ($localIf === null || empty($localIf['id'])) {
             return ['ok' => false, 'message' => "Local interface '{$localIfName}' not found on {$localDevName} in Nautobot."];
+        }
+        if (strcasecmp(trim((string) ($localIf['name'] ?? '')), $localIfName) !== 0) {
+            return ['ok' => false, 'message' => "Refusing to create cable: local interface '{$localIfName}' did not match an exact interface name on '{$localDevName}' (matched '{$localIf['name']}')."];
         }
         if (! empty($localIf['cable'])) {
             return ['ok' => false, 'message' => "Local interface '{$localIfName}' already has a cable in Nautobot."];
@@ -3792,16 +3806,28 @@ GQL;
 
         $remoteStub = (object) ['hostname' => $remoteDeviceName, 'sysName' => $remoteDeviceName, 'ip' => '', 'serial' => ''];
         $remoteMatch = $this->matcher->find($remoteStub);
+        $remoteLabel = trim((string) ($remoteMatch['device']['name'] ?? $remoteDeviceName));
         if ($remoteMatch['device'] === null) {
             return ['ok' => false, 'message' => "Remote device '{$remoteDeviceName}' not found in Nautobot."];
+        }
+        if (empty($remoteMatch['write_safe'])) {
+            return ['ok' => false, 'message' => "Refusing to create cable: remote device '{$remoteLabel}' match is not write-safe (".($remoteMatch['confidence_reason'] ?? 'uncertain match').').'];
         }
         $remoteDevUuid = (string) ($remoteMatch['device']['id'] ?? '');
         $remoteNbName = (string) ($remoteMatch['device']['name'] ?? $remoteDeviceName);
 
         $remoteIfs = $this->listInterfaces($remoteDevUuid, 300);
+        if (empty($remoteIfs['available']) || ! empty($remoteIfs['truncated'])) {
+            $why = ! empty($remoteIfs['truncated']) ? 'interface list was truncated' : ($remoteIfs['error'] ?? 'API request failed');
+
+            return ['ok' => false, 'message' => "Refusing to create cable: could not load complete interface list for remote device '{$remoteNbName}' ({$why})."];
+        }
         $remoteIf = self::matchInterface($remoteIfs['items'], $remotePortName, '');
         if ($remoteIf === null || empty($remoteIf['id'])) {
             return ['ok' => false, 'message' => "Remote interface '{$remotePortName}' not found on {$remoteNbName} in Nautobot."];
+        }
+        if (strcasecmp(trim((string) ($remoteIf['name'] ?? '')), $remotePortName) !== 0) {
+            return ['ok' => false, 'message' => "Refusing to create cable: remote interface '{$remotePortName}' did not match an exact interface name on '{$remoteNbName}' (matched '{$remoteIf['name']}')."];
         }
         if (! empty($remoteIf['cable'])) {
             return ['ok' => false, 'message' => "Remote interface '{$remotePortName}' on {$remoteNbName} already has a cable in Nautobot."];
@@ -3866,7 +3892,7 @@ GQL;
      *
      * @param array<string, mixed>      $nbDevice
      * @param list<array<string,mixed>> $vcPeers
-     * @return array{detected:bool,reasons:list<string>,documented_model:string,detected_model:string,documented_serial:string,detected_serial:string}|null
+     * @return array<string, mixed>|null
      */
     public static function detectHardwareReplacement(array $nbDevice, object $lnmsDevice, array $vcPeers = [], ?array $vcReconciliation = null): ?array
     {
@@ -3876,7 +3902,11 @@ GQL;
         $lnmsModel = trim((string) ($lnmsDevice->hardware ?? ''));
 
         $reasons = [];
-        if ($nbSerial !== '' && $lnmsSerial !== '' && strcasecmp($nbSerial, $lnmsSerial) !== 0) {
+        $targets = [];
+        $positionUncertain = false;
+        $mainSerialChanged = $nbSerial !== '' && $lnmsSerial !== '' && strcasecmp($nbSerial, $lnmsSerial) !== 0;
+
+        if ($mainSerialChanged) {
             $reasons[] = "Serial number changed ({$nbSerial} → {$lnmsSerial})";
         }
         if ($nbModel !== '' && $lnmsModel !== '') {
@@ -3886,11 +3916,30 @@ GQL;
                 $reasons[] = "Hardware model changed ({$nbModel} → {$lnmsModel})";
             }
         }
+        $vcTargetUuids = [];
         if (is_array($vcReconciliation) && ! empty($vcReconciliation['members'])) {
             foreach ($vcReconciliation['members'] as $m) {
                 $st = (string) ($m['status'] ?? '');
                 if ($st === 'replacement_suspected') {
                     $reasons[] = "Stack member #{$m['member']} serial changed ({$m['nautobot_serial']} → {$m['librenms_serial']})";
+                    $uncertain = ! empty($m['position_uncertain']);
+                    if ($uncertain) {
+                        $positionUncertain = true;
+                    }
+                    $mUuid = trim((string) ($m['id'] ?? ''));
+                    if ($mUuid !== '') {
+                        $vcTargetUuids[$mUuid] = true;
+                    }
+                    $targets[] = [
+                        'scope' => 'member',
+                        'member' => (int) ($m['member'] ?? 0),
+                        'device_uuid' => $mUuid,
+                        'device_name' => (string) ($m['name'] ?? 'Member #'.(int) ($m['member'] ?? 0)),
+                        'documented_serial' => (string) ($m['nautobot_serial'] ?? ''),
+                        'detected_serial' => (string) ($m['librenms_serial'] ?? ''),
+                        'position_uncertain' => $uncertain,
+                        'can_approve' => ! $uncertain && $mUuid !== '',
+                    ];
                 } elseif ($st === 'member_unavailable') {
                     $reasons[] = "Stack member #{$m['member']} ({$m['nautobot_serial']}) unavailable in LibreNMS";
                 } elseif ($st === 'undocumented_member') {
@@ -3899,8 +3948,39 @@ GQL;
             }
         }
 
+        if ($mainSerialChanged) {
+            $mainUuid = trim((string) ($nbDevice['id'] ?? ''));
+            if ($mainUuid === '' || ! isset($vcTargetUuids[$mainUuid])) {
+                array_unshift($targets, [
+                    'scope' => 'device',
+                    'member' => null,
+                    'device_uuid' => $mainUuid,
+                    'device_name' => (string) ($nbDevice['name'] ?? ''),
+                    'documented_serial' => $nbSerial,
+                    'detected_serial' => $lnmsSerial,
+                    'position_uncertain' => false,
+                    'can_approve' => true,
+                ]);
+            }
+        }
+
         if ($reasons === []) {
             return null;
+        }
+
+        $canApprove = false;
+        foreach ($targets as $t) {
+            if (! empty($t['can_approve'])) {
+                $canApprove = true;
+                break;
+            }
+        }
+
+        $docSerialDisplay = $nbSerial ?: '—';
+        $detSerialDisplay = $lnmsSerial ?: '—';
+        if (! $mainSerialChanged && count($targets) === 1 && $targets[0]['scope'] === 'member') {
+            $docSerialDisplay = $targets[0]['documented_serial'] ?: $docSerialDisplay;
+            $detSerialDisplay = $targets[0]['detected_serial'] ?: $detSerialDisplay;
         }
 
         return [
@@ -3908,22 +3988,73 @@ GQL;
             'reasons' => $reasons,
             'documented_model' => $nbModel ?: '—',
             'detected_model' => $lnmsModel ?: '—',
-            'documented_serial' => $nbSerial ?: '—',
-            'detected_serial' => $lnmsSerial ?: '—',
+            'documented_serial' => $docSerialDisplay,
+            'detected_serial' => $detSerialDisplay,
             'vc_members' => is_array($vcReconciliation['members'] ?? null) ? $vcReconciliation['members'] : [],
+            'targets' => $targets,
+            'can_approve' => $canApprove,
+            'position_uncertain' => $positionUncertain,
         ];
     }
 
     /**
-     * Load per-member chassis/stack serial numbers from LibreNMS's `entPhysical` table
-     * (supports Alcatel-Lucent OmniSwitch VC/Chassis, Cisco Catalyst stacks, Aruba VSF, Juniper VC).
+     * Pure parser for LibreNMS `entPhysical` chassis/stack rows, recording both per-position serials
+     * and which positions relied on fallback sequential numbering (uncertain position).
      *
-     * @return array<int, string> Map of 1-based member position => serial number
+     * @param iterable<mixed> $rows
+     * @return array{serials:array<int,string>,uncertain:array<int,bool>}
      */
-    private static function loadLibreNmsStackMemberSerials(int $deviceId): array
+    public static function parseStackMemberSerialRows(iterable $rows): array
+    {
+        $byPos = [];
+        $uncertain = [];
+        $seenSerials = [];
+        $fallbackPos = 1;
+        foreach ($rows as $r) {
+            if (! is_object($r) && ! is_array($r)) {
+                continue;
+            }
+            $row = is_array($r) ? $r : get_object_vars($r);
+            $ser = trim((string) ($row['entPhysicalSerialNum'] ?? ''));
+            if ($ser === '' || isset($seenSerials[strtolower($ser)])) {
+                continue;
+            }
+            $seenSerials[strtolower($ser)] = true;
+            $label = trim((string) ($row['entPhysicalName'] ?? '')).' '.trim((string) ($row['entPhysicalDescr'] ?? ''));
+            $pos = null;
+            $usedFallback = false;
+            if (preg_match('/\b(?:chassis|switch|unit|member|slot|cmm|ni)[\s#-]*(\d{1,2})\b/i', $label, $m)) {
+                $pos = (int) $m[1];
+            } elseif (isset($row['entPhysicalParentRelPos']) && is_numeric($row['entPhysicalParentRelPos']) && (int) $row['entPhysicalParentRelPos'] > 0) {
+                $pos = (int) $row['entPhysicalParentRelPos'];
+            } else {
+                while (isset($byPos[$fallbackPos])) {
+                    $fallbackPos++;
+                }
+                $pos = $fallbackPos++;
+                $usedFallback = true;
+            }
+            if ($pos > 0 && ! isset($byPos[$pos])) {
+                $byPos[$pos] = $ser;
+                if ($usedFallback) {
+                    $uncertain[$pos] = true;
+                }
+            }
+        }
+        ksort($byPos);
+
+        return ['serials' => $byPos, 'uncertain' => $uncertain];
+    }
+
+    /**
+     * Load per-member chassis/stack serial numbers and position certainty from LibreNMS's `entPhysical` table.
+     *
+     * @return array{serials:array<int,string>,uncertain:array<int,bool>}
+     */
+    private static function loadLibreNmsStackMemberInfo(int $deviceId): array
     {
         if ($deviceId <= 0 || ! class_exists(\Illuminate\Support\Facades\DB::class)) {
-            return [];
+            return ['serials' => [], 'uncertain' => []];
         }
         try {
             $rows = \Illuminate\Support\Facades\DB::table('entPhysical')
@@ -3934,54 +4065,46 @@ GQL;
                 ->orderBy('entPhysicalIndex')
                 ->get(['entPhysicalName', 'entPhysicalDescr', 'entPhysicalSerialNum', 'entPhysicalParentRelPos']);
 
-            $byPos = [];
-            $seenSerials = [];
-            $fallbackPos = 1;
-            foreach ($rows as $r) {
-                $ser = trim((string) ($r->entPhysicalSerialNum ?? ''));
-                if ($ser === '' || isset($seenSerials[strtolower($ser)])) {
-                    continue;
-                }
-                $seenSerials[strtolower($ser)] = true;
-                $label = trim((string) ($r->entPhysicalName ?? '')).' '.trim((string) ($r->entPhysicalDescr ?? ''));
-                $pos = null;
-                if (preg_match('/\b(?:chassis|switch|unit|member|slot|cmm|ni)[\s#-]*(\d{1,2})\b/i', $label, $m)) {
-                    $pos = (int) $m[1];
-                } elseif (isset($r->entPhysicalParentRelPos) && is_numeric($r->entPhysicalParentRelPos) && (int) $r->entPhysicalParentRelPos > 0) {
-                    $pos = (int) $r->entPhysicalParentRelPos;
-                } else {
-                    while (isset($byPos[$fallbackPos])) {
-                        $fallbackPos++;
-                    }
-                    $pos = $fallbackPos++;
-                }
-                if ($pos > 0 && ! isset($byPos[$pos])) {
-                    $byPos[$pos] = $ser;
-                }
-            }
-            ksort($byPos);
-
-            return $byPos;
+            return self::parseStackMemberSerialRows($rows);
         } catch (Throwable) {
-            return [];
+            return ['serials' => [], 'uncertain' => []];
         }
+    }
+
+    /**
+     * Load per-member chassis/stack serial numbers from LibreNMS's `entPhysical` table
+     * (supports Alcatel-Lucent OmniSwitch VC/Chassis, Cisco Catalyst stacks, Aruba VSF, Juniper VC).
+     *
+     * @return array<int, string> Map of 1-based member position => serial number
+     */
+    private static function loadLibreNmsStackMemberSerials(int $deviceId): array
+    {
+        return self::loadLibreNmsStackMemberInfo($deviceId)['serials'];
     }
 
     /**
      * Pure member-level serial reconciliation for Virtual Chassis / stacked switches.
      *
-     * @param list<array<string, mixed>> $vcPeers Nautobot VC member records (`vc_position`, `name`, `serial`, `ui_url`)
+     * @param list<array<string, mixed>> $vcPeers Nautobot VC member records (`id`, `vc_position`, `name`, `serial`, `ui_url`)
      * @param array<int, string>         $lnmsMemberSerials Map of 1-based member position => observed LibreNMS serial
+     * @param array<int, bool>           $uncertainLnmsPositions Map of positions where `entPhysical` used fallback numbering
      * @return array{members:list<array<string,mixed>>,has_drift:bool,replacement_count:int,unavailable_count:int}
      */
-    public static function reconcileVirtualChassisSerials(array $vcPeers, array $lnmsMemberSerials): array
+    public static function reconcileVirtualChassisSerials(array $vcPeers, array $lnmsMemberSerials, array $uncertainLnmsPositions = []): array
     {
         $nbByPos = [];
+        $nbUncertain = [];
         $fallbackIdx = 1;
         foreach ($vcPeers as $p) {
-            $pos = isset($p['vc_position']) && is_numeric($p['vc_position']) && (int) $p['vc_position'] > 0
-                ? (int) $p['vc_position']
-                : $fallbackIdx++;
+            if (isset($p['vc_position']) && is_numeric($p['vc_position']) && (int) $p['vc_position'] > 0) {
+                $pos = (int) $p['vc_position'];
+            } else {
+                while (isset($nbByPos[$fallbackIdx])) {
+                    $fallbackIdx++;
+                }
+                $pos = $fallbackIdx++;
+                $nbUncertain[$pos] = true;
+            }
             $nbByPos[$pos] = $p;
         }
 
@@ -3997,6 +4120,7 @@ GQL;
             $nbPeer = $nbByPos[$pos] ?? null;
             $nbSerial = $nbPeer !== null ? trim((string) ($nbPeer['serial'] ?? '')) : '';
             $lnmsSerial = trim((string) ($lnmsMemberSerials[$pos] ?? ''));
+            $posUncertain = ! empty($nbUncertain[$pos]) || ! empty($uncertainLnmsPositions[$pos]);
 
             if ($nbPeer === null) {
                 $status = 'undocumented_member';
@@ -4021,7 +4145,9 @@ GQL;
                 $hasDrift = true;
             }
 
+            $peerId = $nbPeer !== null ? trim((string) ($nbPeer['id'] ?? '')) : '';
             $rows[] = [
+                'id' => $peerId,
                 'member' => $pos,
                 'name' => $nbPeer !== null ? (string) ($nbPeer['name'] ?? 'Member #'.$pos) : 'Member #'.$pos,
                 'ui_url' => $nbPeer !== null ? (string) ($nbPeer['ui_url'] ?? '') : '',
@@ -4029,6 +4155,8 @@ GQL;
                 'librenms_serial' => $lnmsSerial !== '' ? $lnmsSerial : 'Missing',
                 'status' => $status,
                 'status_label' => $label,
+                'position_uncertain' => $posUncertain,
+                'can_approve' => $status === 'replacement_suspected' && ! $posUncertain && $peerId !== '',
             ];
         }
 
@@ -4083,12 +4211,12 @@ GQL;
 
     /**
      * Guided hardware replacement reconciliation:
-     * - `action = 'approve'` (default): updates Nautobot serial (preserving rack position & cables)
-     *   and archives full RMA / change / hardware history in Nautobot Notes.
+     * - `action = 'approve'` (default): updates Nautobot serial on the target device or specific VC stack member
+     *   after re-verifying VC membership and expected serials on the server, and archives RMA history in Notes.
      * - `action = 'investigate'`: keeps Nautobot serial untouched and records an investigation Note.
      *
      * @param array<string, mixed> $meta
-     * @return array{ok:bool,message:string,old_serial?:string,new_serial?:string}
+     * @return array{ok:bool,message:string,conflict?:bool,serial_updated?:bool,note_saved?:bool,note_error?:string,target_device_uuid?:string,member?:int,old_serial?:string,new_serial?:string}
      */
     public function applyHardwareReplacementUpdate(object $lnmsDevice, array $meta = []): array
     {
@@ -4097,15 +4225,191 @@ GQL;
             return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
         }
         $nb = DeviceMatcher::normalizeDevice($match['device'], $this->client->baseUrl());
-        $oldSerial = trim((string) ($nb['serial'] ?? ''));
-        $newSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        $lnmsDeviceId = (int) ($lnmsDevice->device_id ?? 0);
         $action = strtolower(trim((string) ($meta['action'] ?? 'approve')));
+        $hasMemberParam = array_key_exists('member', $meta) && $meta['member'] !== null && trim((string) $meta['member']) !== '';
+        $expectedOld = array_key_exists('expected_old_serial', $meta) && $meta['expected_old_serial'] !== null
+            ? trim((string) $meta['expected_old_serial'])
+            : null;
+        $expectedNew = array_key_exists('expected_new_serial', $meta) && $meta['expected_new_serial'] !== null
+            ? trim((string) $meta['expected_new_serial'])
+            : null;
 
         $rackPos = trim((string) ($meta['rack_position'] ?? ''));
         if ($rackPos === '' && $nb['rack'] !== '') {
+            $posPart = trim((string) ($nb['position'] ?? ''));
+            if ($posPart !== '' && ! str_starts_with(strtoupper($posPart), 'U')) {
+                $posPart = 'U'.$posPart;
+            }
             $rackPos = $nb['rack']
-                .($nb['position'] !== null ? ' / U'.$nb['position'] : '')
+                .($posPart !== '' ? ' / '.$posPart : '')
                 .($nb['face'] !== '' ? ' ('.$nb['face'].')' : '');
+        }
+
+        // Stack member replacement path: must verify VC membership, position certainty, and live serials on the server.
+        if ($hasMemberParam) {
+            if (! is_numeric($meta['member']) || (int) $meta['member'] <= 0) {
+                return ['ok' => false, 'message' => 'Invalid stack member position.'];
+            }
+            $memberPos = (int) $meta['member'];
+            $vcId = (string) ($nb['virtual_chassis_id'] ?? '');
+            if ($vcId === '') {
+                return ['ok' => false, 'conflict' => true, 'message' => 'Device is no longer part of a virtual chassis in Nautobot. Refresh the page and try again.'];
+            }
+
+            $vcPeers = $this->fetchVirtualChassisPeers($nb, $this->client->baseUrl());
+            $stackInfo = self::loadLibreNmsStackMemberInfo($lnmsDeviceId);
+
+            // Check for uncertain fallback numbering on either LibreNMS entPhysical or Nautobot VC peers.
+            $nbPeer = null;
+            $nbHasUncertainPos = false;
+            foreach ($vcPeers as $p) {
+                if (! isset($p['vc_position']) || ! is_numeric($p['vc_position']) || (int) $p['vc_position'] <= 0) {
+                    $nbHasUncertainPos = true;
+                } elseif ((int) $p['vc_position'] === $memberPos) {
+                    $nbPeer = $p;
+                }
+            }
+            if ($action === 'approve' && (! empty($stackInfo['uncertain'][$memberPos]) || ($nbPeer === null && $nbHasUncertainPos))) {
+                return [
+                    'ok' => false,
+                    'message' => "Cannot approve replacement for stack member #{$memberPos}: member position numbering is uncertain (fallback numbering was used). Open an investigation instead.",
+                ];
+            }
+            if ($nbPeer === null || trim((string) ($nbPeer['id'] ?? '')) === '') {
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'message' => "Stack member #{$memberPos} was not found in virtual chassis '{$nb['virtual_chassis_name']}'. Refresh the page and try again.",
+                ];
+            }
+
+            $memberUuid = trim((string) $nbPeer['id']);
+            // Re-fetch the target member directly from Nautobot to confirm live VC membership, position, and serial.
+            $liveMemberRes = $this->client->get('/api/dcim/devices/'.rawurlencode($memberUuid).'/', ['depth' => 1]);
+            if (! $liveMemberRes['ok'] || ! is_array($liveMemberRes['data'])) {
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'message' => "Could not verify stack member #{$memberPos} in Nautobot. Refresh the page and try again.",
+                ];
+            }
+            $liveMember = $liveMemberRes['data'];
+            $liveVcId = (string) ($liveMember['virtual_chassis']['id'] ?? '');
+            $liveVcPos = isset($liveMember['vc_position']) && is_numeric($liveMember['vc_position']) ? (int) $liveMember['vc_position'] : 0;
+            if ($liveVcId === '' || $liveVcId !== $vcId || $liveVcPos !== $memberPos) {
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'message' => "Stack member #{$memberPos} no longer belongs to the same virtual chassis position in Nautobot. Refresh the page and try again.",
+                ];
+            }
+
+            $memberName = trim((string) ($liveMember['name'] ?? $nbPeer['name'] ?? 'Member #'.$memberPos));
+            $oldSerial = trim((string) ($liveMember['serial'] ?? ''));
+            $newSerial = trim((string) ($stackInfo['serials'][$memberPos] ?? ''));
+
+            if ($action === 'approve') {
+                if ($expectedOld !== null && strcasecmp($expectedOld, $oldSerial) !== 0) {
+                    return [
+                        'ok' => false,
+                        'conflict' => true,
+                        'message' => "Nautobot serial for stack member #{$memberPos} changed since page load (expected '{$expectedOld}', current '{$oldSerial}'). Refresh the page and try again.",
+                    ];
+                }
+                if ($expectedNew !== null && strcasecmp($expectedNew, $newSerial) !== 0) {
+                    return [
+                        'ok' => false,
+                        'conflict' => true,
+                        'message' => "LibreNMS observed serial for stack member #{$memberPos} changed since page load (expected '{$expectedNew}', current '{$newSerial}'). Refresh the page and try again.",
+                    ];
+                }
+            }
+
+            $note = self::buildHardwareReplacementNote([
+                'action' => $action,
+                'old_serial' => $oldSerial,
+                'new_serial' => $newSerial,
+                'old_model' => (string) ($liveMember['device_type']['model'] ?? $nb['model'] ?? ''),
+                'new_model' => (string) ($lnmsDevice->hardware ?? ''),
+                'replacement_date' => trim((string) ($meta['replacement_date'] ?? '')) ?: gmdate('Y-m-d'),
+                'rma_number' => trim((string) ($meta['rma_number'] ?? '')),
+                'change_ref' => trim((string) ($meta['change_ref'] ?? '')),
+                'rack_position' => $rackPos,
+                'cable_count' => isset($meta['cable_count']) && is_numeric($meta['cable_count']) ? (int) $meta['cable_count'] : null,
+                'interface_changes' => trim("Stack member #{$memberPos} ({$memberName})".(trim((string) ($meta['interface_changes'] ?? '')) !== '' ? ' — '.trim((string) $meta['interface_changes']) : '')),
+            ]);
+
+            if ($action === 'investigate') {
+                $nRes = $this->addDeviceNoteByUuid($memberUuid, $note, $lnmsDeviceId);
+                if (! $nRes['ok']) {
+                    return $nRes;
+                }
+
+                return [
+                    'ok' => true,
+                    'target_device_uuid' => $memberUuid,
+                    'member' => $memberPos,
+                    'old_serial' => $oldSerial,
+                    'new_serial' => $newSerial,
+                    'message' => "Investigation note recorded on stack member #{$memberPos} ({$memberName}) in Nautobot (serial left unchanged pending review).",
+                ];
+            }
+
+            if ($newSerial === '') {
+                return ['ok' => false, 'message' => "No live entPhysical serial number available in LibreNMS for stack member #{$memberPos}."];
+            }
+
+            $patchRes = $this->client->patch('/api/dcim/devices/'.rawurlencode($memberUuid).'/', ['serial' => $newSerial]);
+            if (! $patchRes['ok']) {
+                return ['ok' => false, 'message' => $patchRes['error'] ?? "Failed to update serial for stack member #{$memberPos} in Nautobot."];
+            }
+            $this->forgetDeviceCache($lnmsDeviceId);
+
+            $noteRes = $this->addDeviceNoteByUuid($memberUuid, $note, $lnmsDeviceId);
+            if (! $noteRes['ok']) {
+                $noteErr = (string) ($noteRes['message'] ?? 'unknown error');
+
+                return [
+                    'ok' => true,
+                    'serial_updated' => true,
+                    'note_saved' => false,
+                    'note_error' => $noteErr,
+                    'target_device_uuid' => $memberUuid,
+                    'member' => $memberPos,
+                    'old_serial' => $oldSerial,
+                    'new_serial' => $newSerial,
+                    'message' => "Serial for stack member #{$memberPos} ({$memberName}) was saved to {$newSerial} in Nautobot, but saving the RMA history note failed: {$noteErr}.",
+                ];
+            }
+
+            return [
+                'ok' => true,
+                'serial_updated' => true,
+                'note_saved' => true,
+                'target_device_uuid' => $memberUuid,
+                'member' => $memberPos,
+                'old_serial' => $oldSerial,
+                'new_serial' => $newSerial,
+                'message' => "Approved replacement for stack member #{$memberPos} ({$memberName}): updated serial to {$newSerial}, preserved rack/cables, and archived full RMA history in Nautobot Notes.",
+            ];
+        }
+
+        // Standalone / main device replacement path.
+        $oldSerial = trim((string) ($nb['serial'] ?? ''));
+        $newSerial = trim((string) ($lnmsDevice->serial ?? ''));
+        $deviceUuid = (string) ($nb['id'] ?? '');
+
+        if ($action === 'approve' && ($nb['virtual_chassis_id'] ?? '') !== '' && strcasecmp($oldSerial, $newSerial) === 0) {
+            return ['ok' => false, 'message' => "Stack member replacement requires specifying the 'member' position."];
+        }
+        if ($action === 'approve') {
+            if ($expectedOld !== null && strcasecmp($expectedOld, $oldSerial) !== 0) {
+                return ['ok' => false, 'conflict' => true, 'message' => "Nautobot serial changed since page load (expected '{$expectedOld}', current '{$oldSerial}'). Refresh the page and try again."];
+            }
+            if ($expectedNew !== null && strcasecmp($expectedNew, $newSerial) !== 0) {
+                return ['ok' => false, 'conflict' => true, 'message' => "LibreNMS observed serial changed since page load (expected '{$expectedNew}', current '{$newSerial}'). Refresh the page and try again."];
+            }
         }
 
         $note = self::buildHardwareReplacementNote([
@@ -4123,13 +4427,14 @@ GQL;
         ]);
 
         if ($action === 'investigate') {
-            $nRes = $this->addDeviceNote($lnmsDevice, $note);
+            $nRes = $this->addDeviceNoteByUuid($deviceUuid, $note, $lnmsDeviceId);
             if (! $nRes['ok']) {
                 return $nRes;
             }
 
             return [
                 'ok' => true,
+                'target_device_uuid' => $deviceUuid,
                 'old_serial' => $oldSerial,
                 'new_serial' => $newSerial,
                 'message' => 'Investigation note recorded in Nautobot (serial left unchanged pending review).',
@@ -4145,14 +4450,55 @@ GQL;
             return $upd;
         }
 
-        $this->addDeviceNote($lnmsDevice, $note);
+        $noteRes = $this->addDeviceNoteByUuid($deviceUuid, $note, $lnmsDeviceId);
+        if (! $noteRes['ok']) {
+            $noteErr = (string) ($noteRes['message'] ?? 'unknown error');
+
+            return [
+                'ok' => true,
+                'serial_updated' => true,
+                'note_saved' => false,
+                'note_error' => $noteErr,
+                'target_device_uuid' => $deviceUuid,
+                'old_serial' => $oldSerial,
+                'new_serial' => $newSerial,
+                'message' => "Serial was saved to {$newSerial} in Nautobot, but saving the RMA history note failed: {$noteErr}.",
+            ];
+        }
 
         return [
             'ok' => true,
+            'serial_updated' => true,
+            'note_saved' => true,
+            'target_device_uuid' => $deviceUuid,
             'old_serial' => $oldSerial,
             'new_serial' => $newSerial,
             'message' => "Approved replacement: updated serial to {$newSerial}, preserved rack/cables, and archived full RMA history in Nautobot Notes.",
         ];
+    }
+
+    /**
+     * Create a Note attached to a specific Nautobot Device UUID.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    private function addDeviceNoteByUuid(string $deviceUuid, string $noteText, int $lnmsDeviceId = 0): array
+    {
+        $text = trim($noteText);
+        if ($text === '' || $deviceUuid === '') {
+            return ['ok' => false, 'message' => 'Note text and device UUID are required.'];
+        }
+        $res = $this->client->post('/api/extras/notes/', [
+            'assigned_object_type' => 'dcim.device',
+            'assigned_object_id' => $deviceUuid,
+            'note' => $text,
+        ]);
+        if (! $res['ok']) {
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to add note'];
+        }
+        $this->forgetDeviceCache($lnmsDeviceId);
+
+        return ['ok' => true, 'message' => 'Note added to Nautobot.'];
     }
 
     /**
@@ -4288,7 +4634,7 @@ GQL;
     /**
      * Update a Device's operational status in Nautobot (e.g. Active, Maintenance, Staged, Decommissioning).
      *
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,device_uuid?:string}
      */
     public function updateDeviceStatus(object $lnmsDevice, string $statusName): array
     {
@@ -4297,15 +4643,17 @@ GQL;
             return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
         }
         $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $oldStatus = (string) ($match['device']['status']['name'] ?? $match['device']['status']['label'] ?? '');
+        $before = ['status' => $oldStatus];
         $res = $this->client->patch('/api/dcim/devices/'.rawurlencode($deviceUuid).'/', [
             'status' => trim($statusName),
         ]);
         if (! $res['ok']) {
-            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update status'];
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update status', 'before' => $before, 'device_uuid' => $deviceUuid];
         }
         $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
 
-        return ['ok' => true, 'message' => 'Device status updated to '.$statusName.'.'];
+        return ['ok' => true, 'message' => 'Device status updated to '.$statusName.'.', 'before' => $before, 'device_uuid' => $deviceUuid];
     }
 
     /**
@@ -4423,10 +4771,11 @@ GQL;
             return ['ok' => false, 'message' => 'Device not found in Nautobot.'];
         }
         $deviceUuid = (string) ($match['device']['id'] ?? '');
+        $rawFace = $match['device']['face'] ?? '';
         $before = [
             'rack' => (string) ($match['device']['rack']['id'] ?? ''),
             'position' => $match['device']['position'] ?? null,
-            'face' => (string) ($match['device']['face']['value'] ?? $match['device']['face'] ?? ''),
+            'face' => is_array($rawFace) ? (string) ($rawFace['value'] ?? $rawFace['label'] ?? '') : (string) $rawFace,
             'serial' => (string) ($match['device']['serial'] ?? ''),
             'asset_tag' => (string) ($match['device']['asset_tag'] ?? ''),
             'comments' => (string) ($match['device']['comments'] ?? ''),
@@ -4625,7 +4974,7 @@ GQL;
      * Update a Device's Custom Fields and/or local_config_context_data JSON in Nautobot.
      *
      * @param array<string, mixed> $customFields
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,before?:array<string,mixed>,device_uuid?:string}
      */
     public function updateCustomFieldsAndContext(object $lnmsDevice, array $customFields, ?string $localContextJson = null): array
     {
@@ -4635,17 +4984,25 @@ GQL;
         }
         $deviceUuid = (string) ($match['device']['id'] ?? '');
         $payload = [];
+        $before = [];
         if ($customFields !== []) {
             $payload['custom_fields'] = $customFields;
+            $existingCf = is_array($match['device']['custom_fields'] ?? null) ? $match['device']['custom_fields'] : [];
+            $beforeCf = [];
+            foreach (array_keys($customFields) as $cfKey) {
+                $beforeCf[(string) $cfKey] = $existingCf[$cfKey] ?? null;
+            }
+            $before['custom_fields'] = $beforeCf;
         }
         if ($localContextJson !== null) {
+            $before['local_config_context_data'] = $match['device']['local_config_context_data'] ?? null;
             $trimmed = trim($localContextJson);
             if ($trimmed === '') {
                 $payload['local_config_context_data'] = null;
             } else {
                 $decoded = json_decode($trimmed, true);
                 if (! is_array($decoded)) {
-                    return ['ok' => false, 'message' => 'Local Config Context must be a valid JSON object.'];
+                    return ['ok' => false, 'message' => 'Local Config Context must be a valid JSON object.', 'before' => $before, 'device_uuid' => $deviceUuid];
                 }
                 $payload['local_config_context_data'] = $decoded;
             }
@@ -4656,11 +5013,11 @@ GQL;
 
         $res = $this->client->patch('/api/dcim/devices/'.rawurlencode($deviceUuid).'/', $payload);
         if (! $res['ok']) {
-            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update device fields'];
+            return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update device fields', 'before' => $before, 'device_uuid' => $deviceUuid];
         }
         $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
 
-        return ['ok' => true, 'message' => 'Updated in Nautobot.'];
+        return ['ok' => true, 'message' => 'Updated in Nautobot.', 'before' => $before, 'device_uuid' => $deviceUuid];
     }
 
     /**
@@ -5318,7 +5675,7 @@ GQL;
         return ['notes' => $notes, 'changes' => $changes];
     }
 
-    /** @return list<array{name:string,position:string,ui_url:string,lnms_url:string,is_current:bool}> */
+    /** @return list<array<string, mixed>> */
     private function fetchVirtualChassisPeers(array $nbDevice, string $baseUrl): array
     {
         $vcId = (string) ($nbDevice['virtual_chassis_id'] ?? '');
@@ -5342,6 +5699,7 @@ GQL;
             $vcPos = isset($d['vc_position']) && is_numeric($d['vc_position']) ? (int) $d['vc_position'] : null;
             $out[] = [
                 'id' => $id,
+                'virtual_chassis_id' => (string) ($d['virtual_chassis']['id'] ?? $vcId),
                 'name' => $name,
                 'vc_position' => $vcPos,
                 'position' => $vcPos !== null ? '#'.$vcPos : '',
@@ -5534,13 +5892,12 @@ GQL;
             return null;
         }
         try {
-            $dev = \App\Models\Device::query()
-                ->where('hostname', $nbDeviceName)
-                ->orWhere('hostname', 'LIKE', $nbDeviceName.'.%')
-                ->orWhere('sysName', $nbDeviceName)
-                ->first(['device_id']);
+            $res = (new LocalDeviceResolver())->resolveByNameOnly($nbDeviceName, ['device_id']);
+            if ($res['ambiguous'] || $res['device'] === null) {
+                return null;
+            }
 
-            return $dev !== null ? (int) $dev->device_id : null;
+            return (int) $res['device']->device_id;
         } catch (Throwable) {
             return null;
         }

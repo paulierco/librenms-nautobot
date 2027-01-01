@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 
 use App\Models\Location;
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 
@@ -98,20 +99,23 @@ final class SyncLocationsCommand extends Command
             return self::FAILURE;
         }
 
-        // Phase 1: Plan real changes safely before mutating any device or location.
+        // Phase 1: Resolve all Nautobot records and group by LibreNMS device_id before planning location changes.
         $plan = [];
         $adoptions = [];
         $skippedAmbiguous = 0;
         $skippedOverride = 0;
 
+        $resolver = LocalDeviceResolver::fromSettings();
+        $resolvedEntries = [];
+
         foreach ($devRes['items'] as $nbDev) {
             $devName = trim((string) ($nbDev['name'] ?? ''));
-            $locId = (string) ($nbDev['location']['id'] ?? '');
-            if ($devName === '' || $locId === '' || ! isset($nbLocationsById[$locId])) {
+            $nbUuid = trim((string) ($nbDev['id'] ?? ''));
+            if ($devName === '' && $nbUuid === '') {
                 continue;
             }
 
-            $matched = SyncStatusCommand::matchSingleDevice($devName, ['device_id', 'hostname', 'location_id', 'override_sysLocation']);
+            $matched = $resolver->resolve($devName, $nbUuid !== '' ? $nbUuid : null, ['device_id', 'hostname', 'location_id', 'override_sysLocation']);
             if ($matched['ambiguous']) {
                 $skippedAmbiguous++;
                 $this->warn("Skipping ambiguous Nautobot host '{$devName}' (matched multiple LibreNMS devices).");
@@ -119,6 +123,30 @@ final class SyncLocationsCommand extends Command
             }
             $device = $matched['device'];
             if ($device === null) {
+                continue;
+            }
+            $resolvedEntries[] = [
+                'nb' => $nbDev,
+                'device' => $device,
+                'device_id' => (int) $device->device_id,
+                'matched_by' => $matched['matched_by'],
+            ];
+        }
+
+        $grouped = LocalDeviceResolver::groupByDeviceId($resolvedEntries, $resolver->pinnedUuidMap());
+
+        foreach ($grouped['ambiguous'] as $deviceId => $amb) {
+            $skippedAmbiguous++;
+            $dev = $amb['device'];
+            $summary = LocalDeviceResolver::formatDuplicateRecordsSummary($amb['records']);
+            $this->warn("Skipping ambiguous device {$dev->hostname} (#{$deviceId}): matched ".count($amb['records'])." Nautobot records ({$summary}). Pin the intended Nautobot UUID to disambiguate.");
+        }
+
+        foreach ($grouped['unique'] as $entry) {
+            $nbDev = $entry['nb'];
+            $device = $entry['device'];
+            $locId = (string) ($nbDev['location']['id'] ?? '');
+            if ($locId === '' || ! isset($nbLocationsById[$locId])) {
                 continue;
             }
 

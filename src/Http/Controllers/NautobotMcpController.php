@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 use stdClass;
@@ -321,22 +322,23 @@ final class NautobotMcpController
         ];
     }
 
-    /** @param array<string, mixed> $args */
-    private function resolveDevice(array $args): ?Device
+    /**
+     * @param array<string, mixed> $args
+     * @return array{device:?Device,ambiguous:bool}
+     */
+    private function resolveDevice(array $args): array
     {
         if (! empty($args['device_id']) && is_int($args['device_id'])) {
-            return Device::query()->find($args['device_id']);
+            return ['device' => Device::query()->find($args['device_id']), 'ambiguous' => false];
         }
         $host = trim((string) ($args['hostname'] ?? ''));
         if ($host !== '') {
-            return Device::query()
-                ->where('hostname', $host)
-                ->orWhere('hostname', 'LIKE', $host.'.%')
-                ->orWhere('sysName', $host)
-                ->first();
+            $res = (new LocalDeviceResolver())->resolveByNameOnly($host, ['*']);
+
+            return ['device' => $res['device'], 'ambiguous' => $res['ambiguous']];
         }
 
-        return null;
+        return ['device' => null, 'ambiguous' => false];
     }
 
     /**
@@ -345,7 +347,13 @@ final class NautobotMcpController
      */
     private function handleDeviceTool(array $args, NautobotDataService $service, bool $isBearer, callable $projector): JsonResponse
     {
-        $device = $this->resolveDevice($args);
+        $resolved = $this->resolveDevice($args);
+        if ($resolved['ambiguous']) {
+            $host = trim((string) ($args['hostname'] ?? ''));
+
+            return response()->json(['ok' => false, 'ambiguous' => true, 'error' => "Ambiguous hostname '{$host}': matched multiple devices. Provide device_id instead."], 409);
+        }
+        $device = $resolved['device'];
         if ($device === null) {
             return response()->json(['ok' => false, 'error' => 'Device not found (provide device_id or hostname).'], 404);
         }
@@ -360,7 +368,13 @@ final class NautobotMcpController
     /** @param array<string, mixed> $args */
     private function handleCableTrace(array $args, NautobotDataService $service, bool $isBearer): JsonResponse
     {
-        $device = $this->resolveDevice($args);
+        $resolved = $this->resolveDevice($args);
+        if ($resolved['ambiguous']) {
+            $host = trim((string) ($args['hostname'] ?? ''));
+
+            return response()->json(['ok' => false, 'ambiguous' => true, 'error' => "Ambiguous hostname '{$host}': matched multiple devices. Provide device_id instead."], 409);
+        }
+        $device = $resolved['device'];
         if ($device === null) {
             return response()->json(['ok' => false, 'error' => 'Device not found.'], 404);
         }

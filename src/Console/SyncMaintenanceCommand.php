@@ -8,6 +8,7 @@ use App\Models\AlertSchedule;
 use App\Models\Device;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 
@@ -67,8 +68,10 @@ final class SyncMaintenanceCommand extends Command
         $force = (bool) $this->option('force');
         $maxChanges = max(1, (int) $this->option('max-changes'));
 
+        // Fetch all devices (depth=1) so duplicate Nautobot names (e.g. one Maintenance + one Active)
+        // are detected as ambiguous rather than silently acting on a single record, and locations are available for logs.
         $res = $client->listAll('/api/dcim/devices/', [
-            'status' => 'Maintenance',
+            'depth' => 1,
             'limit' => 250,
         ], 50, 20000);
         if (! $res['available']) {
@@ -77,28 +80,51 @@ final class SyncMaintenanceCommand extends Command
             return self::FAILURE;
         }
         if (! empty($res['truncated']) && ! $force) {
-            $this->error("Safety abort: Nautobot Maintenance device list was truncated ({$res['count']} total, fetched ".count($res['items']).'). Re-run with --force to override.');
+            $this->error("Safety abort: Nautobot device list was truncated ({$res['count']} total, fetched ".count($res['items']).'). Re-run with --force to override.');
 
             return self::FAILURE;
         }
 
-        // Phase 1: Plan maintenance window updates + optional expirations.
-        $planSync = [];
+        // AlertSchedule::setStartAttribute()/setEndAttribute() parse naive strings in config('app.timezone')
+        // before converting to UTC, so always pass explicit UTC ISO-8601 ('Z') strings to the model setters,
+        // and keep raw UTC 'Y-m-d H:i:s' for query-builder checks/updates that bypass mutators.
+        $window = self::buildUtcWindow(time(), $hours);
+        $nowSql = $window['now_sql'];
+        $startIso = $window['start_iso'];
+        $endIso = $window['end_iso'];
+        $endLabel = $window['end_label'];
+
+        // Phase 1: Resolve all Nautobot records and group by LibreNMS device_id.
+        $planNew = [];
+        $planRenew = [];
         $activeMaintIds = [];
+        $ambiguousDeviceIds = [];
         $skippedAmbiguous = 0;
 
         if (! $dryRun) {
             SuppressionStateStore::pruneExpiredMaintenance();
         }
 
+        $trackedMaintIds = array_fill_keys(
+            SuppressionStateStore::deviceIdsWithReason(SuppressionStateStore::REASON_MAINTENANCE),
+            true
+        );
+
+        $resolver = LocalDeviceResolver::fromSettings();
+        $resolvedEntries = [];
+
         foreach ($res['items'] as $nbDev) {
             $name = trim((string) ($nbDev['name'] ?? ''));
-            if ($name === '') {
+            $nbUuid = trim((string) ($nbDev['id'] ?? ''));
+            if ($name === '' && $nbUuid === '') {
                 continue;
             }
-            $matched = SyncStatusCommand::matchSingleDevice($name);
+            $matched = $resolver->resolve($name, $nbUuid !== '' ? $nbUuid : null, ['device_id', 'hostname', 'disable_notify']);
             if ($matched['ambiguous']) {
                 $skippedAmbiguous++;
+                foreach ($matched['candidate_ids'] as $candId) {
+                    $ambiguousDeviceIds[$candId] = true;
+                }
                 $this->warn("Skipping ambiguous Nautobot host '{$name}' (matched multiple LibreNMS devices).");
                 continue;
             }
@@ -106,44 +132,73 @@ final class SyncMaintenanceCommand extends Command
             if ($device === null) {
                 continue;
             }
-            $activeMaintIds[(int) $device->device_id] = true;
-            $planSync[] = $device;
+            $resolvedEntries[] = [
+                'nb' => $nbDev,
+                'device' => $device,
+                'device_id' => (int) $device->device_id,
+                'matched_by' => $matched['matched_by'],
+            ];
+        }
+
+        $grouped = LocalDeviceResolver::groupByDeviceId($resolvedEntries, $resolver->pinnedUuidMap());
+
+        foreach ($grouped['ambiguous'] as $deviceId => $amb) {
+            $skippedAmbiguous++;
+            $ambiguousDeviceIds[$deviceId] = true;
+            $dev = $amb['device'];
+            $summary = LocalDeviceResolver::formatDuplicateRecordsSummary($amb['records']);
+            $this->warn("Skipping ambiguous device {$dev->hostname} (#{$deviceId}): matched ".count($amb['records'])." Nautobot records ({$summary}). Leaving maintenance window unchanged.");
+        }
+
+        foreach ($grouped['unique'] as $deviceId => $entry) {
+            $nbDev = $entry['nb'];
+            $status = strtolower(trim((string) ($nbDev['status']['name'] ?? $nbDev['status']['label'] ?? '')));
+            if ($status !== 'maintenance') {
+                continue;
+            }
+            /** @var Device $device */
+            $device = $entry['device'];
+            $activeMaintIds[$deviceId] = true;
+            $title = '[Nautobot Auto] '.$device->hostname;
+            $isActiveRenewal = isset($trackedMaintIds[$deviceId])
+                && AlertSchedule::query()->where('title', $title)->where('end', '>', $nowSql)->exists();
+            if ($isActiveRenewal) {
+                $planRenew[] = $device;
+            } else {
+                $planNew[] = $device;
+            }
         }
 
         $planExpire = [];
         if ($expireFinished) {
-            foreach (SuppressionStateStore::deviceIdsWithReason(SuppressionStateStore::REASON_MAINTENANCE) as $trackedId) {
-                if (! isset($activeMaintIds[$trackedId])) {
-                    $planExpire[] = $trackedId;
+            foreach (array_keys($trackedMaintIds) as $trackedId) {
+                if (isset($activeMaintIds[$trackedId]) || isset($ambiguousDeviceIds[$trackedId])) {
+                    continue;
                 }
+                $planExpire[] = (int) $trackedId;
             }
         }
 
-        $totalChanges = count($planSync) + count($planExpire);
+        // Only new windows and ended windows count against --max-changes; renewals of plugin-owned active windows are always allowed.
+        $totalChanges = count($planNew) + count($planExpire);
         if ($totalChanges > $maxChanges && ! $force) {
-            $this->error("Safety abort: planned {$totalChanges} maintenance change(s), which exceeds --max-changes={$maxChanges}. Review with --dry-run or pass --force.");
+            $this->error("Safety abort: planned {$totalChanges} maintenance change(s) (".count($planNew).' new, '.count($planExpire).' ended; '.count($planRenew)." renewal(s) excluded), which exceeds --max-changes={$maxChanges}. Review with --dry-run or pass --force.");
 
             return self::FAILURE;
         }
 
         // Phase 2: Apply planned changes.
-        // AlertSchedule::setStartAttribute()/setEndAttribute() parse naive strings in config('app.timezone')
-        // before converting to UTC, so always pass explicit UTC ISO-8601 ('Z') strings to the model setters,
-        // and keep raw UTC 'Y-m-d H:i:s' for query-builder updates that bypass mutators.
-        $window = self::buildUtcWindow(time(), $hours);
-        $nowSql = $window['now_sql'];
-        $startIso = $window['start_iso'];
-        $endIso = $window['end_iso'];
-        $endLabel = $window['end_label'];
-        $synced = 0;
+        $created = 0;
+        $renewed = 0;
         $expired = 0;
 
-        foreach ($planSync as $device) {
+        $applySchedule = function (Device $device, bool $isRenewal) use ($dryRun, $startIso, $endIso, $endLabel): void {
             $title = '[Nautobot Auto] '.$device->hostname;
             if ($dryRun) {
-                $this->line("DRY-RUN: would schedule maintenance for {$device->hostname} (#{$device->device_id}) until {$endLabel} UTC");
-                $synced++;
-                continue;
+                $verb = $isRenewal ? 'renew' : 'create';
+                $this->line("DRY-RUN: would {$verb} maintenance for {$device->hostname} (#{$device->device_id}) until {$endLabel} UTC");
+
+                return;
             }
 
             $schedule = AlertSchedule::query()->where('title', $title)->first();
@@ -168,15 +223,24 @@ final class SyncMaintenanceCommand extends Command
                 (bool) ($device->disable_notify ?? false),
                 ['schedule_title' => $title, 'end' => $endIso]
             );
-            $this->info("Synced maintenance window for {$device->hostname} until {$endLabel} UTC");
-            $synced++;
+            $verb = $isRenewal ? 'Renewed' : 'Created';
+            $this->info("{$verb} maintenance window for {$device->hostname} until {$endLabel} UTC");
+        };
+
+        foreach ($planNew as $device) {
+            $applySchedule($device, false);
+            $created++;
+        }
+        foreach ($planRenew as $device) {
+            $applySchedule($device, true);
+            $renewed++;
         }
 
         foreach ($planExpire as $deviceId) {
             $device = Device::query()->find($deviceId, ['device_id', 'hostname']);
             $title = $device !== null ? '[Nautobot Auto] '.$device->hostname : '';
             if ($dryRun) {
-                $this->line("DRY-RUN: would expire [Nautobot Auto] maintenance window for device #{$deviceId}");
+                $this->line("DRY-RUN: would end [Nautobot Auto] maintenance window for device #{$deviceId}");
                 $expired++;
                 continue;
             }
@@ -187,11 +251,11 @@ final class SyncMaintenanceCommand extends Command
                     ->update(['end' => $nowSql]);
             }
             SuppressionStateStore::clearReason($deviceId, SuppressionStateStore::REASON_MAINTENANCE);
-            $this->info("Expired [Nautobot Auto] maintenance window for device #{$deviceId}");
+            $this->info("Ended [Nautobot Auto] maintenance window for device #{$deviceId}");
             $expired++;
         }
 
-        $this->info("Done. Synced: {$synced}, Expired: {$expired}, Skipped ambiguous: {$skippedAmbiguous}.");
+        $this->info("Done. New: {$created}, Renewed: {$renewed}, Ended: {$expired}, Skipped ambiguous: {$skippedAmbiguous}.");
 
         return self::SUCCESS;
     }

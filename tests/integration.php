@@ -301,6 +301,12 @@ $nbLocationsList = [
     ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2', 'latitude' => null, 'longitude' => null],
 ];
 $nbExtraDevices = [];
+$nbDeviceByIdOverrides = [];
+$nbVcPeersOverride = null;
+$nbRedirectTarget = null;
+$nbRedirectHits = [];
+$nbNotesFail500 = false;
+$nbInterfacesByDevice = [];
 $tinyPng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
 
 $nbDeviceA = [
@@ -337,22 +343,57 @@ Http::fake(function (ClientRequest $req) use (
     &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated,
     &$nbStatus500, &$nbZeroDevices,
     &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides,
-    &$nbLocationsList, &$nbExtraDevices, $nbUrl, $tinyPng,
+    &$nbLocationsList, &$nbExtraDevices, &$nbDeviceByIdOverrides, &$nbVcPeersOverride,
+    &$nbRedirectTarget, &$nbRedirectHits, &$nbNotesFail500, &$nbInterfacesByDevice,
+    $nbUrl, $tinyPng,
     $nbDeviceA, $nbDeviceB, $d1Uuid, $d2Uuid, $d1IfUuid, $d2IfUuid,
     $ownCableUuid, $foreignCableUuid, $foreignLinkUuid,
     $d1RackUuid, $d1LocUuid, $d1AttUuid, $d1RackAttUuid, $d1LocAttUuid, $otherAttUuid
 ) {
     $method = strtoupper($req->method());
     $url = $req->url();
+    $host = (string) (parse_url($url, PHP_URL_HOST) ?? '');
     $path = (string) (parse_url($url, PHP_URL_PATH) ?? '');
     parse_str((string) (parse_url($url, PHP_URL_QUERY) ?? ''), $qs);
+
+    if ($nbRedirectTarget !== null) {
+        $targetHost = (string) (parse_url($nbRedirectTarget, PHP_URL_HOST) ?? '');
+        $targetScheme = (string) (parse_url($nbRedirectTarget, PHP_URL_SCHEME) ?? '');
+        $reqScheme = (string) (parse_url($url, PHP_URL_SCHEME) ?? '');
+        if ($host === $targetHost && $reqScheme === $targetScheme) {
+            $nbRedirectHits[] = ['method' => $method, 'url' => $url, 'auth' => $req->header('Authorization')];
+
+            return Http::response(['id' => 'redirected-ok', 'nautobot-version' => '3.2.11'], 200);
+        }
+
+        return Http::response('', 301, ['Location' => rtrim($nbRedirectTarget, '/').$path]);
+    }
 
     if (in_array($method, ['POST', 'PATCH', 'PUT', 'DELETE'], true)) {
         $writes[] = ['method' => $method, 'path' => $path, 'data' => $req->data()];
     }
 
-    if ($path === '/api/graphql/' && $nbGraphql500) {
-        return Http::response(['detail' => 'simulated GraphQL 500'], 500);
+    if ($path === '/api/graphql/') {
+        if ($nbGraphql500) {
+            return Http::response(['detail' => 'simulated GraphQL 500'], 500);
+        }
+
+        return Http::response(['data' => ['__typename' => 'Query']], 200);
+    }
+    if ($path === '/api/extras/notes/' && $method === 'POST') {
+        if ($nbNotesFail500) {
+            return Http::response(['detail' => 'simulated notes 500'], 500);
+        }
+
+        return Http::response(['id' => 'note-1'], 201);
+    }
+    if ($path === '/api/dcim/interfaces/') {
+        $devFilter = (string) ($qs['device'] ?? $qs['device_id'] ?? '');
+        if ($devFilter !== '' && isset($nbInterfacesByDevice[$devFilter])) {
+            [$st, $body] = $nbInterfacesByDevice[$devFilter];
+
+            return Http::response($body, $st);
+        }
     }
     if ($path === '/api/dcim/interfaces/' && $nbInterfacesOverride !== null) {
         if ($nbInterfacesOverride === '500') {
@@ -383,6 +424,9 @@ Http::fake(function (ClientRequest $req) use (
         return Http::response(['count' => count($nbLocationsList), 'next' => null, 'results' => $nbLocationsList], 200);
     }
     if ($path === '/api/dcim/devices/') {
+        if ($nbVcPeersOverride !== null && (! empty($qs['virtual_chassis']) || ! empty($qs['virtual_chassis_id']))) {
+            return Http::response(['count' => count($nbVcPeersOverride), 'next' => null, 'results' => $nbVcPeersOverride], 200);
+        }
         if ($nbZeroDevices) {
             return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
         }
@@ -421,10 +465,25 @@ Http::fake(function (ClientRequest $req) use (
 
         return Http::response(['count' => count($allDevs), 'next' => null, 'results' => $allDevs], 200);
     }
+    if (preg_match('#^/api/dcim/devices/([^/]+)/$#', $path, $dm) === 1 && isset($nbDeviceByIdOverrides[$dm[1]])) {
+        if ($method === 'PATCH') {
+            return Http::response(array_merge($nbDeviceByIdOverrides[$dm[1]], $req->data()), 200);
+        }
+
+        return Http::response($nbDeviceByIdOverrides[$dm[1]], 200);
+    }
     if ($path === "/api/dcim/devices/{$d1Uuid}/") {
+        if ($method === 'PATCH') {
+            return Http::response(array_merge($nbDeviceA, $req->data()), 200);
+        }
+
         return Http::response($nbDeviceA, 200);
     }
     if ($path === "/api/dcim/devices/{$d2Uuid}/") {
+        if ($method === 'PATCH') {
+            return Http::response(array_merge($nbDeviceB, $req->data()), 200);
+        }
+
         return Http::response($nbDeviceB, 200);
     }
     if ($path === "/api/dcim/interfaces/{$d1IfUuid}/") {
@@ -2222,6 +2281,559 @@ try {
     StateTableHelper::resetCache();
     DB::table('nautobot_issues')->delete();
     DB::table('nautobot_api_metrics')->where('metric_key', IssueHistoryStore::MARKER_KEY)->delete();
+    try {
+        Cache::forget('nautobot.circuit_breaker');
+        Cache::flush();
+    } catch (Throwable) {
+    }
+    $setPluginSettings();
+}
+
+echo "\n=== PR 1: Alerts and writes that go wrong (1.1 through 1.8) ===\n";
+$pr1CreatedDeviceIds = [];
+try {
+    // Helper to create disposable test devices cleaned up in finally.
+    $makePr1Dev = static function (string $hostname, string $sysName = '', string $serial = '', int $disableNotify = 0) use (&$pr1CreatedDeviceIds): Device {
+        $d = new Device();
+        $d->hostname = $hostname;
+        $d->sysName = $sysName;
+        $d->os = 'aos';
+        $d->serial = $serial;
+        $d->hardware = 'OS6860N';
+        $d->version = '8.10.93.R03';
+        $d->ip = '10.88.0.1';
+        $d->status = 1;
+        $d->status_reason = '';
+        $d->disabled = 0;
+        $d->disable_notify = $disableNotify;
+        $d->last_discovered = '2026-12-28 06:00:00';
+        $d->save();
+        $pr1CreatedDeviceIds[] = (int) $d->device_id;
+
+        return $d;
+    };
+
+    // -----------------------------------------------------------------
+    // 1.1: Duplicate Nautobot names switch a mute on and off
+    // -----------------------------------------------------------------
+    $dupDev = $makePr1Dev('dup-sw.example.com', 'dup-sw.example.com', 'SN-DUP1', 0);
+    $dupUuidMaint = '11110001-1111-4111-8111-111111111111';
+    $dupUuidActive = '11110002-1111-4111-8111-111111111111';
+    $dupNbMaint = [
+        'id' => $dupUuidMaint,
+        'name' => 'dup-sw.example.com',
+        'status' => ['name' => 'Maintenance', 'color' => 'f59e0b'],
+        'location' => ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ'],
+        'serial' => 'SN-DUP1',
+    ];
+    $dupNbActive = [
+        'id' => $dupUuidActive,
+        'name' => 'dup-sw.example.com',
+        'status' => ['name' => 'Active', 'color' => '22c55e'],
+        'location' => ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2'],
+        'serial' => 'SN-DUP2',
+    ];
+    $nbStatusOverrides = ['sw-alpha' => 'Active', 'sw-beta' => 'Active'];
+    $nbExtraDevices = [$dupNbMaint, $dupNbActive];
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('alert_schedulables')->delete();
+    DB::table('alert_schedule')->delete();
+
+    // 1.1a: 3 consecutive sync-status --unmute-active runs must NEVER change disable_notify and must print both IDs and locations.
+    $states11a = [];
+    $out11a = '';
+    for ($r = 0; $r < 3; $r++) {
+        Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+        $out11a = Artisan::output();
+        $states11a[] = (int) Device::query()->find($dupDev->device_id)->disable_notify;
+    }
+    $check(
+        $states11a === [0, 0, 0]
+        && str_contains($out11a, $dupUuidMaint)
+        && str_contains($out11a, $dupUuidActive)
+        && str_contains($out11a, 'HQ')
+        && str_contains($out11a, 'DC2')
+        && str_contains($out11a, 'Skipped ambiguous: 1'),
+        'pr1-1.1a: duplicate Nautobot names never flip mute across 3 sync-status runs and print both Nautobot IDs and locations',
+        'states='.json_encode($states11a).' out='.trim($out11a)
+    );
+
+    // 1.1b: Pinning UUID picks the right duplicate record (Maintenance mutes, Active unmutes).
+    SettingsStore::setDeviceBinding($dupDev->device_id, $dupUuidMaint);
+    Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+    $mutedWhenPinnedMaint = (int) Device::query()->find($dupDev->device_id)->disable_notify;
+    SettingsStore::setDeviceBinding($dupDev->device_id, $dupUuidActive);
+    Artisan::call('nautobot:sync-status', ['--unmute-active' => true]);
+    $unmutedWhenPinnedActive = (int) Device::query()->find($dupDev->device_id)->disable_notify;
+    SettingsStore::clearDeviceBinding($dupDev->device_id);
+    $check(
+        $mutedWhenPinnedMaint === 1 && $unmutedWhenPinnedActive === 0,
+        'pr1-1.1b: pinned UUID disambiguates duplicate Nautobot names in sync-status',
+        "mutedMaint={$mutedWhenPinnedMaint} unmutedActive={$unmutedWhenPinnedActive}"
+    );
+
+    // 1.1c: Existing [Nautobot Auto] window on an ambiguous device must NOT be ended (nor renewed) by sync-maintenance --expire-finished.
+    $futureEndTs = time() + 7200;
+    $futureEnd = gmdate('Y-m-d\TH:i:s\Z', $futureEndTs);
+    $sched11c = new \App\Models\AlertSchedule();
+    $sched11c->title = '[Nautobot Auto] '.$dupDev->hostname;
+    $sched11c->notes = 'Test existing window';
+    $sched11c->recurring = 0;
+    $sched11c->start = gmdate('Y-m-d\TH:i:s\Z', time() - 300);
+    $sched11c->end = $futureEnd;
+    $sched11c->save();
+    SuppressionStateStore::recordMute($dupDev->device_id, SuppressionStateStore::REASON_MAINTENANCE, false, [
+        'schedule_title' => $sched11c->title,
+        'end' => $futureEnd,
+    ]);
+    // Both records are Active (neither Maintenance), so a buggy implementation expires the window!
+    $nbExtraDevices = [
+        array_merge($dupNbMaint, ['status' => ['name' => 'Active', 'color' => '22c55e']]),
+        $dupNbActive,
+    ];
+    Artisan::call('nautobot:sync-maintenance', ['--expire-finished' => true]);
+    $out11c = Artisan::output();
+    $schedAfter11c = \App\Models\AlertSchedule::query()->where('title', $sched11c->title)->first();
+    $endAfter11c = $schedAfter11c !== null ? strtotime((string) $schedAfter11c->getRawOriginal('end').' UTC') : 0;
+    $check(
+        abs($endAfter11c - $futureEndTs) <= 5
+        && str_contains($out11c, $dupUuidMaint)
+        && str_contains($out11c, $dupUuidActive)
+        && str_contains($out11c, 'HQ')
+        && str_contains($out11c, 'DC2'),
+        'pr1-1.1c: sync-maintenance --expire-finished does not expire existing window of ambiguous duplicate-name device',
+        'endDelta='.($endAfter11c - $futureEndTs).'s endRemaining='.($endAfter11c - time()).'s out='.trim($out11c)
+    );
+    DB::table('alert_schedule')->where('schedule_id', $sched11c->schedule_id)->delete();
+    DB::table('nautobot_suppression_state')->delete();
+
+    // -----------------------------------------------------------------
+    // 1.2: Shared resolver — pinned UUID, device_map, exact beats prefix
+    //      across sync-status, sync-maintenance, sync-locations & webhook
+    // -----------------------------------------------------------------
+    $pinnedDiffDev = $makePr1Dev('lnms-pinned-only.example.com', '', 'SN-PIN', 0);
+    $mappedDiffDev = $makePr1Dev('lnms-mapped-only.example.com', '', 'SN-MAP', 0);
+    $exactHostDev = $makePr1Dev('exact-sw', '', 'SN-EX1', 0);
+    $prefixHostDev = $makePr1Dev('exact-sw.example.com', '', 'SN-EX2', 0);
+
+    $pinnedDiffUuid = '22220001-1111-4111-8111-111111111111';
+    $mappedDiffUuid = '22220002-1111-4111-8111-111111111111';
+    $exactNbUuid = '22220003-1111-4111-8111-111111111111';
+
+    $setPluginSettings([
+        'device_map' => json_encode(['lnms-mapped-only.example.com' => 'nb-mapped-alias']),
+        'webhook_secret_encrypted' => Crypt::encryptString('wh-secret-pr1'),
+    ]);
+    SettingsStore::setDeviceBinding($pinnedDiffDev->device_id, $pinnedDiffUuid);
+
+    $nbExtraDevices = [
+        ['id' => $pinnedDiffUuid, 'name' => 'nb-totally-different-pinned', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2']],
+        ['id' => $mappedDiffUuid, 'name' => 'nb-mapped-alias', 'status' => ['name' => 'Planned'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ']],
+        ['id' => $exactNbUuid, 'name' => 'exact-sw', 'status' => ['name' => 'Planned'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ']],
+    ];
+    Artisan::call('nautobot:sync-status');
+    Artisan::call('nautobot:sync-maintenance', ['--hours' => 4]);
+    Artisan::call('nautobot:sync-locations');
+
+    $pinnedMuted12 = (int) Device::query()->find($pinnedDiffDev->device_id)->disable_notify;
+    $mappedMuted12 = (int) Device::query()->find($mappedDiffDev->device_id)->disable_notify;
+    $exactMuted12 = (int) Device::query()->find($exactHostDev->device_id)->disable_notify;
+    $prefixMuted12 = (int) Device::query()->find($prefixHostDev->device_id)->disable_notify;
+    $pinnedSched12 = \App\Models\AlertSchedule::query()->where('title', '[Nautobot Auto] '.$pinnedDiffDev->hostname)->exists();
+    $pinnedLoc12 = (string) (Device::query()->find($pinnedDiffDev->device_id)->location->location ?? '');
+    $mappedLoc12 = (string) (Device::query()->find($mappedDiffDev->device_id)->location->location ?? '');
+
+    // Webhook invalidates pinned device by UUID and mapped device by device_map.
+    $whBodyPin = json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => $pinnedDiffUuid, 'name' => 'nb-totally-different-pinned']]);
+    $whSigPin = hash_hmac('sha512', (string) $whBodyPin, 'wh-secret-pr1');
+    $rWhPin = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => $whSigPin], (string) $whBodyPin);
+    $whPinIds = (array) (json_decode((string) $rWhPin->getContent(), true)['invalidated_device_ids'] ?? []);
+
+    $whBodyMap = json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => $mappedDiffUuid, 'name' => 'nb-mapped-alias']]);
+    $whSigMap = hash_hmac('sha512', (string) $whBodyMap, 'wh-secret-pr1');
+    $rWhMap = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => $whSigMap], (string) $whBodyMap);
+    $whMapIds = (array) (json_decode((string) $rWhMap->getContent(), true)['invalidated_device_ids'] ?? []);
+
+    $check(
+        $pinnedMuted12 === 1 && $mappedMuted12 === 1
+        && $exactMuted12 === 1 && $prefixMuted12 === 0
+        && $pinnedSched12 === true
+        && $pinnedLoc12 === 'DC2' && $mappedLoc12 === 'HQ'
+        && $rWhPin->getStatusCode() === 200
+        && $rWhMap->getStatusCode() === 200
+        && in_array((int) $pinnedDiffDev->device_id, $whPinIds, true)
+        && in_array((int) $mappedDiffDev->device_id, $whMapIds, true),
+        'pr1-1.2: sync-status, sync-maintenance, sync-locations and webhook resolve pinned UUIDs, device_map, and prefer exact over prefix',
+        "pinMute={$pinnedMuted12} mapMute={$mappedMuted12} exact={$exactMuted12} prefix={$prefixMuted12} sched=".var_export($pinnedSched12, true)." pinLoc={$pinnedLoc12} mapLoc={$mappedLoc12} whPinStatus={$rWhPin->getStatusCode()} whPin=".json_encode($whPinIds)." whMapStatus={$rWhMap->getStatusCode()} whMap=".json_encode($whMapIds)
+    );
+    SettingsStore::clearDeviceBinding($pinnedDiffDev->device_id);
+    $setPluginSettings(['webhook_secret_encrypted' => Crypt::encryptString('wh-secret-pr1')]);
+
+    // -----------------------------------------------------------------
+    // 1.3: '_' and '%' LIKE escaping + multi-match returns nothing / MCP "ambiguous"
+    // -----------------------------------------------------------------
+    $swXaDev = $makePr1Dev('swXa.example.com', 'swXa', 'SN-XA', 0);
+    $multiP1 = $makePr1Dev('multi-pfx.site1.local', '', 'SN-MP1', 0);
+    $multiP2 = $makePr1Dev('multi-pfx.site2.local', '', 'SN-MP2', 0);
+
+    $nbExtraDevices = [
+        ['id' => '33330001-1111-4111-8111-111111111111', 'name' => 'sw_a', 'status' => ['name' => 'Planned'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ']],
+        ['id' => '33330002-1111-4111-8111-111111111111', 'name' => 'sw%a', 'status' => ['name' => 'Planned'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ']],
+    ];
+    Artisan::call('nautobot:sync-status');
+    $swXaMuted = (int) Device::query()->find($swXaDev->device_id)->disable_notify;
+
+    // Webhook with sw_a must NOT invalidate swXa.example.com; multi-pfx must NOT pick first device.
+    $whBodyWild = json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => '33330001-1111-4111-8111-111111111111', 'name' => 'sw_a']]);
+    $rWhWild = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => hash_hmac('sha512', (string) $whBodyWild, 'wh-secret-pr1')], (string) $whBodyWild);
+    $whWildIds = (array) (json_decode((string) $rWhWild->getContent(), true)['invalidated_device_ids'] ?? []);
+
+    $whBodyMulti = json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => '33330003-1111-4111-8111-111111111111', 'name' => 'multi-pfx']]);
+    $rWhMulti = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => hash_hmac('sha512', (string) $whBodyMulti, 'wh-secret-pr1')], (string) $whBodyMulti);
+    $whMultiIds = (array) (json_decode((string) $rWhMulti->getContent(), true)['invalidated_device_ids'] ?? []);
+
+    // lookupLocalDeviceId & loadEndpointOpticalDetails via reflection: sw_a must return null, multi-pfx must return null.
+    $rmLookup = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'lookupLocalDeviceId');
+    $rmLookup->setAccessible(true);
+    $lookupWild = $rmLookup->invoke(null, 'sw_a');
+    $lookupMulti = $rmLookup->invoke(null, 'multi-pfx');
+    $rmOpt = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'loadEndpointOpticalDetails');
+    $rmOpt->setAccessible(true);
+    $optWild = $rmOpt->invoke(null, 'sw_a', '1/1/1');
+
+    // MCP resolveDevice: sw_a must NOT return swXa.example.com; multi-pfx must report ambiguous!
+    $mcpWildBody = json_encode(['jsonrpc' => '2.0', 'id' => 91, 'method' => 'tools/call', 'params' => ['name' => 'get_device_context', 'arguments' => ['hostname' => 'sw_a']]]);
+    $rMcpWild = $send('POST', '/api/nautobot/v1/mcp', ['Authorization' => 'Bearer '.$bearerToken, 'Content-Type' => 'application/json', 'Accept' => 'application/json'], (string) $mcpWildBody);
+    $mcpWildJson = json_decode((string) $rMcpWild->getContent(), true);
+
+    $mcpMultiBody = json_encode(['jsonrpc' => '2.0', 'id' => 92, 'method' => 'tools/call', 'params' => ['name' => 'get_device_context', 'arguments' => ['hostname' => 'multi-pfx']]]);
+    $rMcpMulti = $send('POST', '/api/nautobot/v1/mcp', ['Authorization' => 'Bearer '.$bearerToken, 'Content-Type' => 'application/json', 'Accept' => 'application/json'], (string) $mcpMultiBody);
+    $mcpMultiJson = json_decode((string) $rMcpMulti->getContent(), true);
+    $mcpMultiText = strtolower((string) ($mcpMultiJson['result']['content'][0]['text'] ?? ''));
+
+    // Also confirm sw_a DOES match literal sw_a.example.com once created.
+    $swUnderDev = $makePr1Dev('sw_a.example.com', '', 'SN-UNDER', 0);
+    $lookupUnder = $rmLookup->invoke(null, 'sw_a');
+
+    $check(
+        $swXaMuted === 0
+        && $rWhWild->getStatusCode() === 200 && $whWildIds === []
+        && $rWhMulti->getStatusCode() === 200 && $whMultiIds === []
+        && $lookupWild === null
+        && $lookupMulti === null
+        && array_key_exists('optical', $optWild) && $optWild['optical'] === null
+        && $lookupUnder === (int) $swUnderDev->device_id
+        && ! empty($mcpWildJson['result']['isError'])
+        && ! empty($mcpMultiJson['result']['isError'])
+        && str_contains($mcpMultiText, 'ambiguous'),
+        'pr1-1.3: LIKE escapes _ and % across sync/webhook/lookupLocalDeviceId/MCP and multi-match returns nothing or MCP ambiguous',
+        "swXaMuted={$swXaMuted} whWildStatus={$rWhWild->getStatusCode()} whWild=".json_encode($whWildIds)." whMultiStatus={$rWhMulti->getStatusCode()} whMulti=".json_encode($whMultiIds).' lookupWild='.var_export($lookupWild, true).' lookupMulti='.var_export($lookupMulti, true).' lookupUnder='.var_export($lookupUnder, true).' mcpWildErr='.var_export($mcpWildJson['result']['isError'] ?? null, true).' mcpMultiText='.$mcpMultiText
+    );
+
+    // -----------------------------------------------------------------
+    // 1.4: 51 devices in maintenance — renewals allowed without --force,
+    //      51 new still stop, 51 ended still stop, printed separately
+    // -----------------------------------------------------------------
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('alert_schedulables')->delete();
+    DB::table('alert_schedule')->delete();
+    $maint51Nb = [];
+    $maint51ActiveNb = [];
+    for ($m = 1; $m <= 51; $m++) {
+        $num = str_pad((string) $m, 2, '0', STR_PAD_LEFT);
+        $makePr1Dev("maint-{$num}.example.com", "maint-{$num}", "SN-M{$num}", 0);
+        $u = "444400{$num}-1111-4111-8111-111111111111";
+        $maint51Nb[] = ['id' => $u, 'name' => "maint-{$num}.example.com", 'status' => ['name' => 'Maintenance'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ']];
+        $maint51ActiveNb[] = ['id' => $u, 'name' => "maint-{$num}.example.com", 'status' => ['name' => 'Active'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ']];
+    }
+    $nbExtraDevices = $maint51Nb;
+    $exitNewAbort = Artisan::call('nautobot:sync-maintenance', ['--hours' => 4]);
+    $outNewAbort = Artisan::output();
+
+    $exitNewForce = Artisan::call('nautobot:sync-maintenance', ['--hours' => 4, '--force' => true]);
+    $outNewForce = Artisan::output();
+
+    $exitRenewNoForce = Artisan::call('nautobot:sync-maintenance', ['--hours' => 4]);
+    $outRenewNoForce = Artisan::output();
+
+    $nbExtraDevices = $maint51ActiveNb;
+    $exitEndAbort = Artisan::call('nautobot:sync-maintenance', ['--expire-finished' => true]);
+    $outEndAbort = Artisan::output();
+
+    $check(
+        $exitNewAbort !== 0 && str_contains($outNewAbort, 'Safety abort')
+        && $exitNewForce === 0 && str_contains($outNewForce, 'New: 51')
+        && $exitRenewNoForce === 0 && str_contains($outRenewNoForce, 'Renewed: 51') && str_contains($outRenewNoForce, 'New: 0')
+        && $exitEndAbort !== 0 && str_contains($outEndAbort, 'Safety abort'),
+        'pr1-1.4: 51 existing maintenance windows renew without --force while 51 new and 51 ended windows still stop',
+        "newAbort={$exitNewAbort} newForce={$exitNewForce} renew={$exitRenewNoForce} endAbort={$exitEndAbort} outForce=".trim($outNewForce).' outRenew='.trim($outRenewNoForce)
+    );
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('alert_schedulables')->delete();
+    DB::table('alert_schedule')->delete();
+    $nbExtraDevices = [];
+
+    // -----------------------------------------------------------------
+    // 1.5: Redirect on writes returns error & never follows/leaks token;
+    //      Test Connection warns on cross-scheme/host redirect; GraphQL POST works
+    // -----------------------------------------------------------------
+    $expectedRedirMsg = 'Nautobot redirected the request, so nothing was saved. Check the Nautobot URL in Settings (for example http instead of https).';
+    $httpClient15 = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('http://nautobot.test', 'secret-read-tok', true, 8, 4, 'secret-write-tok');
+    $nbRedirectTarget = 'https://redirected-host.test';
+    $nbRedirectHits = [];
+
+    $rPatch15 = $httpClient15->patch('/api/dcim/devices/1/', ['serial' => 'X']);
+    $rPost15 = $httpClient15->post('/api/extras/notes/', ['note' => 'hi']);
+    $rMulti15 = $httpClient15->postMultipart('/api/extras/image-attachments/', 'image', 'PNG', 'a.png', ['name' => 'a']);
+    $rDel15 = $httpClient15->delete('/api/dcim/cables/1/');
+    $rTest15 = $httpClient15->testConnection();
+
+    $nbRedirectTarget = null;
+    $gqlClient15 = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($nbUrl, 'tok', true, 8, 4);
+    $rGql15 = $gqlClient15->graphql('{ __typename }');
+
+    $check(
+        $rPatch15['ok'] === false && ($rPatch15['error'] ?? '') === $expectedRedirMsg
+        && $rPost15['ok'] === false && ($rPost15['error'] ?? '') === $expectedRedirMsg
+        && $rMulti15['ok'] === false && ($rMulti15['error'] ?? '') === $expectedRedirMsg
+        && $rDel15['ok'] === false && ($rDel15['error'] ?? '') === $expectedRedirMsg
+        && $rTest15['ok'] === false && ($rTest15['error'] ?? '') === $expectedRedirMsg
+        && count($nbRedirectHits) === 0
+        && $rGql15['ok'] === true && ($rGql15['data']['__typename'] ?? '') === 'Query',
+        'pr1-1.5: writes and Test Connection refuse 3xx redirects without following or leaking token; GraphQL POST still works',
+        'patch='.json_encode($rPatch15).' test='.json_encode($rTest15).' redirHits='.count($nbRedirectHits).' gql='.json_encode($rGql15)
+    );
+
+    // -----------------------------------------------------------------
+    // 1.6: Stack member 3 replacement updates member 3 UUID with entPhysical serial,
+    //      returns 409 on stale serial/VC mismatch, blocks Approve on fallback numbering,
+    //      and reports clearly when serial saves but note fails
+    // -----------------------------------------------------------------
+    $vcId16 = '66660000-1111-4111-8111-111111111111';
+    $vcM2Uuid = '66660002-1111-4111-8111-111111111111';
+    $vcM3Uuid = '66660003-1111-4111-8111-111111111111';
+    $nbDevAStack = array_merge($nbDeviceA, [
+        'virtual_chassis' => ['id' => $vcId16, 'name' => 'stack-alpha'],
+        'vc_position' => 1,
+    ]);
+    $nbDevM2 = [
+        'id' => $vcM2Uuid, 'name' => 'sw-alpha-2', 'serial' => 'DEF456',
+        'virtual_chassis' => ['id' => $vcId16, 'name' => 'stack-alpha'], 'vc_position' => 2,
+        'status' => ['name' => 'Active'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+    ];
+    $nbDevM3 = [
+        'id' => $vcM3Uuid, 'name' => 'sw-alpha-3', 'serial' => 'GHI789',
+        'virtual_chassis' => ['id' => $vcId16, 'name' => 'stack-alpha'], 'vc_position' => 3,
+        'status' => ['name' => 'Active'], 'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
+    ];
+    $nbDeviceByIdOverrides = [$d1Uuid => $nbDevAStack, $vcM2Uuid => $nbDevM2, $vcM3Uuid => $nbDevM3];
+    $nbVcPeersOverride = [$nbDevAStack, $nbDevM2, $nbDevM3];
+    SettingsStore::setDeviceBinding($d1->device_id, $d1Uuid);
+
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
+    DB::table('entPhysical')->insert([
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 1, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Switch 1', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'Chassis 1', 'entPhysicalSerialNum' => 'SN-A1', 'entPhysicalParentRelPos' => 1],
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 2, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Switch 2', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'Chassis 2', 'entPhysicalSerialNum' => 'DEF456', 'entPhysicalParentRelPos' => 2],
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 3, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Switch 3', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'Chassis 3', 'entPhysicalSerialNum' => 'XYZ987', 'entPhysicalParentRelPos' => 3],
+    ]);
+
+    // 1.6a: Approve member 3 -> PATCHes member 3 UUID with XYZ987 (NOT d1Uuid with SN-A1).
+    $writes = [];
+    $rRmaOk = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve',
+        'member' => 3,
+        'expected_old_serial' => 'GHI789',
+        'expected_new_serial' => 'XYZ987',
+        'rma_number' => 'RMA-300',
+    ]), $admin);
+    $rmaOkJson = json_decode((string) $rRmaOk->getContent(), true);
+    $m3Patches = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'PATCH' && $w['path'] === "/api/dcim/devices/{$vcM3Uuid}/"));
+    $d1Patches = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'PATCH' && $w['path'] === "/api/dcim/devices/{$d1Uuid}/"));
+    $m3Notes = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'POST' && $w['path'] === '/api/extras/notes/' && ($w['data']['assigned_object_id'] ?? '') === $vcM3Uuid));
+    $check(
+        $rRmaOk->getStatusCode() === 200
+        && ! empty($rmaOkJson['ok'])
+        && count($m3Patches) === 1 && ($m3Patches[0]['data']['serial'] ?? '') === 'XYZ987'
+        && count($d1Patches) === 0
+        && count($m3Notes) === 1,
+        'pr1-1.6a: Approve stack member 3 updates member 3 Nautobot UUID with entPhysical serial XYZ987 and attaches note to member 3',
+        "status={$rRmaOk->getStatusCode()} m3Patches=".json_encode($m3Patches).' d1Patches='.json_encode($d1Patches).' m3Notes='.json_encode($m3Notes)
+    );
+
+    // 1.6b: Stale serial or VC mismatch returns HTTP 409 asking to refresh, with zero PATCHes.
+    $writes = [];
+    $rRmaStale = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve', 'member' => 3, 'expected_old_serial' => 'STALE-OLD', 'expected_new_serial' => 'XYZ987',
+    ]), $admin);
+    $nbDeviceByIdOverrides[$vcM3Uuid]['virtual_chassis'] = ['id' => '99990000-1111-4111-8111-111111111111', 'name' => 'other-vc'];
+    $rRmaWrongVc = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve', 'member' => 3, 'expected_old_serial' => 'GHI789', 'expected_new_serial' => 'XYZ987',
+    ]), $admin);
+    $nbDeviceByIdOverrides[$vcM3Uuid]['virtual_chassis'] = ['id' => $vcId16, 'name' => 'stack-alpha'];
+    $check(
+        $rRmaStale->getStatusCode() === 409
+        && str_contains(strtolower((string) $rRmaStale->getContent()), 'refresh')
+        && $rRmaWrongVc->getStatusCode() === 409
+        && count($writes) === 0,
+        'pr1-1.6b: server re-check returns 409 asking to refresh on changed serial or mismatched virtual chassis',
+        "stale={$rRmaStale->getStatusCode()} wrongVc={$rRmaWrongVc->getStatusCode()} writes=".count($writes)
+    );
+
+    // 1.6c: Serial saved but note fails -> response explicitly says serial was saved and note failed.
+    $writes = [];
+    $nbNotesFail500 = true;
+    $rRmaNoteFail = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve', 'member' => 3, 'expected_old_serial' => 'GHI789', 'expected_new_serial' => 'XYZ987',
+    ]), $admin);
+    $nbNotesFail500 = false;
+    $rmaNoteFailJson = json_decode((string) $rRmaNoteFail->getContent(), true);
+    $rmaNoteMsg = strtolower((string) ($rmaNoteFailJson['message'] ?? ''));
+    $check(
+        $rRmaNoteFail->getStatusCode() === 200
+        && ($rmaNoteFailJson['serial_updated'] ?? null) === true
+        && ($rmaNoteFailJson['note_saved'] ?? null) === false
+        && str_contains($rmaNoteMsg, 'saved')
+        && str_contains($rmaNoteMsg, 'note')
+        && str_contains($rmaNoteMsg, 'fail'),
+        'pr1-1.6c: when serial saves but RMA note fails, response reports exact partial result',
+        "status={$rRmaNoteFail->getStatusCode()} body=".json_encode($rmaNoteFailJson)
+    );
+
+    // 1.6d: Fallback numbering in entPhysical -> UI does NOT offer Approve (only Investigate) and server refuses Approve.
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
+    DB::table('entPhysical')->insert([
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 10, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Hardware Box', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'BoxA', 'entPhysicalSerialNum' => 'SN-A1', 'entPhysicalParentRelPos' => 0],
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 20, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Hardware Box', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'BoxB', 'entPhysicalSerialNum' => 'DEF456', 'entPhysicalParentRelPos' => 0],
+        ['device_id' => $d1->device_id, 'entPhysicalIndex' => 30, 'entPhysicalContainedIn' => 0, 'entPhysicalDescr' => 'Hardware Box', 'entPhysicalClass' => 'chassis', 'entPhysicalName' => 'BoxC', 'entPhysicalSerialNum' => 'XYZ987', 'entPhysicalParentRelPos' => 0],
+    ]);
+    $rTabFallback = $send('GET', "/device/{$d1->device_id}/tab=nautobot?refresh=1", ['Accept' => 'text/html'], null, $admin);
+    $tabFallbackHtml = (string) $rTabFallback->getContent();
+    $writes = [];
+    $rFallbackApprove = $send('POST', "/device/{$d1->device_id}/nautobot/rma-update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'action' => 'approve', 'member' => 3, 'expected_old_serial' => 'GHI789', 'expected_new_serial' => 'XYZ987',
+    ]), $admin);
+    $check(
+        $rTabFallback->getStatusCode() === 200
+        && ! str_contains($tabFallbackHtml, 'id="nb-rma-update-btn"')
+        && str_contains($tabFallbackHtml, 'id="nb-rma-no-btn"')
+        && $rFallbackApprove->getStatusCode() >= 400
+        && count($writes) === 0,
+        'pr1-1.6d: fallback entPhysical numbering hides Approve (offers only Investigate) and blocks Approve on server',
+        "tabStatus={$rTabFallback->getStatusCode()} hasApproveBtn=".var_export(str_contains($tabFallbackHtml, 'id="nb-rma-update-btn"'), true)." hasInvBtn=".var_export(str_contains($tabFallbackHtml, 'id="nb-rma-no-btn"'), true)." srvStatus={$rFallbackApprove->getStatusCode()} writes=".count($writes)
+    );
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
+    $nbVcPeersOverride = null;
+    $nbDeviceByIdOverrides = [];
+    SettingsStore::clearDeviceBinding($d1->device_id);
+
+    // -----------------------------------------------------------------
+    // 1.7: LLDP cable creation checks remote write_safe, interface errors/truncation, exact match
+    // -----------------------------------------------------------------
+    $nbInterfacesByDevice = [
+        $d1Uuid => [200, ['count' => 1, 'next' => null, 'results' => [['id' => $d1IfUuid, 'name' => '1/1/1', 'cable' => null]]]],
+        $d2Uuid => [200, ['count' => 1, 'next' => null, 'results' => [['id' => $d2IfUuid, 'name' => 'GigabitEthernet1/0/1', 'cable' => null]]]],
+    ];
+    $writes = [];
+    // Remote matched only via short hostname (sw-beta.corp.local -> sw-beta): write_safe=false!
+    $rLldpUnsafe = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '1/1/1', 'remote_device' => 'sw-beta.corp.local', 'remote_port' => 'GigabitEthernet1/0/1',
+    ]), $admin);
+    // Remote exact name, but non-exact interface match (TenGigabitEthernet1/0/1 vs GigabitEthernet1/0/1)!
+    $rLldpFuzzy = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '1/1/1', 'remote_device' => 'sw-beta', 'remote_port' => 'TenGigabitEthernet1/0/1',
+    ]), $admin);
+    // Remote exact name & port, but interface list truncated!
+    $nbInterfacesByDevice[$d2Uuid] = [200, ['count' => 999, 'next' => "{$nbUrl}/api/dcim/interfaces/?offset=9999", 'results' => [['id' => $d2IfUuid, 'name' => 'GigabitEthernet1/0/1', 'cable' => null]]]];
+    $rLldpTrunc = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '1/1/1', 'remote_device' => 'sw-beta', 'remote_port' => 'GigabitEthernet1/0/1',
+    ]), $admin);
+    $cablePosts17 = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'POST' && $w['path'] === '/api/dcim/cables/'));
+    $check(
+        $rLldpUnsafe->getStatusCode() >= 400 && str_contains((string) $rLldpUnsafe->getContent(), 'sw-beta')
+        && $rLldpFuzzy->getStatusCode() >= 400
+        && $rLldpTrunc->getStatusCode() >= 400
+        && count($cablePosts17) === 0,
+        'pr1-1.7: lldp-cable endpoint refuses non-write_safe remote, non-exact interface match, and truncated interface list',
+        "unsafe={$rLldpUnsafe->getStatusCode()} fuzzy={$rLldpFuzzy->getStatusCode()} trunc={$rLldpTrunc->getStatusCode()} cablePosts=".count($cablePosts17)
+    );
+    $nbInterfacesByDevice = [];
+
+    // -----------------------------------------------------------------
+    // 1.8: Status, custom fields and context writes record old `before` values;
+    //      multibyte 'ț' audit entry is persisted; failed audit adds audit_saved=false
+    // -----------------------------------------------------------------
+    $nbDeviceByIdOverrides[$d1Uuid] = array_merge($nbDeviceA, [
+        'custom_fields' => ['owner_team' => 'Old NetOps Team'],
+        'local_config_context_data' => ['ntp' => ['10.0.0.1']],
+    ]);
+    SettingsStore::setDeviceBinding($d1->device_id, $d1Uuid);
+    $auditFile18 = storage_path('app/nautobot-audit/writes.jsonl');
+    @unlink($auditFile18);
+
+    $rStatus18 = $send('PATCH', "/device/{$d1->device_id}/nautobot/status", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'status' => 'Maintenance',
+    ]), $admin);
+    $rFields18 = $send('PATCH', "/device/{$d1->device_id}/nautobot/fields", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'custom_fields' => ['owner_team' => str_repeat('a', 296).'ț'.str_repeat('b', 20)],
+        'local_config_context_data' => json_encode(['ntp' => ['10.0.0.2']]),
+    ]), $admin);
+    $audEntries18 = \LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::recentForDevice((int) $d1->device_id, 10);
+    $audStatusRow = null;
+    $audFieldsRow = null;
+    foreach ($audEntries18 as $ae) {
+        if (($ae['action'] ?? '') === 'update_status' && $audStatusRow === null) {
+            $audStatusRow = $ae;
+        }
+        if (($ae['action'] ?? '') === 'update_fields' && $audFieldsRow === null) {
+            $audFieldsRow = $ae;
+        }
+    }
+
+    // Force an unwritable audit path (directory instead of file) and verify audit_saved: false in HTTP JSON response.
+    @unlink($auditFile18);
+    @mkdir($auditFile18, 0750, true);
+    $rAudFail18 = $send('PATCH', "/device/{$d1->device_id}/nautobot/status", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'status' => 'Active',
+    ]), $admin);
+    @rmdir($auditFile18);
+    $audFailJson18 = json_decode((string) $rAudFail18->getContent(), true);
+
+    $check(
+        $rStatus18->getStatusCode() === 200
+        && $rFields18->getStatusCode() === 200
+        && $audStatusRow !== null && ($audStatusRow['before']['status'] ?? '') === 'Active'
+        && $audFieldsRow !== null
+        && ($audFieldsRow['before']['custom_fields']['owner_team'] ?? '') === 'Old NetOps Team'
+        && ($audFieldsRow['before']['local_config_context_data']['ntp'][0] ?? '') === '10.0.0.1'
+        && $rAudFail18->getStatusCode() === 200
+        && ($audFailJson18['audit_saved'] ?? null) === false,
+        'pr1-1.8: status/custom-fields/context writes record before values, preserve multibyte UTF-8, and set audit_saved=false when audit write fails',
+        'statusBefore='.json_encode($audStatusRow['before'] ?? null).' fieldsBefore='.json_encode($audFieldsRow['before'] ?? null).' audFailJson='.json_encode($audFailJson18)
+    );
+} finally {
+    $nbExtraDevices = [];
+    $nbDeviceByIdOverrides = [];
+    $nbVcPeersOverride = null;
+    $nbRedirectTarget = null;
+    $nbRedirectHits = [];
+    $nbNotesFail500 = false;
+    $nbInterfacesByDevice = [];
+    $nbStatusOverrides = [];
+    SettingsStore::clearDeviceBinding($d1->device_id);
+    DB::table('entPhysical')->where('device_id', $d1->device_id)->delete();
+    if ($pr1CreatedDeviceIds !== []) {
+        DB::table('devices_attribs')->whereIn('device_id', $pr1CreatedDeviceIds)->delete();
+        DB::table('devices')->whereIn('device_id', $pr1CreatedDeviceIds)->delete();
+    }
+    DB::table('nautobot_suppression_state')->delete();
+    DB::table('alert_schedulables')->delete();
+    DB::table('alert_schedule')->delete();
+    $auditClean = storage_path('app/nautobot-audit/writes.jsonl');
+    if (is_dir($auditClean)) {
+        @rmdir($auditClean);
+    } elseif (is_file($auditClean)) {
+        @unlink($auditClean);
+    }
     try {
         Cache::forget('nautobot.circuit_breaker');
         Cache::flush();

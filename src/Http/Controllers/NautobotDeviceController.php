@@ -235,19 +235,22 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'device_rack', $service);
 
-        $meta = $request->only(['action', 'replacement_date', 'rma_number', 'change_ref', 'interface_changes', 'cable_count', 'rack_position']);
+        $meta = $request->only([
+            'action', 'member', 'expected_old_serial', 'expected_new_serial',
+            'replacement_date', 'rma_number', 'change_ref', 'interface_changes', 'cable_count', 'rack_position',
+        ]);
         $res = $service->applyHardwareReplacementUpdate($device, $meta);
         $this->audit(
             $request,
             $device,
             ($meta['action'] ?? 'approve') === 'investigate' ? 'rma_investigate' : 'rma_update',
-            '',
+            (string) ($res['target_device_uuid'] ?? ''),
             ['serial' => (string) ($res['old_serial'] ?? '')],
-            array_merge($meta, ['observed_serial' => (string) ($device->serial ?? '')]),
+            array_merge($meta, ['observed_serial' => (string) ($res['new_serial'] ?? $device->serial ?? '')]),
             $res
         );
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $res['ok'] ? 200 : (! empty($res['conflict']) ? 409 : 422));
     }
 
     /** Push a live LibreNMS discovered field (serial or port description) into Nautobot to reconcile drift. */
@@ -355,7 +358,15 @@ final class NautobotDeviceController
         }
 
         $res = $service->updateDeviceStatus($device, $status);
-        $this->audit($request, $device, 'update_status', '', [], ['status' => $status], $res);
+        $this->audit(
+            $request,
+            $device,
+            'update_status',
+            (string) ($res['device_uuid'] ?? ''),
+            is_array($res['before'] ?? null) ? $res['before'] : [],
+            ['status' => $status],
+            $res
+        );
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -490,7 +501,15 @@ final class NautobotDeviceController
         $ctx = $request->has('local_config_context_data') ? (string) $request->input('local_config_context_data', '') : null;
 
         $res = $service->updateCustomFieldsAndContext($device, $cf, $ctx);
-        $this->audit($request, $device, 'update_fields', '', [], ['custom_fields' => $cf, 'local_config_context_data' => $ctx], $res);
+        $this->audit(
+            $request,
+            $device,
+            'update_fields',
+            (string) ($res['device_uuid'] ?? ''),
+            is_array($res['before'] ?? null) ? $res['before'] : [],
+            ['custom_fields' => $cf, 'local_config_context_data' => $ctx],
+            $res
+        );
 
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
@@ -541,14 +560,15 @@ final class NautobotDeviceController
 
     /**
      * Record a write operation in the zero-migration WriteAuditStore.
+     * Adds `audit_saved: false` to `$result` if the audit entry could not be persisted.
      *
      * @param array<string, mixed> $before
      * @param array<string, mixed> $after
      * @param array<string, mixed> $result
      */
-    private function audit(Request $request, Device $device, string $action, string $objectUuid, array $before, array $after, array $result): void
+    private function audit(Request $request, Device $device, string $action, string $objectUuid, array $before, array $after, array &$result): void
     {
-        WriteAuditStore::record(
+        $entry = WriteAuditStore::record(
             $request->user(),
             (int) $device->device_id,
             (string) ($device->hostname ?? ''),
@@ -559,5 +579,8 @@ final class NautobotDeviceController
             ! empty($result['ok']),
             (string) ($result['message'] ?? '')
         );
+        if (empty($entry['audit_saved'])) {
+            $result['audit_saved'] = false;
+        }
     }
 }

@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 use App\Models\Device;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\SuppressionStateStore;
 use RuntimeException;
@@ -108,14 +109,19 @@ final class SyncStatusCommand extends Command
             }
         }
 
+        // Phase 1a: Resolve all Nautobot records using the shared resolver (bindings loaded once per run),
+        // then group by LibreNMS device_id so duplicate Nautobot records pointing to the same device are detected.
+        $resolver = LocalDeviceResolver::fromSettings();
+        $resolvedEntries = [];
+
         foreach ($devRes['items'] as $nbDev) {
             $devName = trim((string) ($nbDev['name'] ?? ''));
-            $status = trim((string) ($nbDev['status']['name'] ?? $nbDev['status']['label'] ?? ''));
-            if ($devName === '') {
+            $nbUuid = trim((string) ($nbDev['id'] ?? ''));
+            if ($devName === '' && $nbUuid === '') {
                 continue;
             }
 
-            $matched = self::matchSingleDevice($devName);
+            $matched = $resolver->resolve($devName, $nbUuid !== '' ? $nbUuid : null, ['device_id', 'hostname', 'disable_notify']);
             if ($matched['ambiguous']) {
                 $skippedAmbiguous++;
                 $mutedCandidates = [];
@@ -138,7 +144,33 @@ final class SyncStatusCommand extends Command
                 continue;
             }
 
-            $deviceId = (int) $device->device_id;
+            $resolvedEntries[] = [
+                'nb' => $nbDev,
+                'device' => $device,
+                'device_id' => (int) $device->device_id,
+                'matched_by' => $matched['matched_by'],
+            ];
+        }
+
+        $grouped = LocalDeviceResolver::groupByDeviceId($resolvedEntries, $resolver->pinnedUuidMap());
+
+        foreach ($grouped['ambiguous'] as $deviceId => $amb) {
+            $skippedAmbiguous++;
+            $matchedDeviceIds[$deviceId] = true;
+            $dev = $amb['device'];
+            $summary = LocalDeviceResolver::formatDuplicateRecordsSummary($amb['records']);
+            $hasStatusMute = in_array(SuppressionStateStore::REASON_STATUS, SuppressionStateStore::reasonsFor($deviceId), true);
+            $suffix = $hasStatusMute
+                ? ' Leaving plugin-muted disable_notify unchanged.'
+                : ' Leaving disable_notify unchanged.';
+            $this->warn("Skipping ambiguous device {$dev->hostname} (#{$deviceId}): matched ".count($amb['records'])." Nautobot records ({$summary}). Pin the intended Nautobot UUID to disambiguate.{$suffix}");
+        }
+
+        foreach ($grouped['unique'] as $deviceId => $entry) {
+            $nbDev = $entry['nb'];
+            /** @var Device $device */
+            $device = $entry['device'];
+            $status = trim((string) ($nbDev['status']['name'] ?? $nbDev['status']['label'] ?? ''));
             $matchedDeviceIds[$deviceId] = true;
             $currentlyMuted = (bool) $device->disable_notify;
 
@@ -295,38 +327,13 @@ final class SyncStatusCommand extends Command
      */
     public static function matchSingleDevice(string $devName, array $columns = ['device_id', 'hostname', 'disable_notify']): array
     {
-        $exact = Device::query()
-            ->where('hostname', $devName)
-            ->get($columns);
-        if ($exact->count() === 1) {
-            return ['device' => $exact->first(), 'ambiguous' => false, 'candidate_ids' => []];
-        }
-        if ($exact->count() > 1) {
-            $ids = [];
-            foreach ($exact as $cand) {
-                $ids[] = (int) $cand->device_id;
-            }
+        $res = (new LocalDeviceResolver())->resolveByNameOnly($devName, $columns);
 
-            return ['device' => null, 'ambiguous' => true, 'candidate_ids' => $ids];
-        }
-
-        $broad = Device::query()
-            ->where('hostname', 'LIKE', $devName.'.%')
-            ->orWhere('sysName', $devName)
-            ->get($columns);
-        if ($broad->count() === 1) {
-            return ['device' => $broad->first(), 'ambiguous' => false, 'candidate_ids' => []];
-        }
-        if ($broad->count() > 1) {
-            $ids = [];
-            foreach ($broad as $cand) {
-                $ids[] = (int) $cand->device_id;
-            }
-
-            return ['device' => null, 'ambiguous' => true, 'candidate_ids' => $ids];
-        }
-
-        return ['device' => null, 'ambiguous' => false, 'candidate_ids' => []];
+        return [
+            'device' => $res['device'],
+            'ambiguous' => $res['ambiguous'],
+            'candidate_ids' => $res['candidate_ids'],
+        ];
     }
 
     /** @return list<string> */

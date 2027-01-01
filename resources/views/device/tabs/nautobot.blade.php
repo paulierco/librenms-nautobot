@@ -272,17 +272,30 @@
                     {{-- 3.4 Guided Hardware Replacement Workflow Card --}}
                     @if(is_array($hwReplacement) && !empty($hwReplacement['detected']))
                         @php
-                            $rmaRackPos = ($nb['rack'] ?? '') !== '' ? trim($nb['rack'].($nb['position'] !== null ? ' / U'.$nb['position'] : '').($nb['face'] !== '' ? ' ('.$nb['face'].')' : '')) : 'Unracked';
+                            $rmaPosStr = trim((string) ($nb['position'] ?? ''));
+                            if ($rmaPosStr !== '' && ! str_starts_with(strtoupper($rmaPosStr), 'U')) {
+                                $rmaPosStr = 'U'.$rmaPosStr;
+                            }
+                            $rmaRackPos = ($nb['rack'] ?? '') !== '' ? trim($nb['rack'].($rmaPosStr !== '' ? ' / '.$rmaPosStr : '').($nb['face'] !== '' ? ' ('.$nb['face'].')' : '')) : 'Unracked';
                             $rmaCableCount = count($cables['items'] ?? []);
                             $rmaLldpDiff = count($lldpAudit['mismatches'] ?? []) + count($lldpAudit['undocumented'] ?? []);
+                            $rmaCanApprove = ! empty($hwReplacement['can_approve']);
+                            $rmaPosUncertain = ! empty($hwReplacement['position_uncertain']);
+                            $rmaApprovableTargets = array_values(array_filter(
+                                is_array($hwReplacement['targets'] ?? null) ? $hwReplacement['targets'] : [],
+                                static fn (array $t): bool => ! empty($t['can_approve'])
+                            ));
+                            $rmaFirstTarget = $rmaApprovableTargets[0] ?? null;
                         @endphp
                         <div class="alert alert-danger" style="padding:12px 14px;margin-bottom:12px">
                             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
                                 <strong><i class="fa fa-exclamation-triangle"></i> Hardware Replacement Detected — Guided Workflow</strong>
                                 @if($wDevice)
                                     <div style="display:flex;gap:6px;flex-wrap:wrap">
-                                        <span style="font-size:11px;align-self:center">Expected replacement?</span>
-                                        <button type="button" class="btn btn-success btn-xs" id="nb-rma-yes-btn"><i class="fa fa-check"></i> Yes — Start Workflow</button>
+                                        @if($rmaCanApprove)
+                                            <span style="font-size:11px;align-self:center">Expected replacement?</span>
+                                            <button type="button" class="btn btn-success btn-xs" id="nb-rma-yes-btn"><i class="fa fa-check"></i> Yes — Start Workflow</button>
+                                        @endif
                                         <button type="button" class="btn btn-default btn-xs" id="nb-rma-no-btn"><i class="fa fa-search"></i> No — Open Investigation</button>
                                     </div>
                                 @endif
@@ -300,7 +313,13 @@
                                 </div>
                             </div>
                             <div style="font-size:11px;margin-bottom:6px">{{ implode(' · ', $hwReplacement['reasons'] ?? []) }}</div>
-                            @if($wDevice)
+                            @if($rmaPosUncertain)
+                                <div style="font-size:12px;margin-bottom:6px">
+                                    <i class="fa fa-info-circle"></i>
+                                    Stack member position numbering is uncertain (fallback numbering was used). Automatic serial approval is disabled; use <strong>Open Investigation</strong> instead.
+                                </div>
+                            @endif
+                            @if($wDevice && $rmaCanApprove)
                                 <div id="nb-rma-workflow" hidden style="margin-top:8px;padding:10px 12px;border-radius:6px;background:rgba(255,255,255,.85);color:#111;font-size:12px">
                                     <div style="margin-bottom:8px;font-size:11px">
                                         <strong>1. Preserved Infrastructure:</strong>
@@ -308,6 +327,22 @@
                                         Existing Cables: <strong>{{ $rmaCableCount }}</strong> (preserved) ·
                                         LLDP/Interface Audit Diffs: <strong>{{ $rmaLldpDiff }}</strong>
                                     </div>
+                                    @if(count($rmaApprovableTargets) > 0 && ($rmaFirstTarget['scope'] ?? '') === 'member')
+                                        <div style="margin-bottom:8px">
+                                            <label style="font-size:11px;margin:0" for="nb-rma-member">Target Stack Member</label>
+                                            <select class="form-control input-sm" id="nb-rma-member">
+                                                @foreach($rmaApprovableTargets as $rt)
+                                                    @if(($rt['scope'] ?? '') === 'member')
+                                                        <option value="{{ $rt['member'] }}"
+                                                                data-old-serial="{{ $rt['documented_serial'] }}"
+                                                                data-new-serial="{{ $rt['detected_serial'] }}">
+                                                            Member #{{ $rt['member'] }} — {{ $rt['device_name'] }} ({{ $rt['documented_serial'] }} → {{ $rt['detected_serial'] }})
+                                                        </option>
+                                                    @endif
+                                                @endforeach
+                                            </select>
+                                        </div>
+                                    @endif
                                     <div class="row" style="margin-bottom:6px">
                                         <div class="col-sm-4">
                                             <label style="font-size:11px;margin:0">Replacement Date</label>
@@ -328,6 +363,8 @@
                                     </div>
                                     <input type="hidden" id="nb-rma-rack" value="{{ $rmaRackPos }}">
                                     <input type="hidden" id="nb-rma-cables" value="{{ $rmaCableCount }}">
+                                    <input type="hidden" id="nb-rma-old-serial" value="{{ $rmaFirstTarget['documented_serial'] ?? $hwReplacement['documented_serial'] }}">
+                                    <input type="hidden" id="nb-rma-new-serial" value="{{ $rmaFirstTarget['detected_serial'] ?? $hwReplacement['detected_serial'] }}">
                                     <button type="button" class="btn btn-danger btn-xs" id="nb-rma-update-btn">
                                         <i class="fa fa-check-circle"></i> Approve &amp; Update Nautobot (Preserve History, Rack &amp; Cables)
                                     </button>
