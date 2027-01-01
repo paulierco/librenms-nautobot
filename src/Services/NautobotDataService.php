@@ -6869,6 +6869,8 @@ GQL;
         $defs = [
             'serial_missing_in_nautobot' => ['issue' => 'Missing serial number', 'confidence' => 'High', 'action' => 'Review batch'],
             'hardware_replacement_suspected' => ['issue' => 'Serial mismatch / RMA', 'confidence' => 'High', 'action' => 'Review RMA batch'],
+            'duplicate_serial' => ['issue' => 'Duplicate serial number', 'confidence' => 'High', 'action' => 'Manual review'],
+            'primary_ip_mismatch' => ['issue' => 'Primary IP mismatch', 'confidence' => 'High', 'action' => 'Review batch'],
             'software_version_mismatch' => ['issue' => 'Firmware mismatch', 'confidence' => 'High', 'action' => 'Review campaign'],
             'monitoring_gap' => ['issue' => 'Monitoring gap (missing in LibreNMS)', 'confidence' => 'High', 'action' => 'Review batch'],
             'missing_in_nautobot' => ['issue' => 'Undocumented device (missing in Nautobot)', 'confidence' => 'Medium', 'action' => 'Review batch'],
@@ -6881,15 +6883,22 @@ GQL;
 
         $buckets = [];
         $allRegions = [];
-        $push = static function (string $key, array $item) use (&$buckets, &$allRegions): void {
+        $allItems = [];
+        $distinctDevices = [];
+        $push = static function (string $key, array $item) use (&$buckets, &$allRegions, &$allItems, &$distinctDevices): void {
             $reg = trim((string) ($item['region'] ?? '')) ?: 'Unassigned';
             $allRegions[$reg] = true;
+            $item['region'] = $reg;
+            $item['issue_type'] = $key;
+            if (! empty($item['device_key'])) {
+                $distinctDevices[(string) $item['device_key']] = true;
+            }
+            $allItems[] = $item;
             if (! isset($buckets[$key])) {
                 $buckets[$key] = ['items' => [], 'regions' => []];
             }
             $buckets[$key]['regions'][$reg] = ($buckets[$key]['regions'][$reg] ?? 0) + 1;
             if (count($buckets[$key]['items']) < 250) {
-                $item['region'] = $reg;
                 $buckets[$key]['items'][] = $item;
             }
         };
@@ -6904,10 +6913,12 @@ GQL;
                 ? array_values(array_filter(array_map('trim', array_map('strval', $rawTypes))))
                 : array_values(array_filter(array_map('trim', explode(',', (string) $rawTypes))));
             $drifts = is_array($d['drifts'] ?? null) ? $d['drifts'] : [];
+            $devId = (int) ($d['device_id'] ?? 0);
             $deviceName = trim((string) ($d['hostname'] ?? ''));
             if ($deviceName === '') {
                 $deviceName = trim((string) ($d['nautobot_name'] ?? ''));
             }
+            $stableId = $devId > 0 ? (string) $devId : strtolower($deviceName);
             foreach ($types as $t) {
                 if (! isset($defs[$t])) {
                     continue;
@@ -6928,13 +6939,16 @@ GQL;
                     }
                 }
                 $push($t, [
+                    'issue_key' => $t.':'.$stableId,
+                    'device_key' => $devId > 0 ? 'lnms:'.$devId : ($deviceName !== '' ? 'name:'.strtolower($deviceName) : ''),
+                    'device_id' => $devId > 0 ? $devId : null,
                     'device' => $deviceName,
                     'site' => (string) ($d['location'] ?? ''),
                     'region' => (string) ($d['region'] ?? ''),
                     'owner' => (string) ($d['responsible'] ?? ''),
                     'current' => $matchingParts !== [] ? implode('; ', $matchingParts) : $t,
                     'proposed' => 'Reconcile via LibreNMS / Nautobot',
-                    'url' => ! empty($d['device_id']) ? '/device/device='.((int) $d['device_id']).'/tab=nautobot/' : (string) ($d['ui_url'] ?? ''),
+                    'url' => $devId > 0 ? '/device/device='.$devId.'/tab=nautobot/' : (string) ($d['ui_url'] ?? ''),
                 ]);
             }
         }
@@ -6944,9 +6958,15 @@ GQL;
             if (! is_array($g)) {
                 continue;
             }
+            $gapUuid = trim((string) ($g['id'] ?? ''));
+            $gapName = (string) ($g['name'] ?? '');
+            $gapKey = $gapUuid !== '' ? $gapUuid : strtolower($gapName);
             $gapIp = trim((string) ($g['primary_ip'] ?? ''));
             $push('monitoring_gap', [
-                'device' => (string) ($g['name'] ?? ''),
+                'issue_key' => 'monitoring_gap:'.$gapKey,
+                'device_key' => $gapKey !== '' ? 'nb:'.$gapKey : '',
+                'device_id' => null,
+                'device' => $gapName,
                 'site' => (string) ($g['location'] ?? ''),
                 'region' => (string) ($g['region'] ?? ''),
                 'owner' => (string) ($g['responsible'] ?? ''),
@@ -6961,14 +6981,20 @@ GQL;
             if (! is_array($s)) {
                 continue;
             }
+            $sId = (int) ($s['device_id'] ?? 0);
+            $sHost = (string) ($s['hostname'] ?? '');
+            $stableS = $sId > 0 ? (string) $sId : strtolower($sHost);
             $push('missing_in_nautobot', [
-                'device' => (string) ($s['hostname'] ?? ''),
+                'issue_key' => 'missing_in_nautobot:'.$stableS,
+                'device_key' => $sId > 0 ? 'lnms:'.$sId : ($sHost !== '' ? 'name:'.strtolower($sHost) : ''),
+                'device_id' => $sId > 0 ? $sId : null,
+                'device' => $sHost,
                 'site' => '',
                 'region' => 'Unassigned',
                 'owner' => '',
                 'current' => 'Monitored in LibreNMS only ('.((string) ($s['os'] ?? '')).')',
                 'proposed' => 'Create Nautobot device from proposal',
-                'url' => ! empty($s['device_id']) ? '/device/device='.((int) $s['device_id']).'/tab=nautobot/' : '',
+                'url' => $sId > 0 ? '/device/device='.$sId.'/tab=nautobot/' : '',
             ]);
         }
 
@@ -6977,14 +7003,20 @@ GQL;
             if (! is_array($am)) {
                 continue;
             }
+            $aId = (int) ($am['device_id'] ?? 0);
+            $aHost = (string) ($am['hostname'] ?? '');
+            $stableA = $aId > 0 ? (string) $aId : strtolower($aHost);
             $push('ambiguous_match', [
-                'device' => (string) ($am['hostname'] ?? ''),
+                'issue_key' => 'ambiguous_match:'.$stableA,
+                'device_key' => $aId > 0 ? 'lnms:'.$aId : ($aHost !== '' ? 'name:'.strtolower($aHost) : ''),
+                'device_id' => $aId > 0 ? $aId : null,
+                'device' => $aHost,
                 'site' => (string) ($am['locations'] ?? ''),
                 'region' => 'Unassigned',
                 'owner' => '',
                 'current' => ((int) ($am['candidate_count'] ?? 2)).' Nautobot candidates',
                 'proposed' => 'Pin exact Nautobot UUID binding',
-                'url' => ! empty($am['device_id']) ? '/device/device='.((int) $am['device_id']).'/tab=nautobot/' : '',
+                'url' => $aId > 0 ? '/device/device='.$aId.'/tab=nautobot/' : '',
             ]);
         }
 
@@ -6997,9 +7029,13 @@ GQL;
             if ($cnt <= 0) {
                 continue;
             }
-            if ((int) ($ss['rack_pct'] ?? 100) < 100) {
+            $siteSlug = strtolower(trim((string) ($ss['site'] ?? '')));
+            if (isset($ss['rack_pct']) && $ss['rack_pct'] !== null && (int) $ss['rack_pct'] < 100) {
                 $miss = max(1, (int) round($cnt * (100 - (int) $ss['rack_pct']) / 100));
                 $push('rack_missing', [
+                    'issue_key' => 'rack_missing:'.$siteSlug,
+                    'device_key' => '',
+                    'device_id' => null,
                     'device' => $ss['site'].' ('.$miss.' device(s))',
                     'site' => (string) ($ss['site'] ?? ''),
                     'region' => (string) ($ss['region'] ?? ''),
@@ -7009,9 +7045,12 @@ GQL;
                     'url' => '',
                 ]);
             }
-            if ((int) ($ss['ip_pct'] ?? 100) < 100) {
+            if (isset($ss['ip_pct']) && $ss['ip_pct'] !== null && (int) $ss['ip_pct'] < 100) {
                 $miss = max(1, (int) round($cnt * (100 - (int) $ss['ip_pct']) / 100));
                 $push('ip_missing', [
+                    'issue_key' => 'ip_missing:'.$siteSlug,
+                    'device_key' => '',
+                    'device_id' => null,
                     'device' => $ss['site'].' ('.$miss.' device(s))',
                     'site' => (string) ($ss['site'] ?? ''),
                     'region' => (string) ($ss['region'] ?? ''),
@@ -7029,8 +7068,13 @@ GQL;
             if (! is_array($ex) || ! in_array((string) ($ex['status'] ?? ''), ['expiring', 'expired'], true)) {
                 continue;
             }
+            $exId = trim((string) ($ex['id'] ?? ''));
+            $exTarget = (string) ($ex['target'] ?? '');
             $push('expiring_exception', [
-                'device' => (string) ($ex['target'] ?? ''),
+                'issue_key' => 'expiring_exception:'.($exId !== '' ? $exId : strtolower($exTarget)),
+                'device_key' => '',
+                'device_id' => null,
+                'device' => $exTarget,
                 'site' => (string) ($ex['category'] ?? ''),
                 'region' => 'Unassigned',
                 'owner' => (string) ($ex['owner'] ?? ''),
@@ -7074,7 +7118,9 @@ GQL;
 
         return [
             'batches' => $batches,
+            'items' => $allItems,
             'total_items' => $total,
+            'device_count' => count($distinctDevices),
             'regions' => $regions,
             'approval_history' => array_slice($approvals, 0, 15),
         ];

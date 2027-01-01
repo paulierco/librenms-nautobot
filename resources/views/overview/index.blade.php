@@ -109,12 +109,15 @@
                         ? (int) $fleet['cveP0Count']
                         : count(array_filter($cveExposure, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
                     $naTotalCve = (int) ($fleet['cveExposureTotal'] ?? count($cveExposure));
+                    $naRecQueue = is_array($audit['reconciliationQueue'] ?? null) ? $audit['reconciliationQueue'] : [];
+                    $naQueueTotal = isset($naRecQueue['total_items']) ? (int) $naRecQueue['total_items'] : ($naShadow + $naGaps + $naDrift);
+                    $naQueueDevices = isset($naRecQueue['device_count']) ? (int) $naRecQueue['device_count'] : ($naShadow + $naGaps + $naDrift);
                 @endphp
                 <div class="nb-action-strip" id="nb-needs-action">
-                    <a href="#nb-rec-queue" class="nb-action-card {{ ($naShadow + $naGaps + $naDrift) > 0 ? 'is-warn' : 'is-ok' }}">
+                    <a href="#nb-rec-queue" class="nb-action-card {{ $naQueueTotal > 0 ? 'is-warn' : 'is-ok' }}">
                         <span class="nb-action-title">Reconciliation Queue</span>
-                        <span class="nb-action-val">{{ $naShadow + $naGaps + $naDrift }}</span>
-                        <span class="nb-action-sub">{{ $naShadow }} undocumented · {{ $naGaps }} gaps · {{ $naDrift }} drift</span>
+                        <span class="nb-action-val">{{ $naQueueTotal }}</span>
+                        <span class="nb-action-sub">{{ $naQueueTotal }} problem(s) on {{ $naQueueDevices }} device(s) · {{ $naShadow }} undocumented · {{ $naGaps }} gaps · {{ $naDrift }} drift</span>
                     </a>
                     <a href="{{ route('nautobot.firmware') }}" class="nb-action-card {{ $naFw > 0 ? 'is-warn' : 'is-ok' }}">
                         <span class="nb-action-title">Firmware Campaigns</span>

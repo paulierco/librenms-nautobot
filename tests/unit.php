@@ -2685,4 +2685,97 @@ ok(array_key_exists('cable_documentation', $b2Cats) && $b2Cats['cable_documentat
     && ($b2Audit['siteScores'][0]['monitoring_pct'] ?? 0) === 100,
     'pr2b-b2b: unmeasured cable/compliance categories stay null (never platform_software fallback) and covered stack member counts as monitored');
 
+// ---------------------------------------------------------------------------
+// PR 2b — Commit C: Unified work queue & stable keys (2.8)
+// ---------------------------------------------------------------------------
+
+// C1: One device with 2 problems counts total_items=2 and device_count=1; stable issue_key ignores text/site/serial changes;
+// IssueHistoryStore::extractIssuesFromFleet uses the same list and keys.
+$c1AuditA = [
+    'driftDevices' => [[
+        'device_id' => 501,
+        'hostname' => 'c1-sw1.example.com',
+        'location' => 'Site Old',
+        'region' => 'EMEA',
+        'responsible' => 'Alice',
+        'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+        'drifts' => [
+            ['category' => 'serial_missing_in_nautobot', 'field' => 'Serial', 'nautobot' => '', 'librenms' => 'OLD-SN'],
+            ['category' => 'software_version_mismatch', 'field' => 'Software', 'nautobot' => '1.0', 'librenms' => '2.0'],
+        ],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+];
+$c1AuditB = [
+    'driftDevices' => [[
+        'device_id' => 501,
+        'hostname' => 'c1-sw1-renamed.example.com',
+        'location' => 'Site New',
+        'region' => 'AMER',
+        'responsible' => 'Bob',
+        'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+        'drifts' => [
+            ['category' => 'serial_missing_in_nautobot', 'field' => 'Serial', 'nautobot' => '', 'librenms' => 'NEW-SN'],
+            ['category' => 'software_version_mismatch', 'field' => 'Software', 'nautobot' => '9.9', 'librenms' => '10.0'],
+        ],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+];
+$qA = NautobotDataService::buildReconciliationQueue($c1AuditA);
+$qB = NautobotDataService::buildReconciliationQueue($c1AuditB);
+$keysA = array_column($qA['items'] ?? [], 'issue_key');
+$keysB = array_column($qB['items'] ?? [], 'issue_key');
+sort($keysA);
+sort($keysB);
+$extractedC1 = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::extractIssuesFromFleet(['audit' => array_merge($c1AuditA, ['reconciliationQueue' => $qA])]);
+ok(($qA['total_items'] ?? -1) === 2
+    && ($qA['device_count'] ?? -1) === 1
+    && count($keysA) === 2
+    && $keysA === $keysB
+    && count($extractedC1) === ($qA['total_items'] ?? -1),
+    'pr2b-c1: buildReconciliationQueue counts problems (2) separately from devices (1), keeps stable keys across text/site/serial changes, and shares list with IssueHistoryStore');
+
+// C2: Upgrade baseline — v1.29.0 stored rows + changed keys/new categories produce 0 new and 0 gone when isUpgradeBaseline=true.
+$v129Existing = [
+    'legacy_key_1' => [
+        'issue_key' => 'legacy_key_1',
+        'issue_type' => 'software_version_mismatch',
+        'subject' => 'old-sw',
+        'device_id' => 501,
+        'url' => '/device/device=501/tab=nautobot/',
+        'baseline' => true,
+        'miss_count' => 0,
+        'first_seen_at' => '2026-12-30 00:00:00',
+        'last_seen_at' => '2026-12-31 23:00:00',
+        'gone_at' => null,
+    ],
+];
+$v130Current = [
+    'software_version_mismatch:501' => [
+        'issue_key' => 'software_version_mismatch:501',
+        'issue_type' => 'software_version_mismatch',
+        'subject' => 'old-sw',
+        'device_id' => 501,
+        'url' => '/device/device=501/tab=nautobot/',
+    ],
+    'rack_missing:hq' => [
+        'issue_key' => 'rack_missing:hq',
+        'issue_type' => 'rack_missing',
+        'subject' => 'HQ',
+        'device_id' => null,
+        'url' => null,
+    ],
+];
+$c2Rec = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::reconcileSnapshot($v129Existing, $v130Current, '2027-01-01 12:00:00', true);
+ok(($c2Rec['stats']['new'] ?? -1) === 0
+    && ($c2Rec['stats']['gone'] ?? -1) === 0
+    && ($c2Rec['stats']['baselined'] ?? -1) === 2,
+    'pr2b-c2: upgrade re-baseline marks new/changed keys as baseline=true with 0 new and 0 gone');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

@@ -45,6 +45,9 @@ final class IssueHistoryStore
         'primary_ip_mismatch' => 'Primary IP mismatch',
         'software_version_mismatch' => 'Software version mismatch',
         'status_reconciliation' => 'Lifecycle status drift',
+        'rack_missing' => 'Missing rack position',
+        'ip_missing' => 'Missing management IP',
+        'expiring_exception' => 'Expiring / expired exception',
     ];
 
     /**
@@ -56,6 +59,34 @@ final class IssueHistoryStore
     public static function extractIssuesFromFleet(array $fleet): array
     {
         $audit = is_array($fleet['audit'] ?? null) ? $fleet['audit'] : [];
+
+        // Single source of truth: when reconciliationQueue['items'] is present, use those exact items & stable keys.
+        if (isset($audit['reconciliationQueue']['items']) && is_array($audit['reconciliationQueue']['items'])) {
+            $issues = [];
+            foreach ($audit['reconciliationQueue']['items'] as $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+                $key = self::clip(trim((string) ($item['issue_key'] ?? '')), 191);
+                if ($key === '') {
+                    continue;
+                }
+                $type = self::clip(trim((string) ($item['issue_type'] ?? 'drift')), 64);
+                $devId = isset($item['device_id']) && is_numeric($item['device_id']) && (int) $item['device_id'] > 0 ? (int) $item['device_id'] : null;
+                $url = trim((string) ($item['url'] ?? ''));
+                $subject = trim((string) ($item['device'] ?? '')) ?: $key;
+                $issues[$key] = [
+                    'issue_key' => $key,
+                    'issue_type' => $type,
+                    'subject' => self::clip($subject, 255),
+                    'device_id' => $devId,
+                    'url' => $url !== '' ? self::clip($url, 512) : null,
+                ];
+            }
+
+            return $issues;
+        }
+
         $issues = [];
 
         foreach (($audit['shadowDevices'] ?? []) as $s) {
@@ -270,6 +301,11 @@ final class IssueHistoryStore
                         $stats['pruned']++;
                     }
                 }
+                continue;
+            }
+
+            // On first-run / upgrade re-baseline, never report old/legacy keys as gone.
+            if ($isFirstRun) {
                 continue;
             }
 
