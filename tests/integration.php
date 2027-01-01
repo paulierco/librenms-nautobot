@@ -3563,8 +3563,8 @@ try {
     // PR #8 review fixes integration tests (real DB & real routes)
     // ------------------------------------------------------------------
     // 1. Toggle api_allow_config_text ON then OFF via settings route (hidden 0 sent on unticked checkbox).
-    $setSaveReq = static function (array $extra) use ($httpKernel, $adminUser): \Symfony\Component\HttpFoundation\Response {
-        \Illuminate\Support\Facades\Auth::setUser($adminUser);
+    $setSaveReq = static function (array $extra) use ($httpKernel, $admin): \Symfony\Component\HttpFoundation\Response {
+        \Illuminate\Support\Facades\Auth::setUser($admin);
         $req = Request::create('/plugin/nautobot/settings', 'POST', array_merge([
             'url' => 'https://nautobot.test',
             'timeout' => 8,
@@ -3575,7 +3575,7 @@ try {
         $session = app('session.store');
         $session->put('_token', 'ci-csrf-token');
         $req->setLaravelSession($session);
-        $req->setUserResolver(static fn () => $adminUser);
+        $req->setUserResolver(static fn () => $admin);
 
         return $httpKernel->handle($req);
     };
@@ -3591,7 +3591,7 @@ try {
     );
 
     // 2. Real exception route rejects unknown category with 422 and accepts valid category.
-    \Illuminate\Support\Facades\Auth::setUser($adminUser);
+    \Illuminate\Support\Facades\Auth::setUser($admin);
     $sessionExc = app('session.store');
     $sessionExc->put('_token', 'ci-csrf-token');
     $badExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
@@ -3599,9 +3599,9 @@ try {
         'target' => 'Site A',
         'category' => 'not_a_real_category_xyz',
         'reason' => 'Test bad cat',
-    ]), static function (Request $r) use ($adminUser, $sessionExc): void {
+    ]), static function (Request $r) use ($admin, $sessionExc): void {
         $r->setLaravelSession($sessionExc);
-        $r->setUserResolver(static fn () => $adminUser);
+        $r->setUserResolver(static fn () => $admin);
     }));
     $goodExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
         '_token' => 'ci-csrf-token',
@@ -3609,9 +3609,9 @@ try {
         'category' => 'serial_missing_in_nautobot',
         'reason' => 'Legacy chassis without SN',
         'expires_at' => '2099-12-31',
-    ]), static function (Request $r) use ($adminUser, $sessionExc): void {
+    ]), static function (Request $r) use ($admin, $sessionExc): void {
         $r->setLaravelSession($sessionExc);
-        $r->setUserResolver(static fn () => $adminUser);
+        $r->setUserResolver(static fn () => $admin);
     }));
     $goodExcBody = json_decode((string) $goodExcResp->getContent(), true);
     $goodExcId = (string) ($goodExcBody['exception']['id'] ?? '');
@@ -3621,7 +3621,7 @@ try {
         "bad={$badExcResp->getStatusCode()} good={$goodExcResp->getStatusCode()}"
     );
     if ($goodExcId !== '') {
-        $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception/'.$goodExcId, 'DELETE'), static fn (Request $r) => $r->setUserResolver(static fn () => $adminUser)));
+        $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception/'.$goodExcId, 'DELETE'), static fn (Request $r) => $r->setUserResolver(static fn () => $admin)));
     }
 
     // 3. Two exceptions saved back-to-back into nautobot_doc_exceptions are both kept.
@@ -3654,18 +3654,18 @@ try {
     // 5. Config text redaction across admin, global_read, restricted, and Bearer token.
     $setSaveReq(['config_text_access' => 'admin', 'api_allow_config_text' => '0']);
     $check(
-        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($adminUser, false) === true
-        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalReadUser, false) === false
-        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restrictedUser, false) === false
+        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($admin, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalRead, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restricted, false) === false
         && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false,
         'pr8-rev-1-roles: config_text_access=admin allows only admin (denies global-read, restricted, and Bearer token)',
         'checked 4 roles'
     );
     $setSaveReq(['config_text_access' => 'global_read', 'api_allow_config_text' => '0']);
     $check(
-        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($adminUser, false) === true
-        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalReadUser, false) === true
-        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restrictedUser, false) === false
+        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($admin, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalRead, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restricted, false) === false
         && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false,
         'pr8-rev-1-global-read: config_text_access=global_read allows admin + global-read (denies restricted and Bearer token)',
         'checked 4 roles'
