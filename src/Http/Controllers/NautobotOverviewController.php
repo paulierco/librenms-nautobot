@@ -244,7 +244,12 @@ final class NautobotOverviewController
         } catch (\Throwable) {
         }
 
-        return response()->json(['ok' => true, 'approval' => $entry]);
+        $resp = ['ok' => true, 'approval' => $entry];
+        if (empty($entry['audit_saved'])) {
+            $resp['audit_saved'] = false;
+        }
+
+        return response()->json($resp);
     }
 
     /** Generate a complete offline/printable Site Documentation Package for local IT & field engineers. */

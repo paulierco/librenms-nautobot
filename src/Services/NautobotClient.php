@@ -18,6 +18,8 @@ use Throwable;
  */
 class NautobotClient
 {
+    public const REDIRECT_WRITE_ERROR = 'Nautobot redirected the request, so nothing was saved. Check the Nautobot URL in Settings (for example http instead of https).';
+
     private const CIRCUIT_KEY = 'nautobot.circuit_breaker';
     private const CIRCUIT_FAILURE_THRESHOLD = 5;
     private const CIRCUIT_OPEN_SECONDS = 30;
@@ -352,7 +354,7 @@ class NautobotClient
      * Perform a PATCH request against a Nautobot API path (e.g. '/api/dcim/cables/{id}/').
      *
      * @param array<string, mixed> $payload
-     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     * @return array{ok:bool,status:int,data:mixed,error:string|null,redirected?:bool}
      */
     public function patch(string $path, array $payload = []): array
     {
@@ -364,7 +366,7 @@ class NautobotClient
         try {
             $resp = Http::connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
-                ->withOptions(['verify' => $this->effectiveVerifyOption()])
+                ->withOptions(['verify' => $this->effectiveVerifyOption(), 'allow_redirects' => false])
                 ->withHeaders([
                     'Authorization' => 'Token '.$this->writeToken(),
                     'Accept' => 'application/json',
@@ -373,6 +375,9 @@ class NautobotClient
                 ])
                 ->patch($url, $payload);
 
+            if ($resp->status() >= 300 && $resp->status() < 400) {
+                return ['ok' => false, 'status' => $resp->status(), 'data' => null, 'error' => self::REDIRECT_WRITE_ERROR, 'redirected' => true];
+            }
             if ($resp->successful()) {
                 return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
             }
@@ -392,7 +397,7 @@ class NautobotClient
      * Perform a multipart file upload POST against a Nautobot API path (e.g. '/api/extras/image-attachments/').
      *
      * @param array<string, mixed> $fields
-     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     * @return array{ok:bool,status:int,data:mixed,error:string|null,redirected?:bool}
      */
     public function postMultipart(string $path, string $fileField, string $fileContents, string $fileName, array $fields = []): array
     {
@@ -403,7 +408,7 @@ class NautobotClient
         $url = $this->baseUrl.'/'.ltrim($path, '/');
         try {
             $resp = Http::timeout(max($this->timeout, 20))
-                ->withOptions(['verify' => $this->effectiveVerifyOption()])
+                ->withOptions(['verify' => $this->effectiveVerifyOption(), 'allow_redirects' => false])
                 ->withHeaders([
                     'Authorization' => 'Token '.$this->writeToken(),
                     'Accept' => 'application/json',
@@ -411,6 +416,9 @@ class NautobotClient
                 ->attach($fileField, $fileContents, $fileName)
                 ->post($url, $fields);
 
+            if ($resp->status() >= 300 && $resp->status() < 400) {
+                return ['ok' => false, 'status' => $resp->status(), 'data' => null, 'error' => self::REDIRECT_WRITE_ERROR, 'redirected' => true];
+            }
             if ($resp->successful()) {
                 return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
             }
@@ -429,7 +437,7 @@ class NautobotClient
     /**
      * Perform a DELETE request against a Nautobot API path (e.g. '/api/dcim/cables/{id}/').
      *
-     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     * @return array{ok:bool,status:int,data:mixed,error:string|null,redirected?:bool}
      */
     public function delete(string $path): array
     {
@@ -441,7 +449,7 @@ class NautobotClient
         try {
             $resp = Http::connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
-                ->withOptions(['verify' => $this->effectiveVerifyOption()])
+                ->withOptions(['verify' => $this->effectiveVerifyOption(), 'allow_redirects' => false])
                 ->withHeaders([
                     'Authorization' => 'Token '.$this->writeToken(),
                     'Accept' => 'application/json',
@@ -449,6 +457,9 @@ class NautobotClient
                 ])
                 ->delete($url);
 
+            if ($resp->status() >= 300 && $resp->status() < 400) {
+                return ['ok' => false, 'status' => $resp->status(), 'data' => null, 'error' => self::REDIRECT_WRITE_ERROR, 'redirected' => true];
+            }
             if ($resp->successful()) {
                 return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
             }
@@ -804,7 +815,7 @@ class NautobotClient
      * Perform a POST request against a Nautobot API path (e.g. '/api/extras/jobs/{id}/run/').
      *
      * @param array<string, mixed> $payload
-     * @return array{ok:bool,status:int,data:mixed,error:string|null}
+     * @return array{ok:bool,status:int,data:mixed,error:string|null,redirected?:bool}
      */
     public function post(string $path, array $payload = [], bool $useWriteToken = true): array
     {
@@ -817,7 +828,7 @@ class NautobotClient
         try {
             $resp = Http::connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
-                ->withOptions(['verify' => $this->effectiveVerifyOption()])
+                ->withOptions(['verify' => $this->effectiveVerifyOption(), 'allow_redirects' => false])
                 ->withHeaders([
                     'Authorization' => 'Token '.$tok,
                     'Accept' => 'application/json',
@@ -826,6 +837,9 @@ class NautobotClient
                 ])
                 ->post($url, $payload);
 
+            if ($resp->status() >= 300 && $resp->status() < 400) {
+                return ['ok' => false, 'status' => $resp->status(), 'data' => null, 'error' => self::REDIRECT_WRITE_ERROR, 'redirected' => true];
+            }
             if ($resp->successful()) {
                 return ['ok' => true, 'status' => $resp->status(), 'data' => $resp->json(), 'error' => null];
             }
@@ -962,14 +976,64 @@ class NautobotClient
 
     /**
      * Test connectivity to Nautobot (/api/status/ + optional GraphQL probe) and return latency & app info.
+     * Refuses redirects to another scheme/host so misconfigured URLs (e.g. http instead of https)
+     * surface immediately without leaking the API token.
      *
-     * @return array{ok:bool,version:string,latency_ms:int,graphql_ok:bool,apps:list<string>,error:string|null}
+     * @return array{ok:bool,version:string,latency_ms:int,graphql_ok:bool,apps:list<string>,error:string|null,redirected?:bool}
      */
     public function testConnection(): array
     {
+        if (! $this->isConfigured()) {
+            return [
+                'ok' => false,
+                'version' => '',
+                'latency_ms' => 0,
+                'graphql_ok' => false,
+                'apps' => [],
+                'error' => 'Nautobot URL or API token is not configured.',
+            ];
+        }
+
         $t0 = microtime(true);
-        $res = $this->get('/api/status/');
-        $ms = (int) round((microtime(true) - $t0) * 1000);
+        $url = $this->baseUrl.'/api/status/';
+        $res = null;
+        try {
+            $resp = Http::connectTimeout($this->connectTimeout)
+                ->timeout($this->timeout)
+                ->withOptions(['verify' => $this->effectiveVerifyOption(), 'allow_redirects' => false])
+                ->withHeaders([
+                    'Authorization' => 'Token '.$this->token,
+                    'Accept' => 'application/json',
+                    'X-Request-ID' => self::newCorrelationId(),
+                ])
+                ->get($url);
+            $ms = (int) round((microtime(true) - $t0) * 1000);
+            $status = $resp->status();
+            if ($status >= 300 && $status < 400) {
+                $loc = trim((string) $resp->header('Location'));
+                $crossOrigin = $loc === ''
+                    || str_starts_with($loc, '//')
+                    || (preg_match('/\A[a-z][a-z0-9+.-]*:/i', $loc) === 1 && ! self::matchesOrigin($this->baseUrl, $loc));
+
+                return [
+                    'ok' => false,
+                    'version' => '',
+                    'latency_ms' => $ms,
+                    'graphql_ok' => false,
+                    'apps' => [],
+                    'error' => $crossOrigin ? self::REDIRECT_WRITE_ERROR : 'Nautobot redirected /api/status/ (HTTP '.$status.'). Check the configured Nautobot URL.',
+                    'redirected' => true,
+                ];
+            }
+            if ($resp->ok()) {
+                $res = ['ok' => true, 'data' => $resp->json(), 'error' => null];
+            } else {
+                $res = ['ok' => false, 'data' => null, 'error' => 'Nautobot HTTP '.$status];
+            }
+        } catch (Throwable $e) {
+            $ms = (int) round((microtime(true) - $t0) * 1000);
+            $res = ['ok' => false, 'data' => null, 'error' => $e->getMessage()];
+        }
 
         if (! $res['ok'] || ! is_array($res['data'])) {
             return [

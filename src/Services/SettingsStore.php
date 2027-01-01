@@ -346,6 +346,27 @@ final class SettingsStore
     }
 
     /**
+     * Load all persisted LibreNMS device_id -> Nautobot UUID bindings in one read.
+     *
+     * @return array<string, string>
+     */
+    public static function allDeviceBindings(): array
+    {
+        $stored = self::readRawDbSettings();
+        $raw = is_array($stored['device_bindings'] ?? null) ? $stored['device_bindings'] : [];
+        $out = [];
+        foreach ($raw as $devId => $uuid) {
+            $k = trim((string) $devId);
+            $v = trim((string) $uuid);
+            if ($k !== '' && $k !== '0' && $v !== '' && DeviceMatcher::isUuid($v)) {
+                $out[$k] = $v;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Get the persisted Nautobot UUID binding for a LibreNMS device_id (if pinned).
      */
     public static function getDeviceBinding(int|string $deviceId): ?string

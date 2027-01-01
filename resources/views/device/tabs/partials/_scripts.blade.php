@@ -281,6 +281,8 @@
         if (btn) btn.disabled = true;
         if (msg) { msg.hidden = false; msg.textContent = action === 'investigate' ? 'Recording hardware investigation note in Nautobot…' : 'Updating Nautobot serial & archiving full RMA history…'; }
         try {
+            const memberSel = document.getElementById('nb-rma-member');
+            const selectedOpt = memberSel && memberSel.options ? memberSel.options[memberSel.selectedIndex] : null;
             const payload = {
                 action,
                 replacement_date: document.getElementById('nb-rma-date')?.value || '',
@@ -289,7 +291,12 @@
                 interface_changes: document.getElementById('nb-rma-ifmap')?.value || '',
                 rack_position: document.getElementById('nb-rma-rack')?.value || '',
                 cable_count: document.getElementById('nb-rma-cables')?.value || '',
+                expected_old_serial: selectedOpt?.dataset?.oldSerial ?? (document.getElementById('nb-rma-old-serial')?.value || ''),
+                expected_new_serial: selectedOpt?.dataset?.newSerial ?? (document.getElementById('nb-rma-new-serial')?.value || ''),
             };
+            if (memberSel && memberSel.value) {
+                payload.member = parseInt(memberSel.value, 10);
+            }
             const resp = await fetch(rmaUpdateEndpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
@@ -297,8 +304,9 @@
             });
             const data = await resp.json();
             if (!resp.ok || !data.ok) throw new Error(data.message || 'RMA workflow action failed');
-            if (action === 'investigate') {
-                if (msg) msg.innerHTML = '<span class="text-success"><strong>' + esc(data.message) + '</strong></span>';
+            if (action === 'investigate' || data.note_saved === false) {
+                const cls = data.note_saved === false ? 'text-warning' : 'text-success';
+                if (msg) msg.innerHTML = '<span class="' + cls + '"><strong>' + esc(data.message) + '</strong></span>';
                 if (btn) btn.disabled = false;
             } else {
                 window.location.reload();

@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 use Throwable;
 
@@ -41,22 +42,34 @@ final class NautobotWebhookController
         }
 
         $names = self::extractDeviceNames($payload);
+        $refs = self::extractDeviceRefs($payload);
         $invalidated = [];
 
         try {
             Cache::forget('nautobot.fleet.overview');
-            if ($names !== [] && class_exists(Device::class)) {
-                $q = Device::query();
-                foreach ($names as $idx => $name) {
-                    $method = $idx === 0 ? 'where' : 'orWhere';
-                    $q->{$method}('hostname', $name)
-                        ->orWhere('hostname', 'LIKE', $name.'.%')
-                        ->orWhere('sysName', $name);
-                }
-                foreach ($q->limit(20)->pluck('device_id') as $devId) {
-                    $id = (int) $devId;
-                    Cache::forget('nautobot.device.'.$id);
-                    $invalidated[] = $id;
+            if ($refs !== [] && class_exists(Device::class)) {
+                $resolver = LocalDeviceResolver::fromSettings();
+                $seenIds = [];
+                foreach ($refs as $ref) {
+                    $matched = $resolver->resolve(
+                        $ref['name'],
+                        $ref['id'] !== '' ? $ref['id'] : null,
+                        ['device_id']
+                    );
+                    $idsToClear = [];
+                    if ($matched['ambiguous']) {
+                        $idsToClear = $matched['candidate_ids'];
+                    } elseif ($matched['device'] !== null) {
+                        $idsToClear = [(int) $matched['device']->device_id];
+                    }
+                    foreach ($idsToClear as $id) {
+                        $id = (int) $id;
+                        if ($id > 0 && ! isset($seenIds[$id])) {
+                            $seenIds[$id] = true;
+                            Cache::forget('nautobot.device.'.$id);
+                            $invalidated[] = $id;
+                        }
+                    }
                 }
             }
         } catch (Throwable) {
@@ -115,5 +128,56 @@ final class NautobotWebhookController
         }
 
         return array_values(array_unique(array_filter($names, static fn (string $n): bool => $n !== '')));
+    }
+
+    /**
+     * Extract candidate Nautobot device references (UUID + name) from Nautobot webhook payloads.
+     *
+     * @param array<string, mixed> $payload
+     * @return list<array{id:string,name:string}>
+     */
+    public static function extractDeviceRefs(array $payload): array
+    {
+        $data = is_array($payload['data'] ?? null) ? $payload['data'] : [];
+        $model = strtolower((string) ($payload['model'] ?? ''));
+        $refs = [];
+        $addRef = static function (mixed $obj) use (&$refs): void {
+            if (is_array($obj)) {
+                $id = trim((string) ($obj['id'] ?? ''));
+                $name = trim((string) ($obj['name'] ?? ''));
+                if ($id !== '' || $name !== '') {
+                    $refs[] = ['id' => $id, 'name' => $name];
+                }
+            } elseif (is_string($obj) && trim($obj) !== '') {
+                $refs[] = ['id' => trim($obj), 'name' => ''];
+            }
+        };
+
+        if ($model === 'device') {
+            $addRef($data);
+        }
+        if (isset($data['device'])) {
+            $addRef($data['device']);
+        }
+        foreach (['termination_a', 'termination_b'] as $side) {
+            if (is_array($data[$side] ?? null) && isset($data[$side]['device'])) {
+                $addRef($data[$side]['device']);
+            }
+        }
+        if (is_array($data['assigned_object'] ?? null) && isset($data['assigned_object']['device'])) {
+            $addRef($data['assigned_object']['device']);
+        }
+
+        $dedup = [];
+        $seen = [];
+        foreach ($refs as $r) {
+            $k = strtolower($r['id']).'|'.strtolower($r['name']);
+            if (! isset($seen[$k])) {
+                $seen[$k] = true;
+                $dedup[] = $r;
+            }
+        }
+
+        return $dedup;
     }
 }
