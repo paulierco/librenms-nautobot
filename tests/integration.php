@@ -3563,7 +3563,7 @@ try {
     // PR #8 review fixes integration tests (real DB & real routes)
     // ------------------------------------------------------------------
     // 1. Toggle api_allow_config_text ON then OFF via settings route (hidden 0 sent on unticked checkbox).
-    $setSaveReq = static function (array $extra) use ($httpKernel, $adminUser): \Illuminate\Http\Response {
+    $setSaveReq = static function (array $extra) use ($httpKernel, $adminUser): \Symfony\Component\HttpFoundation\Response {
         $req = Request::create('/plugin/nautobot/settings', 'POST', array_merge([
             'url' => 'https://nautobot.test',
             'timeout' => 8,
