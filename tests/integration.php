@@ -3564,6 +3564,7 @@ try {
     // ------------------------------------------------------------------
     // 1. Toggle api_allow_config_text ON then OFF via settings route (hidden 0 sent on unticked checkbox).
     $setSaveReq = static function (array $extra) use ($httpKernel, $adminUser): \Symfony\Component\HttpFoundation\Response {
+        \Illuminate\Support\Facades\Auth::setUser($adminUser);
         $req = Request::create('/plugin/nautobot/settings', 'POST', array_merge([
             'url' => 'https://nautobot.test',
             'timeout' => 8,
@@ -3586,10 +3587,11 @@ try {
     $check(
         $afterOn === true && $afterOff === false,
         'pr8-rev-1-route: settings route toggles api_allow_config_text ON then OFF via hidden 0 field',
-        "onStatus={$onResp->getStatusCode()} offStatus={$offResp->getStatusCode()} on=".json_encode($afterOn).' off='.json_encode($afterOff)
+        'onStatus='.$onResp->getStatusCode().' onLoc='.$onResp->headers->get('Location', '').' on='.json_encode($afterOn).' off='.json_encode($afterOff)
     );
 
     // 2. Real exception route rejects unknown category with 422 and accepts valid category.
+    \Illuminate\Support\Facades\Auth::setUser($adminUser);
     $sessionExc = app('session.store');
     $sessionExc->put('_token', 'ci-csrf-token');
     $badExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
