@@ -304,13 +304,14 @@ class NautobotClient
                     'error' => $lastError,
                 ];
             } catch (\Illuminate\Http\Client\ConnectionException $e) {
-                // Never retry a failed connection. Open the shared breaker immediately unless the
-                // timeout was shortened by a per-call budget (e.g. 3s alert budget).
+                // Never retry a failed connection. Only skip opening the shared breaker for a
+                // timeout (cURL error 28) whose request timeout was shortened by a per-call budget.
+                // Refused connections, DNS, and TLS errors always open it immediately.
                 $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
                 $lastStatus = 0;
                 $lastError = $e->getMessage();
                 ApiMetricsStore::recordRequest($elapsedMs, false, 0);
-                if (! $budgetConstrained) {
+                if (! ($budgetConstrained && self::isTimeoutException($e))) {
                     $this->recordFailure($reqId, $path, 0, $lastError, true);
                 }
 
@@ -320,7 +321,7 @@ class NautobotClient
                 $lastStatus = 0;
                 $lastError = $e->getMessage();
                 ApiMetricsStore::recordRequest($elapsedMs, false, 0);
-                if (! $budgetConstrained) {
+                if (! ($budgetConstrained && self::isTimeoutException($e))) {
                     $this->recordFailure($reqId, $path, 0, $lastError, true);
                 }
 
@@ -329,6 +330,17 @@ class NautobotClient
         }
 
         return ['ok' => false, 'status' => $lastStatus, 'data' => null, 'error' => $lastError];
+    }
+
+    /** Detect transport timeouts (cURL error 28) as distinct from refused/DNS/TLS connection failures. */
+    public static function isTimeoutException(Throwable $e): bool
+    {
+        $msg = strtolower($e->getMessage());
+
+        return str_contains($msg, 'curl error 28')
+            || str_contains($msg, 'operation timed out')
+            || str_contains($msg, 'connection timed out')
+            || str_contains($msg, 'timed out after');
     }
 
     /** Determine whether an HTTP status code is safe to retry for idempotent GET requests. */

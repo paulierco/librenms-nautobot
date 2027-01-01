@@ -50,8 +50,7 @@ final class NautobotSettingsController
         $saved = SettingsStore::save($payload);
         if ($saved) {
             try {
-                Cache::forget('nautobot.fleet.overview');
-                Cache::forget('nautobot.fleet.overview.stale');
+                NautobotDataService::forgetFleetCache();
                 if ($originChanged) {
                     $oldHash = sha1($oldUrl);
                     Cache::forget('nautobot.version.'.$oldHash);
@@ -60,10 +59,6 @@ final class NautobotSettingsController
                     Cache::forget('nautobot.circuit_breaker');
                     // Bump global host cache version to invalidate all device, fleet, & port caches immediately.
                     $hv = (int) Cache::get('nautobot.host_ver', 1);
-                    if ($hv > 1) {
-                        Cache::forget('nautobot.fleet.overview.h'.$hv);
-                        Cache::forget('nautobot.fleet.overview.h'.$hv.'.stale');
-                    }
                     Cache::put('nautobot.host_ver', $hv + 1, 86400 * 30);
                     $knownDevIds = Cache::get('nautobot.cached_device_ids', []);
                     if (is_array($knownDevIds)) {
@@ -167,7 +162,7 @@ final class NautobotSettingsController
 
         $unresolvedCount = 0;
         try {
-            $fleet = Cache::get('nautobot.fleet.overview');
+            $fleet = Cache::get(NautobotDataService::fleetCacheKey());
             if (is_array($fleet) && is_array($fleet['audit'] ?? null)) {
                 $unresolvedCount = count($fleet['audit']['shadowDevices'] ?? []) + count($fleet['audit']['ambiguousDevices'] ?? []);
             }

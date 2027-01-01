@@ -164,11 +164,7 @@ final class NautobotOverviewController
             if ($code !== 0) {
                 return response()->json(['ok' => false, 'message' => $output !== '' ? $output : 'LibreNMS device:add failed (code '.$code.').'], 422);
             }
-            try {
-                Cache::forget('nautobot.fleet.overview');
-            } catch (\Throwable) {
-                // ignore cache errors
-            }
+            NautobotDataService::forgetFleetCache();
 
             return response()->json([
                 'ok' => true,
@@ -524,10 +520,7 @@ final class NautobotOverviewController
         } catch (\Throwable $e) {
             return response()->json(['ok' => false, 'message' => 'Could not save exception: '.$e->getMessage()], 500);
         }
-        try {
-            Cache::forget('nautobot.fleet.overview');
-        } catch (\Throwable) {
-        }
+        NautobotDataService::forgetFleetCache();
 
         return response()->json(['ok' => true, 'exception' => $entry]);
     }
@@ -542,10 +535,7 @@ final class NautobotOverviewController
         } catch (\Throwable $e) {
             return response()->json(['ok' => false, 'message' => 'Could not remove exception: '.$e->getMessage()], 500);
         }
-        try {
-            Cache::forget('nautobot.fleet.overview');
-        } catch (\Throwable) {
-        }
+        NautobotDataService::forgetFleetCache();
 
         return response()->json(['ok' => $removed], $removed ? 200 : 404);
     }
@@ -575,10 +565,7 @@ final class NautobotOverviewController
             true,
             "Marked reviewed: {$issue} ({$count} item(s), {$region})"
         );
-        try {
-            Cache::forget('nautobot.fleet.overview');
-        } catch (\Throwable) {
-        }
+        NautobotDataService::forgetFleetCache();
 
         $resp = ['ok' => true, 'approval' => $entry];
         if (empty($entry['audit_saved'])) {

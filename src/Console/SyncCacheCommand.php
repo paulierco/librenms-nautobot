@@ -106,6 +106,14 @@ final class SyncCacheCommand extends Command
                 return self::SUCCESS;
             }
 
+            // Build shared dynamic group membership map outside the 15s per-device page budget.
+            $dgRes = $service->buildDynamicGroupsCache($client->baseUrl());
+            if ($dgRes['complete']) {
+                $this->info("Dynamic group cache refreshed ({$dgRes['groups']} group(s)).");
+            } else {
+                $this->warn('Dynamic group cache incomplete: '.($dgRes['error'] ?? 'unknown error'));
+            }
+
             $limit = max(1, min(5000, (int) $this->option('limit')));
             $devices = Device::query()
                 ->where('disabled', 0)

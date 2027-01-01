@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
+use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 use Throwable;
 
@@ -46,7 +47,7 @@ final class NautobotWebhookController
         $invalidated = [];
 
         try {
-            Cache::forget('nautobot.fleet.overview');
+            NautobotDataService::forgetFleetCache();
             if ($refs !== [] && class_exists(Device::class)) {
                 $resolver = LocalDeviceResolver::fromSettings();
                 $seenIds = [];

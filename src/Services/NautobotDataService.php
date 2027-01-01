@@ -2760,15 +2760,122 @@ GQL;
     }
 
     /**
-     * Fetch Nautobot Config Context JSON and Dynamic Group memberships for this device.
+     * Build (or refresh) the shared dynamic group membership map across all pages.
+     * Intended to run from `nautobot:sync-cache` outside the per-device 15s page budget.
+     * Preserves the last complete map if a refresh fails or is truncated.
      *
-     * @return array{enabled:bool,dynamic_groups:list<array{name:string,url:string}>,config_context:string|null}
+     * @return array{ok:bool,complete:bool,groups:int,error:string|null}
+     */
+    public function buildDynamicGroupsCache(?string $baseUrl = null): array
+    {
+        $url = rtrim($baseUrl ?? $this->client->baseUrl(), '/');
+        if ($url === '') {
+            return ['ok' => false, 'complete' => false, 'groups' => 0, 'error' => 'Nautobot URL is not configured.'];
+        }
+        $cacheKey = 'nautobot.dynamic_groups.members.'.sha1($url);
+        $existing = null;
+        if (class_exists(Cache::class)) {
+            try {
+                $c = Cache::get($cacheKey);
+                if (is_array($c)) {
+                    $existing = $c;
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        $dgRes = $this->client->listAll('/api/extras/dynamic-groups/', [
+            'content_type' => 'dcim.device',
+            'limit' => 100,
+        ], 50, 5000);
+        if (! $dgRes['available']) {
+            return [
+                'ok' => false,
+                'complete' => false,
+                'groups' => count(is_array($existing['groups'] ?? null) ? $existing['groups'] : []),
+                'error' => $dgRes['error'] ?? 'Could not load dynamic groups.',
+            ];
+        }
+
+        $complete = empty($dgRes['truncated']) && empty($dgRes['error']);
+        $groups = [];
+        $firstErr = ! empty($dgRes['error']) ? (string) $dgRes['error'] : null;
+
+        foreach ($dgRes['items'] as $dg) {
+            $dgId = (string) ($dg['id'] ?? '');
+            $dgName = (string) ($dg['name'] ?? '');
+            if ($dgId === '' || $dgName === '') {
+                continue;
+            }
+            $mem = $this->client->listAll('/api/dcim/devices/', [
+                'dynamic_groups' => $dgId,
+                'limit' => 250,
+            ], 50, 12500);
+            $ids = [];
+            if ($mem['available']) {
+                if (! empty($mem['truncated']) || ! empty($mem['error'])) {
+                    $complete = false;
+                    $firstErr ??= (string) ($mem['error'] ?? 'Dynamic group membership list truncated.');
+                }
+                foreach ($mem['items'] as $md) {
+                    $mId = (string) ($md['id'] ?? '');
+                    if ($mId !== '') {
+                        $ids[$mId] = true;
+                    }
+                }
+            } else {
+                $complete = false;
+                $firstErr ??= (string) ($mem['error'] ?? 'Dynamic group member lookup failed.');
+            }
+            $groups[] = [
+                'id' => $dgId,
+                'name' => $dgName,
+                'url' => $url.'/extras/dynamic-groups/'.$dgId.'/',
+                'member_ids' => array_keys($ids),
+            ];
+        }
+
+        $payload = [
+            'groups' => $groups,
+            'complete' => $complete,
+            'built_at' => gmdate('Y-m-d\TH:i:s\Z'),
+        ];
+
+        if (class_exists(Cache::class)) {
+            try {
+                if ($complete) {
+                    $ttl = max(3600, (int) SettingsStore::get('cache_ttl', 60) * 10);
+                    Cache::put($cacheKey, $payload, $ttl);
+                } elseif (! is_array($existing) || empty($existing['complete'])) {
+                    // Never overwrite a complete cached map with an incomplete one; cache incomplete briefly so callers stop retrying.
+                    Cache::put($cacheKey, $payload, 300);
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return [
+            'ok' => $complete,
+            'complete' => $complete,
+            'groups' => count($groups),
+            'error' => $firstErr,
+        ];
+    }
+
+    /**
+     * Fetch Nautobot Config Context JSON and Dynamic Group memberships for this device.
+     * When Nautobot does not return `dynamic_groups` inline, device pages only read the
+     * pre-built cache (populated by `nautobot:sync-cache`) instead of scanning all groups inline.
+     *
+     * @return array{enabled:bool,dynamic_groups:list<array{name:string,url:string}>,dynamic_groups_state:string,dynamic_groups_note:string,config_context:string|null}
      */
     private function fetchContextAndGroups(string $deviceUuid, string $baseUrl): array
     {
         $configContext = null;
         $groups = [];
         $resolvedFromDevice = false;
+        $dgState = 'ok';
+        $dgNote = '';
 
         $res = $this->client->get('/api/dcim/devices/'.$deviceUuid.'/', ['include' => 'config_context,dynamic_groups']);
         if ($res['ok'] && is_array($res['data'])) {
@@ -2797,8 +2904,7 @@ GQL;
         }
 
         if (! $resolvedFromDevice) {
-            // Cache dynamic group membership map ONCE for all devices instead of firing up to 50 calls per device.
-            $cacheKey = 'nautobot.dynamic_groups.members.'.sha1($baseUrl);
+            $cacheKey = 'nautobot.dynamic_groups.members.'.sha1(rtrim($baseUrl, '/'));
             $membership = null;
             if (class_exists(Cache::class)) {
                 try {
@@ -2810,59 +2916,20 @@ GQL;
                 }
             }
             if ($membership === null) {
-                $membership = ['groups' => []];
-                $dgRes = $this->client->listEndpoint('/api/extras/dynamic-groups/', [
-                    'content_type' => 'dcim.device',
-                    'limit' => 50,
-                ]);
-                if ($dgRes['available']) {
-                    $allOk = empty($dgRes['truncated']);
-                    foreach ($dgRes['items'] as $dg) {
-                        $dgId = (string) ($dg['id'] ?? '');
-                        $dgName = (string) ($dg['name'] ?? '');
-                        if ($dgId === '' || $dgName === '') {
-                            continue;
-                        }
-                        $mem = $this->client->listAll('/api/dcim/devices/', [
-                            'dynamic_groups' => $dgId,
-                            'limit' => 250,
-                        ], 10, 2500);
-                        $ids = [];
-                        if ($mem['available']) {
-                            if (! empty($mem['truncated']) || ! empty($mem['error'])) {
-                                $allOk = false;
-                            }
-                            foreach ($mem['items'] as $md) {
-                                $mId = (string) ($md['id'] ?? '');
-                                if ($mId !== '') {
-                                    $ids[$mId] = true;
-                                }
-                            }
-                        } else {
-                            $allOk = false;
-                        }
-                        $membership['groups'][] = [
-                            'id' => $dgId,
-                            'name' => $dgName,
-                            'url' => $baseUrl !== '' ? $baseUrl.'/extras/dynamic-groups/'.$dgId.'/' : '',
-                            'member_ids' => array_keys($ids),
+                $dgState = 'not_loaded';
+                $dgNote = 'Dynamic groups not loaded yet. Run php artisan nautobot:sync-cache to populate them.';
+            } else {
+                if (array_key_exists('complete', $membership) && empty($membership['complete'])) {
+                    $dgState = 'incomplete';
+                    $dgNote = 'Dynamic group list is incomplete; some groups may be missing.';
+                }
+                foreach (is_array($membership['groups'] ?? null) ? $membership['groups'] : [] as $gm) {
+                    if (is_array($gm) && in_array($deviceUuid, is_array($gm['member_ids'] ?? null) ? $gm['member_ids'] : [], true)) {
+                        $groups[] = [
+                            'name' => (string) ($gm['name'] ?? ''),
+                            'url' => (string) ($gm['url'] ?? ''),
                         ];
                     }
-                    if ($allOk && class_exists(Cache::class)) {
-                        try {
-                            $ttl = max(300, (int) SettingsStore::get('cache_ttl', 60));
-                            Cache::put($cacheKey, $membership, $ttl);
-                        } catch (Throwable) {
-                        }
-                    }
-                }
-            }
-            foreach (is_array($membership['groups'] ?? null) ? $membership['groups'] : [] as $gm) {
-                if (is_array($gm) && in_array($deviceUuid, is_array($gm['member_ids'] ?? null) ? $gm['member_ids'] : [], true)) {
-                    $groups[] = [
-                        'name' => (string) ($gm['name'] ?? ''),
-                        'url' => (string) ($gm['url'] ?? ''),
-                    ];
                 }
             }
         }
@@ -2870,6 +2937,8 @@ GQL;
         return [
             'enabled' => true,
             'dynamic_groups' => $groups,
+            'dynamic_groups_state' => $dgState,
+            'dynamic_groups_note' => $dgNote,
             'config_context' => $configContext,
         ];
     }
@@ -5880,6 +5949,22 @@ GQL;
         return ['ok' => true, 'jobs' => $jobs, 'error' => null];
     }
 
+    public static function forgetFleetCache(): void
+    {
+        if (! class_exists(Cache::class)) {
+            return;
+        }
+        try {
+            $fleetKey = self::fleetCacheKey();
+            Cache::forget('nautobot.fleet.overview');
+            Cache::forget('nautobot.fleet.overview.stale');
+            Cache::forget($fleetKey);
+            Cache::forget($fleetKey.'.stale');
+        } catch (Throwable) {
+            // ignore cache errors
+        }
+    }
+
     public function forgetDeviceCache(int $deviceId): void
     {
         if (! class_exists(Cache::class)) {
@@ -5895,11 +5980,7 @@ GQL;
                 $pv = (int) Cache::get('nautobot.port_ver.'.$deviceId, 1);
                 Cache::put('nautobot.port_ver.'.$deviceId, $pv + 1, 86400 * 30);
             }
-            $fleetKey = self::fleetCacheKey();
-            Cache::forget('nautobot.fleet.overview');
-            Cache::forget('nautobot.fleet.overview.stale');
-            Cache::forget($fleetKey);
-            Cache::forget($fleetKey.'.stale');
+            self::forgetFleetCache();
         } catch (Throwable) {
             // ignore cache errors
         }

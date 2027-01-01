@@ -1914,7 +1914,7 @@
                     @endif
 
                     {{-- 6b. Dynamic Groups & Config Context (JSON) --}}
-                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context']) || $wNotes))
+                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context']) || !empty($contextInfo['dynamic_groups_note']) || $wNotes))
                         <div class="nb-card">
                             <h4>
                                 <span><i class="fa fa-code"></i> Dynamic Groups &amp; Config Context</span>
@@ -1943,6 +1943,9 @@
                                         @endif
                                     @endforeach
                                 </div>
+                            @endif
+                            @if(!empty($contextInfo['dynamic_groups_note']))
+                                <p class="text-muted" style="font-size:12px;margin:0 0 8px"><i class="fa fa-info-circle"></i> {{ $contextInfo['dynamic_groups_note'] }}</p>
                             @endif
                             @if(!empty($contextInfo['config_context_redacted']))
                                 <div class="text-muted" style="font-size:12px;margin-top:8px">
