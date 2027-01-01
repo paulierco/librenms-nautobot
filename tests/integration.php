@@ -5231,8 +5231,7 @@ try {
     );
 
     // pr3r2-7: URL change clears both .stale keys and clears old write_token.
-    $setPluginSettings();
-    SettingsStore::save(['write_token' => 'old-write-secret']);
+    $setPluginSettings(['write_token_encrypted' => Crypt::encryptString('old-write-secret')]);
     Cache::put('nautobot.host_ver', 1, 300);
     Cache::put('nautobot.fleet.overview.stale', ['old' => 1], 300);
     Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old' => 1], 300);
