@@ -613,7 +613,7 @@
                                                     </td>
                                                     @if(!empty($isAdmin))
                                                         <td class="text-right text-nowrap">
-                                                            <button type="button" class="btn btn-link btn-xs" title="Edit exception" data-nb-edit-exc="{{ $ex['id'] }}" data-nb-exc-t="{{ $ex['target'] }}" data-nb-exc-c="{{ $ex['category_key'] ?? '' }}" data-nb-exc-r="{{ $ex['reason'] }}" data-nb-exc-e="{{ $ex['expires_at'] ?? '' }}"><i class="fa fa-pencil"></i></button>
+                                                            <button type="button" class="btn btn-link btn-xs" title="Edit exception" data-nb-edit-exc="{{ $ex['id'] }}" data-nb-exc-t="{{ $ex['target'] }}" data-nb-exc-tt="{{ $ex['target_type'] ?? '' }}" data-nb-exc-ti="{{ $ex['target_id'] ?? '' }}" data-nb-exc-c="{{ $ex['category_key'] ?? '' }}" data-nb-exc-r="{{ $ex['reason'] }}" data-nb-exc-e="{{ $ex['expires_at'] ?? '' }}"><i class="fa fa-pencil"></i></button>
                                                             <button type="button" class="btn btn-link btn-xs text-danger" title="Remove exception" data-nb-del-exc="{{ $ex['id'] }}"><i class="fa fa-times"></i></button>
                                                         </td>
                                                     @endif
@@ -1249,7 +1249,17 @@
     document.getElementById('nb-open-exc-form')?.addEventListener('click', () => {
         const f = document.getElementById('nb-exc-form');
         const idEl = document.getElementById('nb-exc-id');
+        const tEl = document.getElementById('nb-exc-target');
+        const ttEl = document.getElementById('nb-exc-target-type');
+        const tiEl = document.getElementById('nb-exc-target-id');
+        const rEl = document.getElementById('nb-exc-reason');
+        const eEl = document.getElementById('nb-exc-exp');
         if (idEl) idEl.value = '';
+        if (tEl) tEl.value = '';
+        if (ttEl) ttEl.value = '';
+        if (tiEl) tiEl.value = '';
+        if (rEl) rEl.value = '';
+        if (eEl) eEl.value = '';
         if (f) f.hidden = !f.hidden;
     });
     document.addEventListener('click', (e) => {
@@ -1259,11 +1269,15 @@
             if (f) f.hidden = false;
             const idEl = document.getElementById('nb-exc-id');
             const tEl = document.getElementById('nb-exc-target');
+            const ttEl = document.getElementById('nb-exc-target-type');
+            const tiEl = document.getElementById('nb-exc-target-id');
             const cEl = document.getElementById('nb-exc-cat');
             const rEl = document.getElementById('nb-exc-reason');
             const eEl = document.getElementById('nb-exc-exp');
             if (idEl) idEl.value = editBtn.dataset.nbEditExc || '';
             if (tEl) tEl.value = editBtn.dataset.nbExcT || '';
+            if (ttEl) ttEl.value = editBtn.dataset.nbExcTt || '';
+            if (tiEl) tiEl.value = editBtn.dataset.nbExcTi || '';
             if (cEl && editBtn.dataset.nbExcC) cEl.value = editBtn.dataset.nbExcC;
             if (rEl) rEl.value = editBtn.dataset.nbExcR || '';
             if (eEl) eEl.value = editBtn.dataset.nbExcE || '';

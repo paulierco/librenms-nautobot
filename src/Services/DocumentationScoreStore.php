@@ -371,17 +371,37 @@ final class DocumentationScoreStore
     }
 
     /**
+     * Allowed exception target_type values for a canonical issue category.
+     *
+     * @return list<string>
+     */
+    public static function allowedTargetTypesForCategory(string $categoryKey): array
+    {
+        $cat = strtolower(trim($categoryKey));
+
+        return match ($cat) {
+            'rack_missing', 'ip_missing' => ['site', 'stack', 'nautobot_device'],
+            'monitoring_gap' => ['stack', 'nautobot_device'],
+            'missing_in_nautobot', 'ambiguous_match' => ['librenms_device'],
+            'expiring_exception' => [],
+            default => ['nautobot_device'],
+        };
+    }
+
+    /**
      * Check whether an active/expiring exception strictly matches a queue item's category and target.
-     * Matches by stored target_type + target_id first; falls back to name only for legacy rows without an ID.
+     * Matches by stored target_type + target_id first; falls back to name(s) only for legacy rows without an ID.
      *
      * @param array<string, mixed> $exception
+     * @param list<string>|null    $legacyNames
      */
     public static function exceptionMatchesItem(
         array $exception,
         string $category,
         string $target,
         ?string $targetType = null,
-        ?string $targetId = null
+        ?string $targetId = null,
+        ?array $legacyNames = null
     ): bool {
         $status = strtolower(trim((string) ($exception['status'] ?? 'active')));
         if ($status === 'expired') {
@@ -417,7 +437,21 @@ final class DocumentationScoreStore
             return false;
         }
 
-        return $exTarget === strtolower(trim($target));
+        $candidates = [];
+        $tLow = strtolower(trim($target));
+        if ($tLow !== '') {
+            $candidates[$tLow] = true;
+        }
+        if ($legacyNames !== null) {
+            foreach ($legacyNames as $ln) {
+                $lnLow = strtolower(trim((string) $ln));
+                if ($lnLow !== '') {
+                    $candidates[$lnLow] = true;
+                }
+            }
+        }
+
+        return isset($candidates[$exTarget]);
     }
 
     /**
