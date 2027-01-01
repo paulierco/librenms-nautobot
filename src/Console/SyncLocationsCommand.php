@@ -52,13 +52,22 @@ final class SyncLocationsCommand extends Command
 
         $lock = SuppressionStateStore::acquireLock('sync-locations');
         if ($lock === null) {
-            $this->error(SuppressionStateStore::formatLockFailure('sync-locations', 0).' Aborting.');
+            $err = SuppressionStateStore::formatLockFailure('sync-locations', 0).' Aborting.';
+            $this->error($err);
+            if (! (bool) $this->option('dry-run')) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
 
         try {
             return $this->runLocked($client, $startedAt);
+        } catch (\Throwable $e) {
+            if (! (bool) $this->option('dry-run')) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $startedAt, 'ok' => false, 'error' => $e->getMessage()]);
+            }
+            throw $e;
         } finally {
             SuppressionStateStore::releaseLock($lock);
         }
@@ -70,14 +79,23 @@ final class SyncLocationsCommand extends Command
         $force = (bool) $this->option('force');
         $maxChanges = max(1, (int) $this->option('max-changes'));
 
+        $ts = $startedAt ?? gmdate('Y-m-d\TH:i:s\Z');
         $locRes = $client->listAll('/api/dcim/locations/', ['limit' => 250], 20, 5000);
         if (! $locRes['available']) {
-            $this->error('Unable to query Nautobot locations: '.($locRes['error'] ?? 'unknown error'));
+            $err = 'Unable to query Nautobot locations: '.($locRes['error'] ?? 'unknown error');
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
         if (! empty($locRes['truncated']) && ! $force) {
-            $this->error("Safety abort: Nautobot location list was truncated ({$locRes['count']} total, fetched ".count($locRes['items']).'). Re-run with --force to override.');
+            $err = "Safety abort: Nautobot location list was truncated ({$locRes['count']} total, fetched ".count($locRes['items']).'). Re-run with --force to override.';
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
@@ -98,17 +116,29 @@ final class SyncLocationsCommand extends Command
 
         $devRes = $client->listAll('/api/dcim/devices/', ['depth' => 1, 'limit' => 250], 50, 20000);
         if (! $devRes['available']) {
-            $this->error('Unable to query Nautobot devices: '.($devRes['error'] ?? 'unknown error'));
+            $err = 'Unable to query Nautobot devices: '.($devRes['error'] ?? 'unknown error');
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
         if (count($devRes['items']) === 0) {
-            $this->error('Nautobot returned no devices. Check the token permissions. Nothing was changed.');
+            $err = 'Nautobot returned no devices. Check the token permissions. Nothing was changed.';
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
         if (! empty($devRes['truncated']) && ! $force) {
-            $this->error("Safety abort: Nautobot device inventory was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).'). Re-run with --force to override.');
+            $err = "Safety abort: Nautobot device inventory was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).'). Re-run with --force to override.';
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
@@ -212,7 +242,11 @@ final class SyncLocationsCommand extends Command
         }
 
         if (count($plan) > $maxChanges && ! $force) {
-            $this->error('Safety abort: planned '.count($plan)." location change(s), which exceeds --max-changes={$maxChanges}. Review with --dry-run or pass --force.");
+            $err = 'Safety abort: planned '.count($plan)." location change(s), which exceeds --max-changes={$maxChanges}. Review with --dry-run or pass --force.";
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:sync-locations', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }

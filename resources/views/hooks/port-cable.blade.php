@@ -15,6 +15,8 @@
 
     @if(!$configured)
         @include('nautobot::partials._empty', ['icon' => 'fa-plug', 'title' => 'Nautobot is not configured yet', 'body' => 'Set the Nautobot URL and API token in the plugin settings, or as NAUTOBOT_URL and NAUTOBOT_TOKEN in /opt/librenms/.env.', 'settings' => true])
+    @elseif(!empty($info['interface_list_failed']))
+        @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => 'Could not load the interface list from Nautobot', 'body' => $error ?: 'The interface list request failed or was incomplete.', 'tone' => 'is-err'])
     @elseif($error)
         @include('nautobot::partials._empty', ['icon' => 'fa-exclamation-circle', 'title' => 'Nautobot API error', 'body' => $error, 'tone' => 'is-err'])
     @elseif(!$foundDevice)

@@ -46,7 +46,9 @@ final class RecordTopologyHistoryCommand extends Command
             $lock = SuppressionStateStore::acquireLock('topology_history');
             if ($lock === null) {
                 if (SuppressionStateStore::lastLockErrorKind() === 'io') {
-                    $this->error(SuppressionStateStore::formatLockFailure('topology_history', 0));
+                    $err = SuppressionStateStore::formatLockFailure('topology_history', 0);
+                    $this->error($err);
+                    ApiMetricsStore::recordTaskRun('nautobot:record-topology', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
 
                     return self::FAILURE;
                 }
@@ -123,6 +125,7 @@ final class RecordTopologyHistoryCommand extends Command
                     'started_at' => $startedAt,
                     'ok' => $failed === 0,
                     'counts' => ['recorded' => $recorded, 'skipped' => $skippedUnchanged, 'failed' => $failed],
+                    'error' => $failed > 0 ? "{$failed} device(s) failed during topology snapshot." : '',
                 ]);
             }
 

@@ -251,6 +251,7 @@ class NautobotClient
                 return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'Nautobot request time limit exceeded.'];
             }
             $reqTimeout = $remaining !== null ? max(1, (int) min($this->timeout, ceil($remaining))) : $this->timeout;
+            $budgetConstrained = $remaining !== null && $reqTimeout < $this->timeout;
             $reqConnectTimeout = min($reqTimeout, $this->connectTimeout);
 
             $t0 = microtime(true);
@@ -303,12 +304,15 @@ class NautobotClient
                     'error' => $lastError,
                 ];
             } catch (\Illuminate\Http\Client\ConnectionException $e) {
-                // Never retry a failed connection; open the circuit breaker immediately.
+                // Never retry a failed connection. Open the shared breaker immediately unless the
+                // timeout was shortened by a per-call budget (e.g. 3s alert budget).
                 $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
                 $lastStatus = 0;
                 $lastError = $e->getMessage();
                 ApiMetricsStore::recordRequest($elapsedMs, false, 0);
-                $this->recordFailure($reqId, $path, 0, $lastError, true);
+                if (! $budgetConstrained) {
+                    $this->recordFailure($reqId, $path, 0, $lastError, true);
+                }
 
                 return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $lastError];
             } catch (Throwable $e) {
@@ -316,7 +320,9 @@ class NautobotClient
                 $lastStatus = 0;
                 $lastError = $e->getMessage();
                 ApiMetricsStore::recordRequest($elapsedMs, false, 0);
-                $this->recordFailure($reqId, $path, 0, $lastError, true);
+                if (! $budgetConstrained) {
+                    $this->recordFailure($reqId, $path, 0, $lastError, true);
+                }
 
                 return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $lastError];
             }
@@ -736,6 +742,7 @@ class NautobotClient
             $seenItems += count($slice);
 
             $resolvedNext = $page['next'] !== null ? $this->resolveSameOriginNext($page['next'], $path) : null;
+            $rejectedNext = $page['next'] !== null && $resolvedNext === null;
             $hitLimit = $resolvedNext !== null && ($pageNum >= $maxPages || $seenItems >= $maxItems);
             $hitItemCap = count($slice) < count($page['items']);
 
@@ -744,9 +751,9 @@ class NautobotClient
                 'items' => $slice,
                 'count' => $page['count'],
                 'page' => $pageNum,
-                'truncated' => $hitLimit || $hitItemCap,
-                'error' => null,
-                'state' => 'ok',
+                'truncated' => $hitLimit || $hitItemCap || $rejectedNext,
+                'error' => $rejectedNext ? 'Pagination next URL was rejected (unexpected path).' : null,
+                'state' => $rejectedNext ? 'failed' : 'ok',
                 'http_status' => $page['http_status'] ?? 200,
             ];
 
@@ -775,6 +782,8 @@ class NautobotClient
         $pages = 0;
         $truncated = false;
         $available = false;
+        $lastError = null;
+        $lastState = 'ok';
 
         foreach ($this->paginate($path, $query, $maxPages, $maxItems) as $page) {
             if (! $page['available']) {
@@ -801,6 +810,10 @@ class NautobotClient
             if ($page['truncated']) {
                 $truncated = true;
             }
+            if (! empty($page['error'])) {
+                $lastError = (string) $page['error'];
+                $lastState = (string) ($page['state'] ?? 'failed');
+            }
         }
 
         if ($totalCount > count($all)) {
@@ -813,9 +826,9 @@ class NautobotClient
             'count' => $totalCount > 0 ? $totalCount : count($all),
             'pages' => $pages,
             'truncated' => $truncated,
-            'error' => null,
+            'error' => $lastError,
             'error_type' => $truncated ? 'incomplete' : 'none',
-            'state' => 'ok',
+            'state' => $lastError !== null ? $lastState : 'ok',
             'http_status' => 200,
         ];
     }

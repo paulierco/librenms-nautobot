@@ -501,7 +501,7 @@ final class TopologyHistoryStore
                 DB::table(self::STATE_TABLE)->updateOrInsert(
                     ['device_id' => $deviceId, 'local_port' => substr($port, 0, 191)],
                     [
-                        'peer' => substr((string) ($st['peer'] ?? ''), 0, 255),
+                        'peer' => (string) ($st['peer'] ?? ''),
                         'miss_count' => (int) ($st['miss_count'] ?? 0),
                         'disappeared' => ! empty($st['disappeared']) ? 1 : 0,
                         'updated_at' => $nowSql,
@@ -514,7 +514,7 @@ final class TopologyHistoryStore
                     'device_id' => $deviceId,
                     'event_date' => substr((string) ($ev['date'] ?? ''), 0, 32),
                     'local_port' => substr((string) ($ev['local_port'] ?? ''), 0, 191),
-                    'remote' => substr((string) ($ev['remote'] ?? ''), 0, 255),
+                    'remote' => (string) ($ev['remote'] ?? ''),
                     'event_type' => substr((string) ($ev['event'] ?? ''), 0, 64),
                     'created_at' => $nowSql,
                 ]);

@@ -24,11 +24,11 @@ final class ApiMetricsStore
 
     /** @var array<string, array{label:string,expected_seconds:int|null}> */
     public const SCHEDULED_TASKS = [
-        'nautobot:sync-cache' => ['label' => 'Cache warm-up', 'expected_seconds' => 3600],
+        'nautobot:sync-cache' => ['label' => 'Cache warm-up', 'expected_seconds' => null],
         'nautobot:record-changes' => ['label' => 'Fleet changes (24h)', 'expected_seconds' => 3600],
         'nautobot:record-topology' => ['label' => 'Topology history', 'expected_seconds' => 3600],
-        'nautobot:sync-status' => ['label' => 'Device status mute sync', 'expected_seconds' => 3600],
-        'nautobot:sync-maintenance' => ['label' => 'Maintenance window sync', 'expected_seconds' => 300],
+        'nautobot:sync-status' => ['label' => 'Device status mute sync', 'expected_seconds' => 900],
+        'nautobot:sync-maintenance' => ['label' => 'Maintenance window sync', 'expected_seconds' => 900],
         'nautobot:sync-locations' => ['label' => 'Location / GPS sync', 'expected_seconds' => 86400],
         'nautobot:import-legacy-state' => ['label' => 'Legacy JSON import', 'expected_seconds' => null],
     ];
@@ -241,10 +241,7 @@ final class ApiMetricsStore
             if ($r === null || $startedAt === '') {
                 $status = 'never_run';
                 $label = 'Never run';
-            } elseif ($expected !== null && (
-                $lastSuccess === ''
-                || (($ts = strtotime($lastSuccess)) !== false && ($now - $ts) > (3 * $expected))
-            )) {
+            } elseif ($expected !== null && ($lastRunTs = strtotime($finishedAt !== '' ? $finishedAt : $startedAt)) !== false && ($now - $lastRunTs) > (3 * $expected)) {
                 $status = 'stopped';
                 $label = 'Stopped';
             } elseif (! $ok) {
