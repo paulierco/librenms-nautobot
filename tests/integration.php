@@ -1901,6 +1901,8 @@ $l24GapBase = [
     'role' => ['name' => 'Switch'],
     'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
     'serial' => 'SN-GAP-B',
+    'rack' => ['id' => 'r-gap-1', 'name' => 'R1'],
+    'primary_ip' => ['address' => '10.99.0.1/24'],
     'primary_ip4' => ['address' => '10.99.0.1/24'],
 ];
 $l24GapNew = [
@@ -1910,6 +1912,8 @@ $l24GapNew = [
     'role' => ['name' => 'Switch'],
     'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
     'serial' => 'SN-GAP-N',
+    'rack' => ['id' => 'r-gap-1', 'name' => 'R1'],
+    'primary_ip' => ['address' => '10.99.0.2/24'],
     'primary_ip4' => ['address' => '10.99.0.2/24'],
 ];
 $snapshotIssuesDb = static function (): array {
