@@ -499,6 +499,21 @@ Http::fake(function (ClientRequest $req) use (
             'results' => $nbFleetCircuitsOverride,
         ], 200);
     }
+    if ($path === '/api/circuits/circuit-terminations/' && is_array($nbFleetCircuitsOverride)) {
+        $terms = [];
+        foreach ($nbFleetCircuitsOverride as $ck) {
+            if (is_array($ck['termination_a'] ?? null)) {
+                $terms[] = [
+                    'id' => 'term-'.$ck['id'],
+                    'term_side' => 'A',
+                    'circuit' => ['id' => $ck['id'], 'cid' => $ck['cid']],
+                    'location' => $ck['termination_a']['location'] ?? null,
+                ];
+            }
+        }
+
+        return Http::response(['count' => count($terms), 'next' => null, 'results' => $terms], 200);
+    }
     if ($path === "/api/dcim/devices/{$d2Uuid}/") {
         if ($method === 'PATCH') {
             return Http::response(array_merge($nbDeviceB, $req->data()), 200);
