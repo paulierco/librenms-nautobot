@@ -186,16 +186,25 @@ final class NautobotOverviewController
 
         $target = trim((string) $request->input('target', ''));
         $reason = trim((string) $request->input('reason', ''));
+        $rawCat = trim((string) $request->input('category', ''));
         if ($target === '' || $reason === '') {
             return response()->json(['ok' => false, 'message' => 'Target device/site and reason are required.'], 422);
         }
-        $entry = DocumentationScoreStore::addException([
-            'target' => $target,
-            'category' => (string) $request->input('category', 'General'),
-            'reason' => $reason,
-            'owner' => trim((string) $request->input('owner', '')) ?: (string) ($request->user()->username ?? 'admin'),
-            'expires_at' => (string) $request->input('expires_at', ''),
-        ]);
+        $catKey = DocumentationScoreStore::translateLegacyCategory($rawCat);
+        if ($catKey === null) {
+            return response()->json(['ok' => false, 'message' => 'Unknown exception category. Please select a valid problem type from the list.'], 422);
+        }
+        try {
+            $entry = DocumentationScoreStore::addException([
+                'target' => $target,
+                'category' => $catKey,
+                'reason' => $reason,
+                'owner' => trim((string) $request->input('owner', '')) ?: (string) ($request->user()->username ?? 'admin'),
+                'expires_at' => (string) $request->input('expires_at', ''),
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['ok' => false, 'message' => 'Could not save exception: '.$e->getMessage()], 500);
+        }
         try {
             Cache::forget('nautobot.fleet.overview');
         } catch (\Throwable) {
@@ -209,7 +218,11 @@ final class NautobotOverviewController
     {
         abort_unless(NautobotServiceProvider::isEnabled() && SettingsStore::isAdmin($request->user()), 403);
 
-        $removed = DocumentationScoreStore::removeException($exceptionId);
+        try {
+            $removed = DocumentationScoreStore::removeException($exceptionId);
+        } catch (\Throwable $e) {
+            return response()->json(['ok' => false, 'message' => 'Could not remove exception: '.$e->getMessage()], 500);
+        }
         try {
             Cache::forget('nautobot.fleet.overview');
         } catch (\Throwable) {

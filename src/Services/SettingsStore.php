@@ -235,7 +235,7 @@ final class SettingsStore
             }
             if (array_key_exists('config_text_access', $input)) {
                 $cta = strtolower(trim((string) $input['config_text_access']));
-                $next['config_text_access'] = in_array($cta, ['admin', 'all_viewers'], true) ? $cta : 'admin';
+                $next['config_text_access'] = in_array($cta, ['admin', 'global_read', 'all_viewers'], true) ? $cta : 'admin';
             }
             if (array_key_exists('api_allow_config_text', $input)) {
                 $next['api_allow_config_text'] = ! empty($input['api_allow_config_text']);
@@ -476,13 +476,10 @@ final class SettingsStore
     }
 
     /**
-     * Check whether a LibreNMS User may view fleet-wide Nautobot data (Overview, Site Packages, CSV exports, fleet MCP tools).
-     * Requires administrator or LibreNMS `global-read` (matching DevicePolicy semantics).
-     */
-    /**
      * Check whether the caller may see raw configuration text (config_context, local_config_context_data,
      * and Golden Config actual/intended/missing/extra/diff text).
-     * Defaults to 'admin'; Bearer API tokens without a user get no config text unless api_allow_config_text is true.
+     * Choices: `admin` (default), `global_read` (admins + global-read), `all_viewers`.
+     * Bearer API tokens without a user get no config text unless api_allow_config_text is true.
      */
     public static function canViewConfigText(?object $user, bool $isBearer = false): bool
     {
@@ -495,10 +492,18 @@ final class SettingsStore
         if (self::isAdmin($user)) {
             return true;
         }
+        $mode = strtolower(trim((string) self::get('config_text_access', 'admin')));
+        if ($mode === 'global_read') {
+            return self::canViewFleet($user);
+        }
 
-        return strtolower(trim((string) self::get('config_text_access', 'admin'))) === 'all_viewers';
+        return $mode === 'all_viewers';
     }
 
+    /**
+     * Check whether a LibreNMS User may view fleet-wide Nautobot data (Overview, Site Packages, CSV exports, fleet MCP tools).
+     * Requires administrator or LibreNMS `global-read` (matching DevicePolicy semantics).
+     */
     public static function canViewFleet(?object $user): bool
     {
         if ($user === null) {

@@ -291,6 +291,10 @@ final class NautobotDataService
                 if (! is_array($item)) {
                     continue;
                 }
+                $missingText = trim((string) ($item['missing'] ?? ''));
+                $extraText = trim((string) ($item['extra'] ?? ''));
+                $item['missing_lines'] = $missingText !== '' ? count(preg_split('/\R/', $missingText) ?: []) : 0;
+                $item['extra_lines'] = $extraText !== '' ? count(preg_split('/\R/', $extraText) ?: []) : 0;
                 foreach (['actual', 'intended', 'missing', 'extra', 'diff'] as $field) {
                     if (array_key_exists($field, $item)) {
                         $item[$field] = '';
@@ -6331,6 +6335,11 @@ GQL;
                     $remainingIds[] = $cid;
                 }
             }
+            if ($remainingIds === []) {
+                // No LibreNMS candidates left after clear matches — do not hide this Nautobot device;
+                // let normal monitoring-gap rules evaluate it.
+                continue;
+            }
             $ambNbKey = $nb['id'] !== '' ? $nb['id'] : strtolower($nb['name']);
             $ambiguousNbIds[$ambNbKey] = true;
             foreach ($remainingIds as $cid) {
@@ -6817,24 +6826,73 @@ GQL;
         foreach ($siteScores as $ss) {
             $site = (string) ($ss['site'] ?? '');
             $sig = $siteSignals[$site] ?? [];
+            $monPct = isset($ss['monitoring_pct']) && $ss['monitoring_pct'] !== null ? (int) $ss['monitoring_pct'] : null;
+            $serPct = isset($ss['serial_pct']) && $ss['serial_pct'] !== null ? (int) $ss['serial_pct'] : null;
+            $ipPct = isset($ss['ip_pct']) && $ss['ip_pct'] !== null ? (int) $ss['ip_pct'] : null;
+            $scoreVal = isset($ss['score']) && $ss['score'] !== null ? (int) $ss['score'] : null;
+
+            $makeCheck = static function (string $label, string $state, string $reason): array {
+                return [
+                    'label' => $label,
+                    'state' => $state,
+                    'ok' => $state === 'passed' ? true : ($state === 'failed' ? false : null),
+                    'reason' => $reason,
+                ];
+            };
+
             $checks = [
-                'monitoring_coverage' => ['label' => 'Monitoring coverage', 'ok' => ((int) ($ss['monitoring_pct'] ?? 0)) >= 95],
-                'inventory_completeness' => ['label' => 'Inventory completeness', 'ok' => ((int) ($ss['serial_pct'] ?? 0)) >= 90 && ((int) ($ss['ip_pct'] ?? 0)) >= 95],
-                'backup_coverage' => ['label' => 'Backup coverage', 'ok' => (bool) ($sig['has_backup'] ?? (((int) ($ss['monitoring_pct'] ?? 0)) >= 90))],
-                'contact_details' => ['label' => 'Contact details', 'ok' => trim((string) ($ss['responsible'] ?? '')) !== ''],
-                'redundant_uplinks' => ['label' => 'Redundant uplinks', 'ok' => ! (bool) ($sig['has_spof'] ?? false)],
-                'firmware_compliance' => ['label' => 'Firmware compliance', 'ok' => ! (bool) ($sig['has_unapproved_fw'] ?? false)],
-                'documentation_quality' => ['label' => 'Documentation quality', 'ok' => ((int) ($ss['score'] ?? 0)) >= 85],
+                'monitoring_coverage' => $monPct === null
+                    ? $makeCheck('Monitoring coverage', 'not_measured', 'No devices at this site.')
+                    : $makeCheck('Monitoring coverage', $monPct >= 95 ? 'passed' : 'failed', $monPct.'% monitored'),
+                'inventory_completeness' => ($serPct === null || $ipPct === null)
+                    ? $makeCheck('Inventory completeness', 'not_measured', 'Serial or IP coverage not measured.')
+                    : $makeCheck('Inventory completeness', ($serPct >= 90 && $ipPct >= 95) ? 'passed' : 'failed', "Serial {$serPct}%, IP {$ipPct}%"),
+                'backup_coverage' => array_key_exists('has_backup', $sig)
+                    ? $makeCheck('Backup coverage', ! empty($sig['has_backup']) ? 'passed' : 'failed', ! empty($sig['has_backup']) ? 'Backup configured' : 'Missing backup coverage')
+                    : $makeCheck('Backup coverage', 'not_measured', 'No backup source connected.'),
+                'contact_details' => $makeCheck('Contact details', trim((string) ($ss['responsible'] ?? '')) !== '' ? 'passed' : 'failed', trim((string) ($ss['responsible'] ?? '')) !== '' ? (string) $ss['responsible'] : 'No responsible contact assigned.'),
+                'redundant_uplinks' => (array_key_exists('has_spof', $sig) && $sig['has_spof'] !== null)
+                    ? $makeCheck('Redundant uplinks', empty($sig['has_spof']) ? 'passed' : 'failed', empty($sig['has_spof']) ? 'No single point of failure detected.' : 'Single point of failure detected.')
+                    : $makeCheck('Redundant uplinks', 'not_measured', 'No circuit redundancy data for this site.'),
+                'firmware_compliance' => (array_key_exists('has_unapproved_fw', $sig) && $sig['has_unapproved_fw'] !== null)
+                    ? $makeCheck('Firmware compliance', empty($sig['has_unapproved_fw']) ? 'passed' : 'failed', empty($sig['has_unapproved_fw']) ? 'All measured devices approved.' : 'Unapproved firmware detected.')
+                    : $makeCheck('Firmware compliance', 'not_measured', 'No validated software data for this site.'),
+                'documentation_quality' => $scoreVal === null
+                    ? $makeCheck('Documentation quality', 'not_measured', 'Not enough data to score this site.')
+                    : $makeCheck('Documentation quality', $scoreVal >= 85 ? 'passed' : 'failed', "Score {$scoreVal}%"),
             ];
-            $passed = count(array_filter($checks, static fn (array $c): bool => $c['ok']));
-            $pct = (int) round(($passed / count($checks)) * 100);
-            $status = $passed === count($checks) ? 'Ready' : ($passed >= 5 ? 'Needs Attention' : 'Not Ready');
+
+            $passed = 0;
+            $measured = 0;
+            $notMeasured = 0;
+            foreach ($checks as $c) {
+                if ($c['state'] === 'not_measured') {
+                    $notMeasured++;
+                } else {
+                    $measured++;
+                    if ($c['state'] === 'passed') {
+                        $passed++;
+                    }
+                }
+            }
+            $pct = $measured > 0 ? (int) round(($passed / $measured) * 100) : null;
+            if ($measured < 4) {
+                $status = 'Not enough data';
+            } elseif ($passed === $measured) {
+                $status = 'Ready';
+            } elseif ($passed >= max(1, $measured - 2)) {
+                $status = 'Needs Attention';
+            } else {
+                $status = 'Not Ready';
+            }
 
             $out[] = [
                 'site' => $site,
                 'region' => (string) ($ss['region'] ?? ''),
                 'responsible' => (string) ($ss['responsible'] ?? ''),
                 'passed' => $passed,
+                'measured' => $measured,
+                'not_measured' => $notMeasured,
                 'total' => count($checks),
                 'readiness_pct' => $pct,
                 'status' => $status,
@@ -6920,6 +6978,7 @@ GQL;
     {
         $defs = [
             'serial_missing_in_nautobot' => ['issue' => 'Missing serial number', 'confidence' => 'High', 'action' => 'Review batch'],
+            'serial_unavailable_snmp' => ['issue' => 'Serial unavailable via SNMP', 'confidence' => 'Medium', 'action' => 'Check SNMP'],
             'hardware_replacement_suspected' => ['issue' => 'Serial mismatch / RMA', 'confidence' => 'High', 'action' => 'Review RMA batch'],
             'duplicate_serial' => ['issue' => 'Duplicate serial number', 'confidence' => 'High', 'action' => 'Manual review'],
             'primary_ip_mismatch' => ['issue' => 'Primary IP mismatch', 'confidence' => 'High', 'action' => 'Review batch'],
@@ -6931,6 +6990,7 @@ GQL;
             'ip_missing' => ['issue' => 'Missing management IP', 'confidence' => 'Medium', 'action' => 'Assign owner'],
             'status_reconciliation' => ['issue' => 'Lifecycle status drift', 'confidence' => 'Medium', 'action' => 'Review batch'],
             'expiring_exception' => ['issue' => 'Expiring / expired exception', 'confidence' => 'High', 'action' => 'Renew or resolve'],
+            'other_difference' => ['issue' => 'Other difference', 'confidence' => 'Low', 'action' => 'Manual review'],
         ];
 
         $excList = is_array($audit['docAssessment']['exceptions']['all'] ?? null) ? $audit['docAssessment']['exceptions']['all'] : [];
@@ -6988,8 +7048,12 @@ GQL;
             }
             $stableId = $devId > 0 ? (string) $devId : strtolower($deviceName);
             foreach ($types as $t) {
-                if (! isset($defs[$t])) {
-                    continue;
+                $bucketKey = isset($defs[$t]) ? $t : 'other_difference';
+                if ($bucketKey === 'other_difference' && class_exists(\Illuminate\Support\Facades\Log::class)) {
+                    try {
+                        \Illuminate\Support\Facades\Log::info('buildReconciliationQueue: unknown issue category routed to other_difference', ['category' => $t, 'device' => $deviceName]);
+                    } catch (Throwable) {
+                    }
                 }
                 $matchingParts = [];
                 foreach ($drifts as $dr) {
@@ -7006,7 +7070,7 @@ GQL;
                         $matchingParts[] = $label;
                     }
                 }
-                $push($t, [
+                $push($bucketKey, [
                     'issue_key' => $t.':'.$stableId,
                     'device_key' => $devId > 0 ? 'lnms:'.$devId : ($deviceName !== '' ? 'name:'.strtolower($deviceName) : ''),
                     'device_id' => $devId > 0 ? $devId : null,

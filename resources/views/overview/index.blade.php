@@ -117,7 +117,7 @@
                     <a href="#nb-rec-queue" class="nb-action-card {{ $naQueueTotal > 0 ? 'is-warn' : 'is-ok' }}">
                         <span class="nb-action-title">Reconciliation Queue</span>
                         <span class="nb-action-val">{{ $naQueueTotal }}</span>
-                        <span class="nb-action-sub">{{ $naQueueTotal }} problem(s) on {{ $naQueueDevices }} device(s) · {{ $naShadow }} undocumented · {{ $naGaps }} gaps · {{ $naDrift }} drift</span>
+                        <span class="nb-action-sub">{{ $naQueueTotal }} {{ $naQueueTotal === 1 ? 'problem' : 'problems' }} on {{ $naQueueDevices }} {{ $naQueueDevices === 1 ? 'device' : 'devices' }} · {{ $naShadow }} undocumented · {{ $naGaps }} gaps · {{ $naDrift }} drift</span>
                     </a>
                     <a href="{{ route('nautobot.firmware') }}" class="nb-action-card {{ $naFw > 0 ? 'is-warn' : 'is-ok' }}">
                         <span class="nb-action-title">Firmware Campaigns</span>
@@ -547,7 +547,11 @@
                                 <div id="nb-exc-form" hidden style="padding:8px;border:1px solid var(--nb-border);border-radius:6px;margin-bottom:8px;font-size:11px">
                                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
                                         <input type="text" class="form-control input-sm" id="nb-exc-target" placeholder="Site or Device (e.g. Lab-Switch-01)">
-                                        <input type="text" class="form-control input-sm" id="nb-exc-cat" placeholder="Category (e.g. Rack placement)">
+                                        <select class="form-control input-sm" id="nb-exc-cat">
+                                            @foreach(\LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::TYPE_LABELS as $tKey => $tLabel)
+                                                <option value="{{ $tKey }}">{{ $tLabel }}</option>
+                                            @endforeach
+                                        </select>
                                         <input type="text" class="form-control input-sm" id="nb-exc-reason" placeholder="Reason (e.g. Temporary lab bench)">
                                         <input type="date" class="form-control input-sm" id="nb-exc-exp" title="Expiration date">
                                     </div>
@@ -562,7 +566,10 @@
                                             @foreach($docExc['all'] as $ex)
                                                 <tr>
                                                     <td><strong>{{ $ex['target'] }}</strong><br><small class="text-muted">{{ $ex['owner'] }}</small></td>
-                                                    <td>{{ $ex['category'] }}: {{ $ex['reason'] }}</td>
+                                                    <td>
+                                                        @if(!empty($ex['needs_category']))<span class="label label-warning">Needs a category</span> @endif
+                                                        {{ $ex['category'] }}: {{ $ex['reason'] }}
+                                                    </td>
                                                     <td class="text-nowrap">
                                                         <span class="label {{ ($ex['status'] ?? '') === 'expired' ? 'label-danger' : (($ex['status'] ?? '') === 'expiring' ? 'label-warning' : 'label-default') }}">{{ $ex['expires_at'] ?: 'No expiry' }}</span>
                                                     </td>
@@ -602,7 +609,11 @@
                     <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px" id="nb-rec-queue">
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
                             <div>
-                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ (int) ($recQueue['total_items'] ?? 0) }} problem(s) on {{ (int) ($recQueue['device_count'] ?? 0) }} device(s) across {{ count($recQueue['batches']) }} batches)</strong>
+                                @php
+                                    $qTotal = (int) ($recQueue['total_items'] ?? 0);
+                                    $qDevs = (int) ($recQueue['device_count'] ?? 0);
+                                @endphp
+                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ $qTotal }} {{ $qTotal === 1 ? 'problem' : 'problems' }} on {{ $qDevs }} {{ $qDevs === 1 ? 'device' : 'devices' }} across {{ count($recQueue['batches']) }} {{ count($recQueue['batches']) === 1 ? 'batch' : 'batches' }})</strong>
                                 @if((int) ($recQueue['suppressed_count'] ?? 0) > 0)
                                     <a href="#nb-exceptions" class="label label-default" style="margin-left:6px">{{ (int) $recQueue['suppressed_count'] }} hidden by accepted exceptions</a>
                                 @endif

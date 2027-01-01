@@ -18,6 +18,8 @@ final class IssueHistoryStore
     public const TABLE = 'nautobot_issues';
     public const METRICS_TABLE = 'nautobot_api_metrics';
     public const MARKER_KEY = 'issues_last_checked_at';
+    public const HISTORY_VERSION_KEY = 'issues_history_version';
+    public const CURRENT_HISTORY_VERSION = 2;
     public const LOCK_NAME = 'record-changes';
     public const PRUNE_DAYS = 90;
     public const STALE_HOURS = 3;
@@ -41,6 +43,7 @@ final class IssueHistoryStore
         'monitoring_gap' => 'Monitoring gap',
         'hardware_replacement_suspected' => 'Hardware replacement suspected',
         'serial_missing_in_nautobot' => 'Serial missing in Nautobot',
+        'serial_unavailable_snmp' => 'Serial unavailable via SNMP',
         'duplicate_serial' => 'Duplicate serial',
         'primary_ip_mismatch' => 'Primary IP mismatch',
         'software_version_mismatch' => 'Software version mismatch',
@@ -48,6 +51,7 @@ final class IssueHistoryStore
         'rack_missing' => 'Missing rack position',
         'ip_missing' => 'Missing management IP',
         'expiring_exception' => 'Expiring / expired exception',
+        'other_difference' => 'Other difference',
     ];
 
     /**
@@ -415,7 +419,9 @@ final class IssueHistoryStore
 
         if ($dryRun) {
             $marker = DB::table(self::METRICS_TABLE)->where('metric_key', self::MARKER_KEY)->first();
-            $isFirstRun = $marker === null;
+            $verRow = DB::table(self::METRICS_TABLE)->where('metric_key', self::HISTORY_VERSION_KEY)->first();
+            $storedVer = $verRow !== null ? (int) ($verRow->int_val ?? 0) : 0;
+            $isFirstRun = $marker === null || $storedVer < self::CURRENT_HISTORY_VERSION;
             $existingByKey = self::loadAllRows();
             $diff = self::reconcileSnapshot($existingByKey, $currentByKey, $nowIso, $isFirstRun);
 
@@ -428,7 +434,9 @@ final class IssueHistoryStore
         /** @var array{first_run:bool,baselined:int,new:int,reopened:int,still_open:int,pending_gone:int,gone:int,pruned:int} $stats */
         $stats = DB::transaction(function () use ($currentByKey, $nowIso, $ts): array {
             $marker = DB::table(self::METRICS_TABLE)->where('metric_key', self::MARKER_KEY)->first();
-            $isFirstRun = $marker === null;
+            $verRow = DB::table(self::METRICS_TABLE)->where('metric_key', self::HISTORY_VERSION_KEY)->first();
+            $storedVer = $verRow !== null ? (int) ($verRow->int_val ?? 0) : 0;
+            $isFirstRun = $marker === null || $storedVer < self::CURRENT_HISTORY_VERSION;
             $existingByKey = self::loadAllRows();
             $diff = self::reconcileSnapshot($existingByKey, $currentByKey, $nowIso, $isFirstRun);
 
@@ -453,6 +461,14 @@ final class IssueHistoryStore
                 [
                     'int_val' => $ts,
                     'text_val' => $nowIso,
+                    'updated_at' => $nowIso,
+                ]
+            );
+            DB::table(self::METRICS_TABLE)->updateOrInsert(
+                ['metric_key' => self::HISTORY_VERSION_KEY],
+                [
+                    'int_val' => self::CURRENT_HISTORY_VERSION,
+                    'text_val' => (string) self::CURRENT_HISTORY_VERSION,
                     'updated_at' => $nowIso,
                 ]
             );

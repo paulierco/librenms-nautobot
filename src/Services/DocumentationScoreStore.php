@@ -79,6 +79,48 @@ final class DocumentationScoreStore
         ];
     }
 
+    /**
+     * Translate known legacy free-text exception category names to canonical internal keys.
+     * Returns null when the old label is unclear (so the UI can display "Needs a category").
+     */
+    public static function translateLegacyCategory(string $raw): ?string
+    {
+        $clean = strtolower(trim($raw));
+        if ($clean === '') {
+            return null;
+        }
+        if (isset(IssueHistoryStore::TYPE_LABELS[$clean])) {
+            return $clean;
+        }
+        $map = [
+            'rack placement' => 'rack_missing',
+            'missing rack' => 'rack_missing',
+            'missing rack position' => 'rack_missing',
+            'rack' => 'rack_missing',
+            'serial' => 'serial_missing_in_nautobot',
+            'serial number' => 'serial_missing_in_nautobot',
+            'missing serial' => 'serial_missing_in_nautobot',
+            'missing serial number' => 'serial_missing_in_nautobot',
+            'serial mismatch' => 'hardware_replacement_suspected',
+            'rma' => 'hardware_replacement_suspected',
+            'duplicate serial' => 'duplicate_serial',
+            'management ip' => 'ip_missing',
+            'mgmt ip' => 'ip_missing',
+            'missing management ip' => 'ip_missing',
+            'primary ip mismatch' => 'primary_ip_mismatch',
+            'firmware' => 'software_version_mismatch',
+            'firmware mismatch' => 'software_version_mismatch',
+            'software version' => 'software_version_mismatch',
+            'monitoring gap' => 'monitoring_gap',
+            'missing in nautobot' => 'missing_in_nautobot',
+            'ambiguous match' => 'ambiguous_match',
+            'lifecycle status' => 'status_reconciliation',
+            'lifecycle status drift' => 'status_reconciliation',
+        ];
+
+        return $map[$clean] ?? null;
+    }
+
     /** Record the current month's overall documentation completeness snapshot (skipping null) and return up to 12 months. @return list<array{month:string,score:int}> */
     public static function recordMonthlyProgress(?int $score, ?string $month = null, ?string $pathOverride = null): array
     {
@@ -86,10 +128,8 @@ final class DocumentationScoreStore
         if ($pathOverride === null && self::useDatabase(self::MONTHLY_TABLE)) {
             try {
                 if ($score !== null) {
-                    DB::table(self::MONTHLY_TABLE)->updateOrInsert(
-                        ['month' => $m],
-                        ['score' => max(0, min(100, $score)), 'updated_at' => gmdate('Y-m-d H:i:s')]
-                    );
+                    $row = ['month' => $m, 'score' => max(0, min(100, $score)), 'updated_at' => gmdate('Y-m-d H:i:s')];
+                    DB::table(self::MONTHLY_TABLE)->upsert([$row], ['month'], ['score', 'updated_at']);
                 }
                 $rows = DB::table(self::MONTHLY_TABLE)->orderBy('month')->get(['month', 'score']);
                 $out = [];
@@ -312,6 +352,9 @@ final class DocumentationScoreStore
             } else {
                 $active++;
             }
+            $canonicalCat = self::translateLegacyCategory((string) ($e['category'] ?? ''));
+            $e['category_key'] = $canonicalCat;
+            $e['needs_category'] = $canonicalCat === null;
             $e['status'] = $status;
             $e['days_left'] = $eval['days_left'];
             $all[] = $e;

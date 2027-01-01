@@ -3558,6 +3558,103 @@ try {
         'pr7-rev-4d: sync-status still skips same-name devices even when serials are unique',
         "a={$syncA->disable_notify} b={$syncB->disable_notify}"
     );
+
+    // ------------------------------------------------------------------
+    // PR #8 review fixes integration tests (real DB & real routes)
+    // ------------------------------------------------------------------
+    // 1. Toggle api_allow_config_text ON then OFF via settings route (hidden 0 sent on unticked checkbox).
+    $setSaveReq = static function (array $extra) use ($httpKernel, $adminUser): \Illuminate\Http\Response {
+        $req = Request::create('/plugin/nautobot/settings', 'POST', array_merge([
+            'url' => 'https://nautobot.test',
+            'timeout' => 8,
+            'cache_ttl' => 60,
+            'verify_ssl' => '1',
+        ], $extra));
+        $req->setUserResolver(static fn () => $adminUser);
+
+        return $httpKernel->handle($req);
+    };
+    $setSaveReq(['api_allow_config_text' => '1', 'config_text_access' => 'admin']);
+    $afterOn = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', false);
+    // Simulate browser sending unticked checkbox (hidden input sends '0').
+    $setSaveReq(['api_allow_config_text' => '0', 'config_text_access' => 'admin']);
+    $afterOff = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', true);
+    $check(
+        $afterOn === true && $afterOff === false,
+        'pr8-rev-1-route: settings route toggles api_allow_config_text ON then OFF via hidden 0 field',
+        'on='.json_encode($afterOn).' off='.json_encode($afterOff)
+    );
+
+    // 2. Real exception route rejects unknown category with 422 and accepts valid category.
+    $badExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
+        'target' => 'Site A',
+        'category' => 'not_a_real_category_xyz',
+        'reason' => 'Test bad cat',
+    ]), static fn (Request $r) => $r->setUserResolver(static fn () => $adminUser)));
+    $goodExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
+        'target' => 'sw-alpha',
+        'category' => 'serial_missing_in_nautobot',
+        'reason' => 'Legacy chassis without SN',
+        'expires_at' => '2099-12-31',
+    ]), static fn (Request $r) => $r->setUserResolver(static fn () => $adminUser)));
+    $goodExcBody = json_decode((string) $goodExcResp->getContent(), true);
+    $goodExcId = (string) ($goodExcBody['exception']['id'] ?? '');
+    $check(
+        $badExcResp->getStatusCode() === 422 && $goodExcResp->getStatusCode() === 200 && $goodExcId !== '',
+        'pr8-rev-2-route: POST /plugin/nautobot/exception returns 422 for unknown category and 200 for valid category',
+        "bad={$badExcResp->getStatusCode()} good={$goodExcResp->getStatusCode()}"
+    );
+    if ($goodExcId !== '') {
+        $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception/'.$goodExcId, 'DELETE'), static fn (Request $r) => $r->setUserResolver(static fn () => $adminUser)));
+    }
+
+    // 3. Two exceptions saved back-to-back into nautobot_doc_exceptions are both kept.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $e1 = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::addException(['target' => 'sw-1', 'category' => 'serial_missing_in_nautobot', 'reason' => 'r1']);
+    $e2 = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::addException(['target' => 'sw-2', 'category' => 'rack_missing', 'reason' => 'r2']);
+    $excRows = DB::table('nautobot_doc_exceptions')->whereIn('id', [$e1['id'], $e2['id']])->count();
+    $check(
+        $excRows === 2,
+        'pr8-rev-8-exc-db: two exceptions saved into nautobot_doc_exceptions are both kept',
+        "count={$excRows}"
+    );
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // 4. Recording monthly score and daily compliance twice produces at most 1 row per month and 1 per day.
+    DB::table('nautobot_doc_monthly')->delete();
+    DB::table('nautobot_compliance_trends')->delete();
+    \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress(70, '2027-01');
+    \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress(75, '2027-01');
+    \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::recordAndRead(80);
+    \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::recordAndRead(85);
+    $mCnt = DB::table('nautobot_doc_monthly')->where('month', '2027-01')->count();
+    $tCnt = DB::table('nautobot_compliance_trends')->where('trend_date', gmdate('Y-m-d'))->count();
+    $check(
+        $mCnt === 1 && $tCnt === 1,
+        'pr8-rev-8-dedup: double recording adds at most 1 row per month and 1 row per day',
+        "monthly={$mCnt} daily={$tCnt}"
+    );
+
+    // 5. Config text redaction across admin, global_read, restricted, and Bearer token.
+    $setSaveReq(['config_text_access' => 'admin', 'api_allow_config_text' => '0']);
+    $check(
+        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($adminUser, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalReadUser, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restrictedUser, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false,
+        'pr8-rev-1-roles: config_text_access=admin allows only admin (denies global-read, restricted, and Bearer token)',
+        'checked 4 roles'
+    );
+    $setSaveReq(['config_text_access' => 'global_read', 'api_allow_config_text' => '0']);
+    $check(
+        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($adminUser, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalReadUser, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restrictedUser, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false,
+        'pr8-rev-1-global-read: config_text_access=global_read allows admin + global-read (denies restricted and Bearer token)',
+        'checked 4 roles'
+    );
+    $setSaveReq(['config_text_access' => 'admin', 'api_allow_config_text' => '0']);
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];

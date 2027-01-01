@@ -1405,6 +1405,8 @@ $spPlan = NautobotDataService::buildSpareEquipmentPlan(
 $readiness = NautobotDataService::buildFleetSiteReadiness([
     ['site' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'monitoring_pct' => 100, 'serial_pct' => 95, 'ip_pct' => 100, 'score' => 92],
     ['site' => 'NewPlant', 'region' => 'NA', 'responsible' => '', 'monitoring_pct' => 60, 'serial_pct' => 50, 'ip_pct' => 70, 'score' => 55],
+], [
+    'Bocsig' => ['has_backup' => true, 'has_spof' => false, 'has_unapproved_fw' => false],
 ]);
 $impact = NautobotDataService::summarizeChangeImpact('core-sw01', 'rma_update', 12, 2, 18, 1);
 ok(count($spPlan) === 2
@@ -1789,12 +1791,12 @@ ok(isset($extractedIssues['missing_in_nautobot:53'])
     && isset($extractedIssues['software_version_mismatch:51'])
     && isset($extractedIssues['status_reconciliation:51'])
     && isset($extractedIssues['duplicate_serial:52'])
-    && ! isset($extractedIssues['serial_unavailable_snmp:52'])
+    && isset($extractedIssues['serial_unavailable_snmp:52'])
     && ! isset($extractedIssues['serial_missing_in_nautobot:uuid-gap-only'])
     && ! isset($extractedIssues['ip_missing:uuid-gap-only'])
     && ! isset($extractedIssues['rack_missing:uuid-gap-only'])
     && ($ihAudit['monitoringGaps'][0]['id'] ?? '') === 'uuid-gap-only',
-    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys and ignores serial_unavailable_snmp & extra monitoringGap types');
+    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys including serial_unavailable_snmp and ignores extra monitoringGap types');
 
 $mkCur = static fn (string $k, string $t, string $s, ?int $did = null): array => [
     'issue_key' => $k, 'issue_type' => $t, 'subject' => $s, 'device_id' => $did, 'url' => $did !== null ? "/device/device={$did}/tab=nautobot/" : null,
@@ -2892,5 +2894,96 @@ ok($hasCanViewCfg
     && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('config_text_access', 'missing') === 'admin'
     && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', true) === false,
     'pr2b-f2: config_text_access defaults to admin and API token without user gets no configuration text by default');
+
+// ---------------------------------------------------------------------------
+// PR #8 review fixes (points 1–8)
+// ---------------------------------------------------------------------------
+
+// Point 1: missing_lines and extra_lines computed before redaction; settings form sends hidden 0 before api_allow_config_text checkbox; global_read option exists.
+$p1Ctx = [
+    'goldenConfig' => [
+        'enabled' => true,
+        'installed' => true,
+        'items' => [[
+            'feature' => 'SNMP',
+            'compliant' => false,
+            'actual' => "line1\nline2\nline3",
+            'intended' => "line1",
+            'missing' => "m1\nm2",
+            'extra' => "e1\ne2\ne3",
+            'diff' => "-m1\n+e1",
+        ]],
+    ],
+];
+$p1Red = NautobotDataService::redactConfigText($p1Ctx);
+$settingsSrcP1 = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
+ok(($p1Red['goldenConfig']['items'][0]['missing_lines'] ?? -1) === 2
+    && ($p1Red['goldenConfig']['items'][0]['extra_lines'] ?? -1) === 3
+    && str_contains($settingsSrcP1, 'type="hidden" name="api_allow_config_text" value="0"')
+    && str_contains($settingsSrcP1, 'value="global_read"'),
+    'pr8-rev-1: redactConfigText counts missing/extra lines before clearing, settings form sends hidden 0 for api_allow_config_text, and offers global_read');
+
+// Point 2: legacy exception category translation.
+$hasTransFn = method_exists(\LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::class, 'translateLegacyCategory');
+ok($hasTransFn
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Rack placement') === 'rack_missing'
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Serial') === 'serial_missing_in_nautobot'
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Management IP') === 'ip_missing'
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Totally Unknown') === null,
+    'pr8-rev-2: translateLegacyCategory maps known old labels and returns null for unclear ones');
+
+// Point 3: buildFleetSiteReadiness returns state=passed|failed|not_measured and Ready needs >=4 measured checks.
+$p3Read = NautobotDataService::buildFleetSiteReadiness([
+    ['site' => 'HQ', 'region' => 'EMEA', 'responsible' => 'Alice', 'monitoring_pct' => 100, 'serial_pct' => 100, 'ip_pct' => 100, 'rack_pct' => 100, 'lifecycle_pct' => 100, 'score' => 100],
+]);
+$p3Checks = $p3Read[0]['checks'] ?? [];
+ok(($p3Checks['backup_coverage']['state'] ?? '') === 'not_measured'
+    && ($p3Checks['redundant_uplinks']['state'] ?? '') === 'not_measured'
+    && ($p3Checks['firmware_compliance']['state'] ?? '') === 'not_measured'
+    && ($p3Checks['monitoring_coverage']['state'] ?? '') === 'passed',
+    'pr8-rev-3: buildFleetSiteReadiness marks backup/uplinks/firmware as not_measured when no real source data is supplied');
+
+// Point 4: serial_unavailable_snmp and unknown categories ("Other difference") are never dropped from queue.
+$p4Q = NautobotDataService::buildReconciliationQueue([
+    'driftDevices' => [[
+        'device_id' => 701,
+        'hostname' => 'p4-sw.example.com',
+        'location' => 'HQ',
+        'region' => 'EMEA',
+        'responsible' => 'Alice',
+        'issue_types' => ['serial_unavailable_snmp', 'brand_new_future_cat'],
+        'drifts' => [],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+]);
+$p4Keys = array_column($p4Q['batches'] ?? [], 'key');
+ok(in_array('serial_unavailable_snmp', $p4Keys, true)
+    && in_array('other_difference', $p4Keys, true)
+    && ($p4Q['total_items'] ?? 0) === 2,
+    'pr8-rev-4: queue includes serial_unavailable_snmp and routes unknown categories into other_difference');
+
+// Point 6: 3 Nautobot devices (SN1, SN2, no serial) vs 2 LibreNMS (SN1, SN2) -> matched=2, gaps=1, ambiguous=0.
+$p6Nb = [
+    ['id' => 'p6-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'A'], 'serial' => 'P6-SN1'],
+    ['id' => 'p6-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'B'], 'serial' => 'P6-SN2'],
+    ['id' => 'p6-3', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l3', 'name' => 'C'], 'serial' => ''],
+];
+$p6Lnms = [
+    (object) ['device_id' => 801, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => 'P6-SN1', 'ip' => '', 'status' => 1],
+    (object) ['device_id' => 802, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => 'P6-SN2', 'ip' => '', 'status' => 1],
+];
+$p6Audit = NautobotDataService::buildFleetAudit($p6Nb, $p6Lnms, 'https://nb.example.com');
+ok(($p6Audit['matchedCount'] ?? -1) === 2
+    && count($p6Audit['monitoringGaps'] ?? []) === 1
+    && count($p6Audit['ambiguousDevices'] ?? []) === 0,
+    'pr8-rev-6: third Nautobot device with no remaining LibreNMS candidates becomes a monitoring gap (never disappears)');
+
+// Point 8: pluralize helper for queue heading.
+$ovSrcP8 = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+ok(! str_contains($ovSrcP8, 'problem(s) on') && ! str_contains($ovSrcP8, 'device(s) across'),
+    'pr8-rev-8-plural: overview queue heading uses proper singular/plural wording');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";
