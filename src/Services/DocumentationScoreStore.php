@@ -141,6 +141,82 @@ final class DocumentationScoreStore
     }
 
     /**
+     * Evaluate exception expiry in the LibreNMS timezone, valid through 23:59:59 of that local day.
+     *
+     * @return array{status:string,days_left:?int}
+     */
+    public static function evaluateExpiry(string $expiresAt, ?int $nowTs = null, ?string $tz = null): array
+    {
+        $exp = trim($expiresAt);
+        if ($exp === '') {
+            return ['status' => 'active', 'days_left' => null];
+        }
+        $tzName = trim((string) ($tz ?? ''));
+        if ($tzName === '' && function_exists('config')) {
+            try {
+                $tzName = trim((string) config('app.timezone', ''));
+            } catch (Throwable) {
+                $tzName = '';
+            }
+        }
+        if ($tzName === '') {
+            $tzName = date_default_timezone_get() ?: 'UTC';
+        }
+        try {
+            $zone = new \DateTimeZone($tzName);
+        } catch (Throwable) {
+            $zone = new \DateTimeZone('UTC');
+        }
+        $now = $nowTs ?? time();
+        $nowDt = (new \DateTimeImmutable('@'.$now))->setTimezone($zone);
+        // Parse YYYY-MM-DD (or full date string) and extend to end of that local calendar day (23:59:59).
+        if (preg_match('/\A(\d{4}-\d{2}-\d{2})\z/', $exp, $m)) {
+            $endDt = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $m[1].' 23:59:59', $zone);
+        } else {
+            try {
+                $parsed = new \DateTimeImmutable($exp, $zone);
+                $endDt = $parsed->setTimezone($zone)->setTime(23, 59, 59);
+            } catch (Throwable) {
+                return ['status' => 'active', 'days_left' => null];
+            }
+        }
+        if (! $endDt instanceof \DateTimeImmutable) {
+            return ['status' => 'active', 'days_left' => null];
+        }
+        if ($nowDt->getTimestamp() > $endDt->getTimestamp()) {
+            $daysPast = (int) floor(($endDt->getTimestamp() - $nowDt->getTimestamp()) / 86400);
+
+            return ['status' => 'expired', 'days_left' => min(-1, $daysPast)];
+        }
+        $todayStart = $nowDt->setTime(0, 0, 0);
+        $expStart = $endDt->setTime(0, 0, 0);
+        $daysLeft = (int) round(($expStart->getTimestamp() - $todayStart->getTimestamp()) / 86400);
+
+        return ['status' => $daysLeft <= 30 ? 'expiring' : 'active', 'days_left' => $daysLeft];
+    }
+
+    /**
+     * Check whether an active/expiring exception strictly matches a queue item's category and target.
+     *
+     * @param array<string, mixed> $exception
+     */
+    public static function exceptionMatchesItem(array $exception, string $category, string $target): bool
+    {
+        $status = strtolower(trim((string) ($exception['status'] ?? 'active')));
+        if ($status === 'expired') {
+            return false;
+        }
+        $exCat = strtolower(trim((string) ($exception['category'] ?? '')));
+        $exTarget = strtolower(trim((string) ($exception['target'] ?? '')));
+        if ($exCat === '' || $exTarget === '') {
+            return false;
+        }
+
+        return $exCat === strtolower(trim($category))
+            && $exTarget === strtolower(trim($target));
+    }
+
+    /**
      * Return all accepted exceptions classified as active, expiring (<= 30 days), or expired.
      *
      * @return array{all:list<array<string,mixed>>,active_count:int,expiring_count:int,expired_count:int}
@@ -149,7 +225,7 @@ final class DocumentationScoreStore
     {
         $state = self::load($pathOverride);
         $raw = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
-        $todayTs = strtotime($todayYmd ?? gmdate('Y-m-d')) ?: time();
+        $nowTs = $todayYmd !== null ? (strtotime($todayYmd.' 12:00:00') ?: time()) : time();
 
         $all = [];
         $active = 0;
@@ -160,25 +236,17 @@ final class DocumentationScoreStore
             if (! is_array($e)) {
                 continue;
             }
-            $exp = trim((string) ($e['expires_at'] ?? ''));
-            $status = 'active';
-            $daysLeft = null;
-            if ($exp !== '' && ($ts = strtotime($exp)) !== false) {
-                $daysLeft = (int) floor(($ts - $todayTs) / 86400);
-                if ($daysLeft < 0) {
-                    $status = 'expired';
-                    $expired++;
-                } elseif ($daysLeft <= 30) {
-                    $status = 'expiring';
-                    $expiring++;
-                } else {
-                    $active++;
-                }
+            $eval = self::evaluateExpiry((string) ($e['expires_at'] ?? ''), $nowTs);
+            $status = $eval['status'];
+            if ($status === 'expired') {
+                $expired++;
+            } elseif ($status === 'expiring') {
+                $expiring++;
             } else {
                 $active++;
             }
             $e['status'] = $status;
-            $e['days_left'] = $daysLeft;
+            $e['days_left'] = $eval['days_left'];
             $all[] = $e;
         }
 

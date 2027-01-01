@@ -512,7 +512,7 @@
                             @endif
                         </div>
 
-                        <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                        <div id="nb-exceptions" style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
                             <strong style="font-size:13px;display:block;margin-bottom:8px"><i class="fa fa-globe"></i> Regional Rankings &amp; Accepted Exceptions</strong>
                             @if(count($regRanks) > 0)
                                 <table class="table table-condensed table-striped" style="font-size:12px;margin-bottom:10px">
@@ -602,7 +602,10 @@
                     <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px" id="nb-rec-queue">
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
                             <div>
-                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ (int) ($recQueue['total_items'] ?? 0) }} items across {{ count($recQueue['batches']) }} batches)</strong>
+                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ (int) ($recQueue['total_items'] ?? 0) }} problem(s) on {{ (int) ($recQueue['device_count'] ?? 0) }} device(s) across {{ count($recQueue['batches']) }} batches)</strong>
+                                @if((int) ($recQueue['suppressed_count'] ?? 0) > 0)
+                                    <a href="#nb-exceptions" class="label label-default" style="margin-left:6px">{{ (int) $recQueue['suppressed_count'] }} hidden by accepted exceptions</a>
+                                @endif
                             </div>
                             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                                 <select class="form-control input-sm" id="nb-queue-region" style="width:auto">

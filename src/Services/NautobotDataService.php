@@ -6881,11 +6881,27 @@ GQL;
             'expiring_exception' => ['issue' => 'Expiring / expired exception', 'confidence' => 'High', 'action' => 'Renew or resolve'],
         ];
 
+        $excList = is_array($audit['docAssessment']['exceptions']['all'] ?? null) ? $audit['docAssessment']['exceptions']['all'] : [];
+        $suppressedCount = 0;
         $buckets = [];
         $allRegions = [];
         $allItems = [];
         $distinctDevices = [];
-        $push = static function (string $key, array $item) use (&$buckets, &$allRegions, &$allItems, &$distinctDevices): void {
+        $push = static function (string $key, array $item) use (&$buckets, &$allRegions, &$allItems, &$distinctDevices, $excList, &$suppressedCount): void {
+            if ($key !== 'expiring_exception' && $excList !== []) {
+                $targetDev = trim((string) ($item['device'] ?? ''));
+                $targetSite = trim((string) ($item['site'] ?? ''));
+                foreach ($excList as $ex) {
+                    if (! is_array($ex)) {
+                        continue;
+                    }
+                    if (DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetDev)
+                        || ($targetSite !== '' && in_array($key, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetSite))) {
+                        $suppressedCount++;
+                        return;
+                    }
+                }
+            }
             $reg = trim((string) ($item['region'] ?? '')) ?: 'Unassigned';
             $allRegions[$reg] = true;
             $item['region'] = $reg;
@@ -7121,6 +7137,7 @@ GQL;
             'items' => $allItems,
             'total_items' => $total,
             'device_count' => count($distinctDevices),
+            'suppressed_count' => $suppressedCount,
             'regions' => $regions,
             'approval_history' => array_slice($approvals, 0, 15),
         ];

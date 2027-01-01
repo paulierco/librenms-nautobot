@@ -2778,4 +2778,53 @@ ok(($c2Rec['stats']['new'] ?? -1) === 0
     && ($c2Rec['stats']['baselined'] ?? -1) === 2,
     'pr2b-c2: upgrade re-baseline marks new/changed keys as baseline=true with 0 new and 0 gone');
 
+// ---------------------------------------------------------------------------
+// PR 2b — Commit D: Scoped accepted exceptions (2.9)
+// ---------------------------------------------------------------------------
+
+// D1: Exception hides only the exact category + target it names (never other problems on same device) and counts hidden items.
+$d1Audit = [
+    'driftDevices' => [[
+        'device_id' => 601,
+        'hostname' => 'd1-sw1.example.com',
+        'location' => 'HQ',
+        'region' => 'EMEA',
+        'responsible' => 'Alice',
+        'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+        'drifts' => [
+            ['category' => 'serial_missing_in_nautobot', 'field' => 'Serial', 'nautobot' => '', 'librenms' => 'SN-1'],
+            ['category' => 'software_version_mismatch', 'field' => 'Software', 'nautobot' => '1.0', 'librenms' => '2.0'],
+        ],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+    'docAssessment' => [
+        'exceptions' => [
+            'all' => [[
+                'id' => 'exc-d1',
+                'target' => 'd1-sw1.example.com',
+                'category' => 'serial_missing_in_nautobot',
+                'reason' => 'Legacy chassis',
+                'owner' => 'Alice',
+                'expires_at' => '2099-12-31',
+                'status' => 'active',
+            ]],
+        ],
+    ],
+];
+$d1Queue = NautobotDataService::buildReconciliationQueue($d1Audit);
+$d1Types = array_column($d1Queue['items'] ?? [], 'issue_type');
+ok(($d1Queue['total_items'] ?? -1) === 1
+    && ($d1Queue['suppressed_count'] ?? -1) === 1
+    && $d1Types === ['software_version_mismatch'],
+    'pr2b-d1: active exception hides only matching category+target, keeps other problems on same device, and reports suppressed_count');
+
+// D2: Expiry uses LibreNMS timezone and is valid until end of that day (23:59:59 local).
+$d2StillValid = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::evaluateExpiry('2027-01-01', strtotime('2027-01-01T21:00:00Z'), 'Europe/Bucharest');
+$d2Expired = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::evaluateExpiry('2027-01-01', strtotime('2027-01-01T22:01:00Z'), 'Europe/Bucharest');
+ok($d2StillValid['status'] !== 'expired' && $d2Expired['status'] === 'expired',
+    'pr2b-d2: exception expiry uses configured timezone and stays valid through 23:59:59 of that local day');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
