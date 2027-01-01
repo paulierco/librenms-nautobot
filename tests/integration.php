@@ -4765,10 +4765,10 @@ try {
     $check(
         ($gc403['state'] ?? '') === 'no_permission'
         && ($gc500['state'] ?? '') === 'failed'
-        && ($gcPartial['compliant'] ?? 'not-null') === null
+        && array_key_exists('compliant', $gcPartial) && $gcPartial['compliant'] === null
         && ($gcOk['state'] ?? '') === 'ok' && ($gcOk['compliant'] ?? false) === true,
         'pr3-3: Golden Config distinguishes no_permission/failed/incomplete/ok and is Compliant only when complete',
-        json_encode(['403' => $gc403['state'] ?? null, '500' => $gc500['state'] ?? null, 'partial' => $gcPartial['compliant'] ?? 'unset', 'ok' => $gcOk['compliant'] ?? null])
+        json_encode(['403' => $gc403['state'] ?? null, '500' => $gc500['state'] ?? null, 'partial' => $gcPartial['compliant'] ?? null, 'ok' => $gcOk['compliant'] ?? null])
     );
 
     // pr3-4: Port cache versioned per device, cleared by forgetDeviceCache(), stores refresh=1, and surfaces interface-list failure.
