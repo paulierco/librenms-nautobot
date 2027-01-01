@@ -3563,21 +3563,15 @@ try {
     // PR #8 review fixes integration tests (real DB & real routes)
     // ------------------------------------------------------------------
     // 1. Toggle api_allow_config_text ON then OFF via settings route (hidden 0 sent on unticked checkbox).
-    $setSaveReq = static function (array $extra) use ($httpKernel, $admin): \Symfony\Component\HttpFoundation\Response {
-        \Illuminate\Support\Facades\Auth::setUser($admin);
-        $req = Request::create('/plugin/nautobot/settings', 'POST', array_merge([
+    $setSaveReq = static function (array $extra) use ($send, $admin): \Symfony\Component\HttpFoundation\Response {
+        $payload = array_merge([
             'url' => 'https://nautobot.test',
             'timeout' => 8,
             'cache_ttl' => 60,
             'verify_ssl' => '1',
-            '_token' => 'ci-csrf-token',
-        ], $extra));
-        $session = app('session.store');
-        $session->put('_token', 'ci-csrf-token');
-        $req->setLaravelSession($session);
-        $req->setUserResolver(static fn () => $admin);
+        ], $extra);
 
-        return $httpKernel->handle($req);
+        return $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode($payload), $admin);
     };
     $onResp = $setSaveReq(['api_allow_config_text' => '1', 'config_text_access' => 'admin']);
     $afterOn = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', false);
@@ -3591,28 +3585,17 @@ try {
     );
 
     // 2. Real exception route rejects unknown category with 422 and accepts valid category.
-    \Illuminate\Support\Facades\Auth::setUser($admin);
-    $sessionExc = app('session.store');
-    $sessionExc->put('_token', 'ci-csrf-token');
-    $badExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
-        '_token' => 'ci-csrf-token',
+    $badExcResp = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
         'target' => 'Site A',
         'category' => 'not_a_real_category_xyz',
         'reason' => 'Test bad cat',
-    ]), static function (Request $r) use ($admin, $sessionExc): void {
-        $r->setLaravelSession($sessionExc);
-        $r->setUserResolver(static fn () => $admin);
-    }));
-    $goodExcResp = $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception', 'POST', [
-        '_token' => 'ci-csrf-token',
+    ]), $admin);
+    $goodExcResp = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
         'target' => 'sw-alpha',
         'category' => 'serial_missing_in_nautobot',
         'reason' => 'Legacy chassis without SN',
         'expires_at' => '2099-12-31',
-    ]), static function (Request $r) use ($admin, $sessionExc): void {
-        $r->setLaravelSession($sessionExc);
-        $r->setUserResolver(static fn () => $admin);
-    }));
+    ]), $admin);
     $goodExcBody = json_decode((string) $goodExcResp->getContent(), true);
     $goodExcId = (string) ($goodExcBody['exception']['id'] ?? '');
     $check(
@@ -3621,7 +3604,7 @@ try {
         "bad={$badExcResp->getStatusCode()} good={$goodExcResp->getStatusCode()}"
     );
     if ($goodExcId !== '') {
-        $httpKernel->handle(tap(Request::create('/plugin/nautobot/exception/'.$goodExcId, 'DELETE'), static fn (Request $r) => $r->setUserResolver(static fn () => $admin)));
+        $send('DELETE', '/plugin/nautobot/exception/'.$goodExcId, [], null, $admin);
     }
 
     // 3. Two exceptions saved back-to-back into nautobot_doc_exceptions are both kept.
