@@ -119,11 +119,19 @@ $pluginRoot = __DIR__.'/..';
 $m1 = $pluginRoot.'/database/migrations/2026_12_28_000001_create_nautobot_state_tables.php';
 $m2 = $pluginRoot.'/database/migrations/2026_12_28_000002_import_legacy_json_state.php';
 $m3 = $pluginRoot.'/database/migrations/2026_12_30_000003_create_nautobot_issues_table.php';
+$m4 = $pluginRoot.'/database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php';
+$m5 = $pluginRoot.'/database/migrations/2027_01_01_000005_add_history_version_and_accepted_columns.php';
 if (is_file($m1) && ! Schema::hasTable('nautobot_api_metrics')) {
     (require $m1)->up();
 }
 if (is_file($m3) && ! Schema::hasTable('nautobot_issues')) {
     (require $m3)->up();
+}
+if (is_file($m4)) {
+    (require $m4)->up();
+}
+if (is_file($m5)) {
+    (require $m5)->up();
 }
 
 // Seed plugin row and users.
@@ -2287,6 +2295,9 @@ try {
     $nbExtraDevices = [];
     if (! Schema::hasTable('nautobot_issues') && is_file($m3)) {
         (require $m3)->up();
+        if (is_file($m5)) {
+            (require $m5)->up();
+        }
     }
     StateTableHelper::resetCache();
     DB::table('nautobot_issues')->delete();
