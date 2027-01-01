@@ -50,12 +50,16 @@ final class NautobotDeviceController
     /** Read-only Integration REST API endpoint returning normalized Nautobot device context JSON. */
     public function apiShow(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {
-        if (! $request->attributes->get(\LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::ATTR_BEARER, false)) {
+        $isBearer = (bool) $request->attributes->get(\LibreNMS\Plugins\Nautobot\Http\Middleware\NautobotApiAuth::ATTR_BEARER, false);
+        if (! $isBearer) {
             Gate::authorize('view', $device);
         }
         abort_unless(NautobotServiceProvider::isEnabled(), 403);
 
         $ctx = $service->buildDeviceContext($device, $request->boolean('refresh'));
+        if (! SettingsStore::canViewConfigText($request->user(), $isBearer)) {
+            $ctx = NautobotDataService::redactConfigText($ctx);
+        }
 
         return response()->json($ctx);
     }

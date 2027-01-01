@@ -16,7 +16,22 @@
             @php
                 $m = is_array($health['metrics'] ?? null) ? $health['metrics'] : [];
                 $circ = is_array($health['circuit'] ?? null) ? $health['circuit'] : [];
+                $missingTables = is_array($health['missing_tables'] ?? null) ? $health['missing_tables'] : [];
+                $damagedLegacy = is_array($health['damaged_legacy_files'] ?? null) ? $health['damaged_legacy_files'] : [];
             @endphp
+
+            @if($missingTables !== [])
+                <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                    <i class="fa fa-exclamation-triangle"></i>
+                    <strong>Run the plugin migrations:</strong> <code>./lnms migrate</code> (missing: {{ implode(', ', $missingTables) }}).
+                </div>
+            @endif
+            @if($damagedLegacy !== [])
+                <div class="alert alert-danger" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                    <i class="fa fa-exclamation-circle"></i>
+                    <strong>Old data was not imported (legacy JSON file still present):</strong> {{ implode(', ', $damagedLegacy) }}. Repair if damaged or retry with <code>php artisan nautobot:import-legacy-state</code>.
+                </div>
+            @endif
 
             {{-- Primary Health KPIs --}}
             @php

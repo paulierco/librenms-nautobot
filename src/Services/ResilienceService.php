@@ -121,6 +121,7 @@ final class ResilienceService
                         'type' => 'Single Uplink '.$role.' (SPOF)',
                         'severity' => 'warning',
                         'target' => (string) ($ld->hostname ?? 'Device #'.$devId),
+                        'device_id' => $devId,
                         'detail' => 'Only 1 distinct active LLDP/CDP neighbor detected — no redundant uplink.',
                         'url' => '/device/device='.$devId.'/tab=nautobot/',
                     ];
@@ -131,7 +132,11 @@ final class ResilienceService
 
         $totalFindings = count($findings);
 
-        return ['findings' => array_slice($findings, 0, 50), 'total_findings' => $totalFindings];
+        return [
+            'findings' => array_slice($findings, 0, 50),
+            'all_findings' => $findings,
+            'total_findings' => $totalFindings,
+        ];
     }
 
     /**

@@ -17,6 +17,9 @@ final class StateTableHelper
     /** @var array<string, bool> */
     private static array $tableCache = [];
 
+    /** @var array<string, bool> */
+    private static array $columnCache = [];
+
     public static function hasTable(string $table): bool
     {
         if (array_key_exists($table, self::$tableCache)) {
@@ -36,8 +39,25 @@ final class StateTableHelper
         }
     }
 
+    public static function hasColumn(string $table, string $column): bool
+    {
+        $key = $table.'.'.$column;
+        if (array_key_exists($key, self::$columnCache)) {
+            return self::$columnCache[$key];
+        }
+        if (! self::hasTable($table) || ! class_exists(Schema::class)) {
+            return false;
+        }
+        try {
+            return self::$columnCache[$key] = (bool) Schema::hasColumn($table, $column);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
     public static function resetCache(): void
     {
         self::$tableCache = [];
+        self::$columnCache = [];
     }
 }

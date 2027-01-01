@@ -46,7 +46,7 @@ Then, in LibreNMS:
 3. Enter your Nautobot URL and read-only token, then click **Test Connection**.
 4. Open any device and select the **Nautobot** tab.
 
-To upgrade, run the same commands with the new version number.
+To upgrade, run the same commands with the new version number (including `./lnms migrate` to apply any new database tables):
 
 > `./lnms validate` will report "extra migrations" for this plugin. This is expected. It also means LibreNMS skips its own database structure check.
 

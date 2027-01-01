@@ -124,6 +124,17 @@ final class NautobotSettingsController
         } catch (\Throwable) {
         }
 
+        $missingTables = [];
+        foreach (['nautobot_doc_exceptions', 'nautobot_doc_monthly', 'nautobot_compliance_trends', 'nautobot_issues'] as $tbl) {
+            if (! \LibreNMS\Plugins\Nautobot\Services\StateTableHelper::hasTable($tbl)) {
+                $missingTables[] = $tbl;
+            }
+        }
+        $damagedLegacy = array_values(array_filter([
+            \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::hasDamagedLegacyFile(),
+            \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::hasDamagedLegacyFile(),
+        ]));
+
         return [
             'configured' => $client->isConfigured(),
             'base_url' => $client->baseUrl(),
@@ -143,6 +154,8 @@ final class NautobotSettingsController
             'circuit' => $circuit,
             'metrics' => $metrics,
             'unresolved_devices' => $unresolvedCount,
+            'missing_tables' => $missingTables,
+            'damaged_legacy_files' => $damagedLegacy,
             'freshness_policy' => [
                 ['module' => 'Device mapping', 'recommended' => '15–60 minutes'],
                 ['module' => 'Rack information', 'recommended' => '1 hour'],

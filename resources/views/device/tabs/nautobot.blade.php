@@ -1034,7 +1034,12 @@
                                                     </td>
                                                     <td class="text-nowrap">{{ $row['updated'] ? substr($row['updated'], 0, 19) : '—' }}</td>
                                                     <td>
-                                                        @if(!$row['compliant'] && ($row['missing'] !== '' || $row['extra'] !== ''))
+                                                        @if(!empty($row['redacted']))
+                                                            <div class="text-muted" style="font-size:11px">
+                                                                <i class="fa fa-lock"></i> Configuration text is visible to administrators only
+                                                                ({{ (int) ($row['missing_lines'] ?? 0) }} missing lines, {{ (int) ($row['extra_lines'] ?? 0) }} extra lines).
+                                                            </div>
+                                                        @elseif(!$row['compliant'] && ($row['missing'] !== '' || $row['extra'] !== ''))
                                                             <details>
                                                                 <summary style="cursor:pointer;font-size:11px">Show Missing / Extra lines</summary>
                                                                 @if($row['missing'] !== '')
@@ -1868,7 +1873,11 @@
                                     @endforeach
                                 </div>
                             @endif
-                            @if(!empty($contextInfo['config_context']))
+                            @if(!empty($contextInfo['config_context_redacted']))
+                                <div class="text-muted" style="font-size:12px;margin-top:8px">
+                                    <i class="fa fa-lock"></i> Configuration text is visible to administrators only.
+                                </div>
+                            @elseif(!empty($contextInfo['config_context']))
                                 <details>
                                     <summary style="cursor:pointer;font-size:12px;font-weight:600">Show Rendered Config Context (JSON)</summary>
                                     <pre class="nb-diff" style="max-height:320px;margin-top:8px">{{ $contextInfo['config_context'] }}</pre>

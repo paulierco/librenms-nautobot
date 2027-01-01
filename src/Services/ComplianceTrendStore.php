@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Services;
 
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
  * Classifies Nautobot Golden Config compliance rules into standard operational/security categories
- * and persists daily fleet compliance percentage snapshots for historical trend visualization.
+ * and persists daily fleet compliance percentage snapshots (`nautobot_compliance_trends`, falling back
+ * to legacy JSON only before the table has been migrated).
  */
 final class ComplianceTrendStore
 {
+    public const TABLE = 'nautobot_compliance_trends';
     private const MAX_DAYS = 90;
 
     /** Classify a Golden Config rule/feature name into a standard compliance category. */
@@ -105,12 +109,38 @@ final class ComplianceTrendStore
     }
 
     /**
-     * Persist today's fleet compliance snapshot and return the historical trend series.
+     * Persist today's fleet compliance snapshot (skipping null) and return the historical trend series.
      *
      * @return list<array{date:string,pct:int}>
      */
-    public static function recordAndRead(int $overallPct): array
+    public static function recordAndRead(?int $overallPct): array
     {
+        if (class_exists(DB::class) && StateTableHelper::hasTable(self::TABLE)) {
+            try {
+                if ($overallPct !== null) {
+                    $day = gmdate('Y-m-d');
+                    DB::table(self::TABLE)->updateOrInsert(
+                        ['trend_date' => $day],
+                        ['pct' => max(0, min(100, $overallPct)), 'updated_at' => gmdate('Y-m-d H:i:s')]
+                    );
+                }
+                $rows = DB::table(self::TABLE)->orderBy('trend_date')->get(['trend_date', 'pct']);
+                $out = [];
+                foreach ($rows as $r) {
+                    $out[] = ['date' => (string) $r->trend_date, 'pct' => (int) $r->pct];
+                }
+                if (count($out) > self::MAX_DAYS) {
+                    $out = array_slice($out, -self::MAX_DAYS);
+                }
+
+                return $out;
+            } catch (Throwable $e) {
+                self::logError('recordAndRead', $e->getMessage());
+
+                return [];
+            }
+        }
+
         $file = self::storagePath();
         $existing = [];
         if ($file !== null && is_file($file)) {
@@ -121,6 +151,9 @@ final class ComplianceTrendStore
                 }
             } catch (Throwable) {
             }
+        }
+        if ($overallPct === null) {
+            return $existing;
         }
         $updated = self::mergeSnapshot($existing, $overallPct);
         if ($file !== null) {
@@ -135,6 +168,79 @@ final class ComplianceTrendStore
         }
 
         return $updated;
+    }
+
+    /**
+     * Import legacy `trends.json` into `nautobot_compliance_trends` inside a transaction.
+     * Renames to `.migrated` only after commit succeeds. Damaged files are kept untouched.
+     */
+    public static function importLegacyJson(?string $pathOverride = null): bool
+    {
+        $file = $pathOverride ?? self::storagePath();
+        if ($file === null || $file === '' || ! is_file($file)) {
+            return true;
+        }
+        if (! class_exists(DB::class) || ! StateTableHelper::hasTable(self::TABLE)) {
+            return false;
+        }
+        $raw = @file_get_contents($file);
+        if (! is_string($raw) || trim($raw) === '') {
+            self::logError('importLegacyJson', "Unreadable or empty legacy file (kept in place): {$file}");
+
+            return false;
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            self::logError('importLegacyJson', "Invalid JSON in legacy file (kept in place): {$file}");
+
+            return false;
+        }
+        try {
+            DB::transaction(static function () use ($decoded): void {
+                foreach ($decoded as $pt) {
+                    if (! is_array($pt) || empty($pt['date']) || ! isset($pt['pct']) || ! is_numeric($pt['pct'])) {
+                        continue;
+                    }
+                    $day = trim((string) $pt['date']);
+                    if (! preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $day)) {
+                        continue;
+                    }
+                    DB::table(self::TABLE)->insertOrIgnore([
+                        'trend_date' => $day,
+                        'pct' => max(0, min(100, (int) $pt['pct'])),
+                        'updated_at' => gmdate('Y-m-d H:i:s'),
+                    ]);
+                }
+            });
+            @rename($file, $file.'.migrated');
+
+            return true;
+        } catch (Throwable $e) {
+            self::logError('importLegacyJson', "Failed importing {$file}: ".$e->getMessage());
+
+            return false;
+        }
+    }
+
+    /** Return the legacy JSON path if it still exists (either damaged or not yet imported). */
+    public static function hasDamagedLegacyFile(?string $pathOverride = null): ?string
+    {
+        $file = $pathOverride ?? self::storagePath();
+        if ($file === null || $file === '' || ! is_file($file)) {
+            return null;
+        }
+
+        return $file;
+    }
+
+    private static function logError(string $op, string $msg): void
+    {
+        if (class_exists(Log::class)) {
+            try {
+                Log::warning('ComplianceTrendStore '.$op.': '.$msg);
+            } catch (Throwable) {
+            }
+        }
     }
 
     private static function storagePath(): ?string

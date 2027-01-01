@@ -119,11 +119,23 @@ $pluginRoot = __DIR__.'/..';
 $m1 = $pluginRoot.'/database/migrations/2026_12_28_000001_create_nautobot_state_tables.php';
 $m2 = $pluginRoot.'/database/migrations/2026_12_28_000002_import_legacy_json_state.php';
 $m3 = $pluginRoot.'/database/migrations/2026_12_30_000003_create_nautobot_issues_table.php';
+$m4 = $pluginRoot.'/database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php';
+$m5 = $pluginRoot.'/database/migrations/2027_01_01_000005_add_history_version_and_accepted_columns.php';
+$m6 = $pluginRoot.'/database/migrations/2027_01_01_000006_add_exception_target_columns.php';
 if (is_file($m1) && ! Schema::hasTable('nautobot_api_metrics')) {
     (require $m1)->up();
 }
 if (is_file($m3) && ! Schema::hasTable('nautobot_issues')) {
     (require $m3)->up();
+}
+if (is_file($m4)) {
+    (require $m4)->up();
+}
+if (is_file($m5)) {
+    (require $m5)->up();
+}
+if (is_file($m6)) {
+    (require $m6)->up();
 }
 
 // Seed plugin row and users.
@@ -296,6 +308,7 @@ $nbInterfacesOverride = null;
 $nbGraphql500 = false;
 $nbCircuitTermOverrides = [];
 $nbCircuitOverrides = [];
+$nbFleetCircuitsOverride = null;
 $nbLocationsList = [
     ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ', 'latitude' => 46.1866, 'longitude' => 21.3123],
     ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2', 'latitude' => null, 'longitude' => null],
@@ -342,7 +355,7 @@ $nbDeviceB = [
 Http::fake(function (ClientRequest $req) use (
     &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated,
     &$nbStatus500, &$nbZeroDevices,
-    &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides,
+    &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides, &$nbFleetCircuitsOverride,
     &$nbLocationsList, &$nbExtraDevices, &$nbDeviceByIdOverrides, &$nbVcPeersOverride,
     &$nbRedirectTarget, &$nbRedirectHits, &$nbNotesFail500, &$nbInterfacesByDevice,
     $nbUrl, $tinyPng,
@@ -478,6 +491,28 @@ Http::fake(function (ClientRequest $req) use (
         }
 
         return Http::response($nbDeviceA, 200);
+    }
+    if ($path === '/api/circuits/circuits/' && is_array($nbFleetCircuitsOverride)) {
+        return Http::response([
+            'count' => count($nbFleetCircuitsOverride),
+            'next' => null,
+            'results' => $nbFleetCircuitsOverride,
+        ], 200);
+    }
+    if ($path === '/api/circuits/circuit-terminations/' && is_array($nbFleetCircuitsOverride)) {
+        $terms = [];
+        foreach ($nbFleetCircuitsOverride as $ck) {
+            if (is_array($ck['termination_a'] ?? null)) {
+                $terms[] = [
+                    'id' => 'term-'.$ck['id'],
+                    'term_side' => 'A',
+                    'circuit' => ['id' => $ck['id'], 'cid' => $ck['cid']],
+                    'location' => $ck['termination_a']['location'] ?? null,
+                ];
+            }
+        }
+
+        return Http::response(['count' => count($terms), 'next' => null, 'results' => $terms], 200);
     }
     if ($path === "/api/dcim/devices/{$d2Uuid}/") {
         if ($method === 'PATCH') {
@@ -1901,6 +1936,8 @@ $l24GapBase = [
     'role' => ['name' => 'Switch'],
     'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
     'serial' => 'SN-GAP-B',
+    'rack' => ['id' => 'r-gap-1', 'name' => 'R1'],
+    'primary_ip' => ['address' => '10.99.0.1/24'],
     'primary_ip4' => ['address' => '10.99.0.1/24'],
 ];
 $l24GapNew = [
@@ -1910,6 +1947,8 @@ $l24GapNew = [
     'role' => ['name' => 'Switch'],
     'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
     'serial' => 'SN-GAP-N',
+    'rack' => ['id' => 'r-gap-1', 'name' => 'R1'],
+    'primary_ip' => ['address' => '10.99.0.2/24'],
     'primary_ip4' => ['address' => '10.99.0.2/24'],
 ];
 $snapshotIssuesDb = static function (): array {
@@ -2206,7 +2245,11 @@ try {
     );
 
     // 12 new issues: New group shows 12, lists 10 items, and says "and 2 more".
-    DB::table('nautobot_issues')->where('issue_key', 'monitoring_gap:'.$utf8GapId)->delete();
+    DB::table('nautobot_issues')->whereIn('issue_key', [
+        'monitoring_gap:'.$utf8GapId,
+        'rack_missing:'.$utf8GapId,
+        'ip_missing:'.$utf8GapId,
+    ])->delete();
     $twelveGaps = [$l24GapBase];
     for ($i = 1; $i <= 12; $i++) {
         $num = str_pad((string) $i, 2, '0', STR_PAD_LEFT);
@@ -2217,6 +2260,8 @@ try {
             'role' => ['name' => 'Switch'],
             'location' => ['id' => $d1LocUuid, 'name' => 'HQ'],
             'serial' => "SN-M{$num}",
+            'rack' => ['id' => 'r-gap-1', 'name' => 'R1'],
+            'primary_ip' => ['address' => "10.99.1.{$i}/24"],
             'primary_ip4' => ['address' => "10.99.1.{$i}/24"],
         ];
     }
@@ -2277,6 +2322,9 @@ try {
     $nbExtraDevices = [];
     if (! Schema::hasTable('nautobot_issues') && is_file($m3)) {
         (require $m3)->up();
+        if (is_file($m5)) {
+            (require $m5)->up();
+        }
     }
     StateTableHelper::resetCache();
     DB::table('nautobot_issues')->delete();
@@ -3558,6 +3606,1059 @@ try {
         'pr7-rev-4d: sync-status still skips same-name devices even when serials are unique',
         "a={$syncA->disable_notify} b={$syncB->disable_notify}"
     );
+
+    // ------------------------------------------------------------------
+    // PR #8 review fixes integration tests (real DB & real routes)
+    // ------------------------------------------------------------------
+    // 1. Toggle api_allow_config_text ON then OFF via settings route (hidden 0 sent on unticked checkbox).
+    $setSaveReq = static function (array $extra) use ($send, $admin): \Symfony\Component\HttpFoundation\Response {
+        $payload = array_merge([
+            'url' => 'https://nautobot.test',
+            'timeout' => 8,
+            'cache_ttl' => 60,
+            'verify_ssl' => '1',
+        ], $extra);
+
+        return $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode($payload), $admin);
+    };
+    $onResp = $setSaveReq(['api_allow_config_text' => '1', 'config_text_access' => 'admin']);
+    $afterOn = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', false);
+    // Simulate browser sending unticked checkbox (hidden input sends '0').
+    $offResp = $setSaveReq(['api_allow_config_text' => '0', 'config_text_access' => 'admin']);
+    $afterOff = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', true);
+    $check(
+        $afterOn === true && $afterOff === false,
+        'pr8-rev-1-route: settings route toggles api_allow_config_text ON then OFF via hidden 0 field',
+        'onStatus='.$onResp->getStatusCode().' onLoc='.$onResp->headers->get('Location', '').' on='.json_encode($afterOn).' off='.json_encode($afterOff)
+    );
+
+    // 2. Real exception route rejects unknown category with 422 and accepts valid category.
+    $badExcResp = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'Site A',
+        'category' => 'not_a_real_category_xyz',
+        'reason' => 'Test bad cat',
+    ]), $admin);
+    $goodExcResp = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'sw-alpha',
+        'category' => 'serial_missing_in_nautobot',
+        'reason' => 'Legacy chassis without SN',
+        'expires_at' => '2099-12-31',
+    ]), $admin);
+    $goodExcBody = json_decode((string) $goodExcResp->getContent(), true);
+    $goodExcId = (string) ($goodExcBody['exception']['id'] ?? '');
+    $check(
+        $badExcResp->getStatusCode() === 422 && $goodExcResp->getStatusCode() === 200 && $goodExcId !== '',
+        'pr8-rev-2-route: POST /plugin/nautobot/exception returns 422 for unknown category and 200 for valid category',
+        "bad={$badExcResp->getStatusCode()} good={$goodExcResp->getStatusCode()}"
+    );
+    if ($goodExcId !== '') {
+        $send('DELETE', '/plugin/nautobot/exception/'.$goodExcId, [], null, $admin);
+    }
+
+    // 3. Two exceptions saved back-to-back into nautobot_doc_exceptions are both kept.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $e1 = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::addException(['target' => 'sw-1', 'category' => 'serial_missing_in_nautobot', 'reason' => 'r1']);
+    $e2 = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::addException(['target' => 'sw-2', 'category' => 'rack_missing', 'reason' => 'r2']);
+    $excRows = DB::table('nautobot_doc_exceptions')->whereIn('id', [$e1['id'], $e2['id']])->count();
+    $check(
+        $excRows === 2,
+        'pr8-rev-8-exc-db: two exceptions saved into nautobot_doc_exceptions are both kept',
+        "count={$excRows}"
+    );
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // 4. Recording monthly score and daily compliance twice produces at most 1 row per month and 1 per day.
+    DB::table('nautobot_doc_monthly')->delete();
+    DB::table('nautobot_compliance_trends')->delete();
+    \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress(70, '2027-01');
+    \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress(75, '2027-01');
+    \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::recordAndRead(80);
+    \LibreNMS\Plugins\Nautobot\Services\ComplianceTrendStore::recordAndRead(85);
+    $mCnt = DB::table('nautobot_doc_monthly')->where('month', '2027-01')->count();
+    $tCnt = DB::table('nautobot_compliance_trends')->where('trend_date', gmdate('Y-m-d'))->count();
+    $check(
+        $mCnt === 1 && $tCnt === 1,
+        'pr8-rev-8-dedup: double recording adds at most 1 row per month and 1 row per day',
+        "monthly={$mCnt} daily={$tCnt}"
+    );
+
+    // 5. Config text redaction across admin, global_read, restricted, and Bearer token.
+    $setSaveReq(['config_text_access' => 'admin', 'api_allow_config_text' => '0']);
+    $check(
+        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($admin, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalRead, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restricted, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false,
+        'pr8-rev-1-roles: config_text_access=admin allows only admin (denies global-read, restricted, and Bearer token)',
+        'checked 4 roles'
+    );
+    $setSaveReq(['config_text_access' => 'global_read', 'api_allow_config_text' => '0']);
+    $check(
+        \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($admin, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($globalRead, false) === true
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText($restricted, false) === false
+        && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false,
+        'pr8-rev-1-global-read: config_text_access=global_read allows admin + global-read (denies restricted and Bearer token)',
+        'checked 4 roles'
+    );
+    $setSaveReq(['config_text_access' => 'admin', 'api_allow_config_text' => '0']);
+
+    // ------------------------------------------------------------------
+    // PR #8 FINAL ROUND — Integration tests for points 1 to 9
+    // ------------------------------------------------------------------
+    // Point 1: Old legacy exception in DB ("Rack placement" / "Site A") hides rack_missing for Site A.
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'exc-legacy-p1',
+        'target' => 'Site A',
+        'category' => 'Rack placement',
+        'reason' => 'Old free-text exception',
+        'owner' => 'admin',
+        'expires_at' => '2099-12-31',
+        'created_at' => '2026-12-01',
+    ]);
+    $p1Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit(
+        [
+            ['id' => 'uuid-p1-a', 'name' => 'p1-sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'la', 'name' => 'Site A'], 'serial' => 'P1A', 'rack' => null],
+            ['id' => 'uuid-p1-b', 'name' => 'p1-sw2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'la', 'name' => 'Site A'], 'serial' => 'P1B', 'rack' => ['id' => 'r1', 'name' => 'R1']],
+        ],
+        [],
+        'https://nautobot.test'
+    );
+    $p1Sup = (int) ($p1Audit['reconciliationQueue']['suppressed_count'] ?? 0);
+    $p1RackItems = array_values(array_filter(
+        $p1Audit['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['issue_type'] ?? '') === 'rack_missing'
+    ));
+    $p1RackScore = $p1Audit['quality']['rack_placement'] ?? null;
+    $p1RackAcc = 0;
+    foreach ($p1Audit['docAssessment']['categories'] ?? [] as $catRow) {
+        if (($catRow['key'] ?? '') === 'rack_placement') {
+            $p1RackAcc = (int) ($catRow['accepted_count'] ?? 0);
+        }
+    }
+    $check(
+        $p1Sup >= 1 && $p1RackItems === [],
+        'pr8f-1: legacy DB exception ("Rack placement" / "Site A") hides rack_missing for Site A',
+        "suppressed={$p1Sup} remainingRack=".count($p1RackItems)
+    );
+    // Point 8: 2 devices, one without rack and accepted -> rack_placement is 100%, "1 accepted".
+    $check(
+        $p1RackScore === 100 && $p1RackAcc === 1,
+        'pr8f-8: accepted missing-rack device is excluded from rack_placement score (100%, 1 accepted)',
+        "rackScore=".json_encode($p1RackScore)." accepted={$p1RackAcc}"
+    );
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // Point 2: Accepted is NOT gone (3 snapshots -> accept -> 3 snapshots -> remove -> 2 snapshots).
+    \LibreNMS\Plugins\Nautobot\Services\StateTableHelper::resetCache();
+    DB::table('nautobot_issues')->delete();
+    DB::table('nautobot_api_metrics')->whereIn('metric_key', ['issues_last_checked_at', 'issues_history_version'])->delete();
+    $mkP2Fleet = static fn (bool $accepted): array => [
+        'audit' => [
+            'reconciliationQueue' => [
+                'items' => $accepted ? [] : [['issue_key' => 'rack_missing:uuid-p2', 'issue_type' => 'rack_missing', 'device' => 'p2-sw', 'device_id' => null, 'url' => '']],
+                'accepted_items' => $accepted ? [['issue_key' => 'rack_missing:uuid-p2', 'issue_type' => 'rack_missing', 'device' => 'p2-sw', 'device_id' => null, 'url' => '']] : [],
+            ],
+        ],
+    ];
+    $p2Ts = strtotime('2027-01-01 10:00:00 UTC');
+    for ($i = 0; $i < 3; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($mkP2Fleet(false), false, $p2Ts + ($i * 3600));
+    }
+    $p2Before = DB::table('nautobot_issues')->where('issue_key', 'rack_missing:uuid-p2')->first();
+    $p2SumBefore = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 7200);
+    for ($i = 3; $i < 6; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($mkP2Fleet(true), false, $p2Ts + ($i * 3600));
+    }
+    $p2During = DB::table('nautobot_issues')->where('issue_key', 'rack_missing:uuid-p2')->first();
+    $p2SumDuring = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 18000);
+    for ($i = 6; $i < 8; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($mkP2Fleet(false), false, $p2Ts + ($i * 3600));
+    }
+    $p2After = DB::table('nautobot_issues')->where('issue_key', 'rack_missing:uuid-p2')->first();
+    $p2SumAfter = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 25200);
+    $check(
+        $p2Before !== null && $p2During !== null && $p2After !== null
+        && (int) $p2During->accepted === 1 && $p2During->gone_at === null
+        && (int) $p2After->accepted === 0 && $p2After->gone_at === null
+        && $p2Before->first_seen_at === $p2After->first_seen_at
+        && $p2SumBefore['new_count'] === $p2SumDuring['new_count'] && $p2SumDuring['new_count'] === $p2SumAfter['new_count']
+        && $p2SumBefore['gone_count'] === $p2SumDuring['gone_count'] && $p2SumDuring['gone_count'] === $p2SumAfter['gone_count'],
+        'pr8f-2: accepted issue sets accepted=1 (not gone), restores accepted=0 with original first_seen_at, 0 new/gone delta',
+        "new={$p2SumBefore['new_count']}/{$p2SumDuring['new_count']}/{$p2SumAfter['new_count']} gone={$p2SumBefore['gone_count']}/{$p2SumDuring['gone_count']}/{$p2SumAfter['gone_count']}"
+    );
+
+    // Point 3: Upgrade with legacy key & missing issues_history_version -> 4 snapshots give 0 new and 0 gone.
+    DB::table('nautobot_issues')->delete();
+    DB::table('nautobot_api_metrics')->whereIn('metric_key', ['issues_last_checked_at', 'issues_history_version'])->delete();
+    DB::table('nautobot_issues')->insert([
+        ['issue_key' => 'legacy_removed_key', 'issue_type' => 'rack_missing', 'subject' => 'Old Site', 'device_id' => null, 'url' => null, 'baseline' => 1, 'accepted' => 0, 'miss_count' => 0, 'first_seen_at' => '2026-12-01 00:00:00', 'last_seen_at' => '2026-12-31 00:00:00', 'gone_at' => null],
+        ['issue_key' => 'missing_in_nautobot:901', 'issue_type' => 'missing_in_nautobot', 'subject' => 'kept-sw', 'device_id' => 901, 'url' => null, 'baseline' => 1, 'accepted' => 0, 'miss_count' => 0, 'first_seen_at' => '2026-12-01 00:00:00', 'last_seen_at' => '2026-12-31 00:00:00', 'gone_at' => null],
+    ]);
+    DB::table('nautobot_api_metrics')->insert(['metric_key' => 'issues_last_checked_at', 'int_val' => $p2Ts, 'text_val' => '2026-12-31 00:00:00', 'updated_at' => '2026-12-31 00:00:00']);
+    $p3Fleet = ['audit' => ['reconciliationQueue' => ['items' => [['issue_key' => 'missing_in_nautobot:901', 'issue_type' => 'missing_in_nautobot', 'device' => 'kept-sw', 'device_id' => 901, 'url' => '']], 'accepted_items' => []]]];
+    for ($i = 0; $i < 4; $i++) {
+        \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::recordFromFleet($p3Fleet, false, $p2Ts + ($i * 3600));
+    }
+    $p3Sum = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::last24HoursSummary($p2Ts + 14400);
+    $p3OldGone = DB::table('nautobot_issues')->where('issue_key', 'legacy_removed_key')->exists();
+    $p3Kept = DB::table('nautobot_issues')->where('issue_key', 'missing_in_nautobot:901')->first();
+    $check(
+        $p3Sum['new_count'] === 0 && $p3Sum['gone_count'] === 0 && ! $p3OldGone && $p3Kept !== null && $p3Kept->first_seen_at === '2026-12-01 00:00:00',
+        'pr8f-3: upgrade version change deletes stale keys without marking gone, keeps first_seen_at, 0 new & 0 gone across 4 runs',
+        "new={$p3Sum['new_count']} gone={$p3Sum['gone_count']} oldExists=".json_encode($p3OldGone)
+    );
+
+    // Point 4: nautobot:import-legacy-state imports doc-score.json without overwriting newer DB rows.
+    DB::table('nautobot_doc_monthly')->delete();
+    DB::table('nautobot_doc_monthly')->insert(['month' => '2026-11', 'score' => 99, 'updated_at' => '2026-11-30 00:00:00', 'calc_version' => 2, 'measured_categories' => '[]']);
+    $docLegacyPath = storage_path('app/nautobot-metrics/doc-score.json');
+    @mkdir(dirname($docLegacyPath), 0750, true);
+    file_put_contents($docLegacyPath, (string) json_encode([
+        'monthly' => ['2026-10' => 55, '2026-11' => 11],
+        'exceptions' => [['id' => 'exc-leg-4', 'target' => 'Site A', 'category' => 'Rack placement', 'reason' => 'Imported', 'owner' => 'admin', 'expires_at' => '2099-01-01', 'created_at' => '2026-10-01']],
+    ]));
+    $p4Code = Artisan::call('nautobot:import-legacy-state');
+    $p4M10 = DB::table('nautobot_doc_monthly')->where('month', '2026-10')->value('score');
+    $p4M11 = DB::table('nautobot_doc_monthly')->where('month', '2026-11')->value('score');
+    $p4Exc = DB::table('nautobot_doc_exceptions')->where('id', 'exc-leg-4')->exists();
+    $p4Renamed = ! is_file($docLegacyPath) && is_file($docLegacyPath.'.migrated');
+    @unlink($docLegacyPath.'.migrated');
+    @unlink($docLegacyPath);
+    DB::table('nautobot_doc_exceptions')->where('id', 'exc-leg-4')->delete();
+    $check(
+        $p4Code === 0 && (int) $p4M10 === 55 && (int) $p4M11 === 99 && $p4Exc && $p4Renamed,
+        'pr8f-4: nautobot:import-legacy-state imports doc-score.json, renames to .migrated, and never overwrites newer monthly DB row',
+        "code={$p4Code} m10=".json_encode($p4M10).' m11='.json_encode($p4M11).' exc='.json_encode($p4Exc).' renamed='.json_encode($p4Renamed)
+    );
+
+    // Point 6: POST /plugin/nautobot/exception rejects non-existent target "Site Aa" with 422 "No device or site with this name."
+    $p6BadTarget = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'Site Aa',
+        'category' => 'rack_missing',
+        'reason' => 'Non-existent target test',
+    ]), $admin);
+    $p6Body = json_decode((string) $p6BadTarget->getContent(), true);
+    $check(
+        $p6BadTarget->getStatusCode() === 422 && str_contains((string) ($p6Body['message'] ?? ''), 'No device or site with this name'),
+        'pr8f-6: POST /plugin/nautobot/exception returns 422 "No device or site with this name." for unknown target',
+        "status={$p6BadTarget->getStatusCode()} msg=".json_encode($p6Body['message'] ?? '')
+    );
+
+    // Point 7c: Monthly score writes calc_version & measured_categories and flags calculated_differently when changed.
+    DB::table('nautobot_doc_monthly')->delete();
+    DB::table('nautobot_doc_monthly')->insert(['month' => '2026-12', 'score' => 65, 'updated_at' => '2026-12-31 00:00:00', 'calc_version' => 1, 'measured_categories' => null]);
+    $p7Hist = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::recordMonthlyProgress(48, '2027-01', null, 2, ['device_identity', 'rack_placement']);
+    $p7Jan = $p7Hist[count($p7Hist) - 1] ?? [];
+    $check(
+        ($p7Jan['month'] ?? '') === '2027-01'
+        && ($p7Jan['calc_version'] ?? 0) === 2
+        && ($p7Jan['calculated_differently'] ?? false) === true
+        && array_key_exists('delta', $p7Jan) && $p7Jan['delta'] === null,
+        'pr8f-7c: monthly score writes calc_version & measured_categories and marks calculated_differently with null delta',
+        json_encode($p7Jan)
+    );
+
+    echo "\n=== PR #8 FINAL ROUND 2: Points 1-5 ===\n";
+
+    // Point 1: Stack members share management IP ($vcHasIp) and create ONE problem per stack when none has IP/rack.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $p1VcDevices = [
+        ['id' => 'vc-stk-1', 'name' => 'stk-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.90.0.1/24'], 'serial' => 'STKSN1', 'virtual_chassis' => ['id' => 'vc-ip-1', 'name' => 'stack-ip-ok']],
+        ['id' => 'vc-stk-2', 'name' => 'stk-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => ['name' => ''], 'primary_ip4' => null, 'serial' => 'STKSN2', 'virtual_chassis' => ['id' => 'vc-ip-1', 'name' => 'stack-ip-ok']],
+    ];
+    $p1Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p1VcDevices, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $check(
+        ($p1Audit['missingIpDevices'] ?? null) === []
+        && ($p1Audit['missingRackDevices'] ?? null) === []
+        && ($p1Audit['quality']['management_ips'] ?? null) === 100
+        && ($p1Audit['quality']['rack_placement'] ?? null) === 100,
+        'pr8r2-1a: stack member without primary IP or rack inherits from sibling ($vcHasIp / $vcHasRack)',
+        'missingIp='.json_encode($p1Audit['missingIpDevices'] ?? []).' ipPct='.json_encode($p1Audit['quality']['management_ips'] ?? null)
+    );
+    $p1NoIpVc = [
+        ['id' => 'vc-noip-1', 'name' => 'noip-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'NOIP1', 'virtual_chassis' => ['id' => 'vc-empty-1', 'name' => 'stack-empty']],
+        ['id' => 'vc-noip-2', 'name' => 'noip-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'NOIP2', 'virtual_chassis' => ['id' => 'vc-empty-1', 'name' => 'stack-empty']],
+    ];
+    $p1NoIpAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p1NoIpVc, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $check(
+        count($p1NoIpAudit['missingIpDevices'] ?? []) === 1
+        && count($p1NoIpAudit['missingRackDevices'] ?? []) === 1,
+        'pr8r2-1b: stack with no IP and no rack reports ONE problem per stack, not one per member',
+        'ipCnt='.count($p1NoIpAudit['missingIpDevices'] ?? []).' rackCnt='.count($p1NoIpAudit['missingRackDevices'] ?? [])
+    );
+
+    // Point 2: Redundant uplinks via loadFleetUncached() with 4 sites.
+    $p2Sw1 = new Device();
+    $p2Sw1->hostname = 'sw-site-a-01.example.com';
+    $p2Sw1->sysName = 'sw-site-a-01';
+    $p2Sw1->os = 'iosxe';
+    $p2Sw1->serial = 'P2SN1';
+    $p2Sw1->status_reason = '';
+    $p2Sw1->save();
+    $p2Sw2 = new Device();
+    $p2Sw2->hostname = 'sw-site-a-peer.example.com';
+    $p2Sw2->sysName = 'sw-site-a-peer';
+    $p2Sw2->os = 'iosxe';
+    $p2Sw2->serial = 'P2SN2';
+    $p2Sw2->status_reason = '';
+    $p2Sw2->save();
+    $pr1CreatedDeviceIds[] = $p2Sw1->device_id;
+    $pr1CreatedDeviceIds[] = $p2Sw2->device_id;
+    $p2Port = new Port();
+    $p2Port->device_id = $p2Sw1->device_id;
+    $p2Port->ifName = 'Gi1/0/1';
+    $p2Port->ifDescr = 'Uplink';
+    $p2Port->ifIndex = 1;
+    $p2Port->save();
+    $p2Link = new Link();
+    $p2Link->local_device_id = $p2Sw1->device_id;
+    $p2Link->local_port_id = $p2Port->port_id;
+    $p2Link->remote_device_id = $p2Sw2->device_id;
+    $p2Link->remote_hostname = $p2Sw2->hostname;
+    $p2Link->remote_port = 'Gi1/0/1';
+    $p2Link->remote_version = '17.9.4a';
+    $p2Link->protocol = 'lldp';
+    $p2Link->active = 1;
+    $p2Link->save();
+    $nbExtraDevices = [
+        ['id' => 'p2-dev-s1', 'name' => 'sw-one-ckt', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteOneCkt'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.1.1/24'], 'serial' => 'S1SN'],
+        ['id' => 'p2-dev-s2', 'name' => 'sw-two-ckt-ok', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteTwoOk'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.2.1/24'], 'serial' => 'S2SN'],
+        ['id' => 'p2-dev-s3', 'name' => 'sw-site-a-01.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteTwoSpof'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.3.1/24'], 'serial' => 'P2SN1'],
+        ['id' => 'p2-dev-s4', 'name' => 'sw-no-ckt', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteNoCkt'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.4.1/24'], 'serial' => 'S4SN'],
+    ];
+    $nbFleetCircuitsOverride = [
+        ['id' => 'ckt-1', 'cid' => 'CID-1', 'provider' => ['name' => 'ISP1'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteOneCkt']]],
+        ['id' => 'ckt-2', 'cid' => 'CID-2', 'provider' => ['name' => 'ISP1'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoOk']]],
+        ['id' => 'ckt-3', 'cid' => 'CID-3', 'provider' => ['name' => 'ISP2'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoOk']]],
+        ['id' => 'ckt-4', 'cid' => 'CID-4', 'provider' => ['name' => 'ISP1'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoSpof']]],
+        ['id' => 'ckt-5', 'cid' => 'CID-5', 'provider' => ['name' => 'ISP2'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoSpof']]],
+    ];
+    Cache::flush();
+    $p2Fleet = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+    $p2Ready = [];
+    foreach ($p2Fleet['audit']['siteReadiness'] ?? [] as $sr) {
+        $p2Ready[$sr['site']] = $sr['checks']['redundant_uplinks']['state'] ?? 'missing';
+    }
+    $check(
+        ($p2Ready['SiteOneCkt'] ?? '') === 'failed'
+        && ($p2Ready['SiteTwoOk'] ?? '') === 'passed'
+        && ($p2Ready['SiteTwoSpof'] ?? '') === 'failed'
+        && ($p2Ready['SiteNoCkt'] ?? '') === 'not_measured',
+        'pr8r2-2: loadFleetUncached() redundant_uplinks matches all 4 sites (1ckt=failed, 2ckt-ok=passed, 2ckt+spof=failed, 0ckt=not_measured)',
+        json_encode($p2Ready)
+    );
+    $nbFleetCircuitsOverride = null;
+    $nbExtraDevices = [];
+    DB::table('links')->where('local_device_id', $p2Sw1->device_id)->delete();
+
+    // Point 3a: Short name exception hides the problem for full hostname device.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'p3a-uuid-1', 'name' => 'sw-core-01.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.92.0.1/24'], 'serial' => 'P3ASN1'],
+    ];
+    Cache::flush();
+    $p3aRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'sw-core-01',
+        'category' => 'rack_missing',
+        'reason' => 'Short name test',
+    ]), $admin);
+    $p3aAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $p3aRes->getStatusCode() === 200
+        && (int) ($p3aAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r2-3a: short name exception "sw-core-01" hides problem for "sw-core-01.example.com"',
+        "status={$p3aRes->getStatusCode()} suppressed=".($p3aAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3d: Rename device after accepting exception — still hidden by stored target_id!
+    $p3dRenamed = [
+        ['id' => 'p3a-uuid-1', 'name' => 'sw-core-01-renamed.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.92.0.1/24'], 'serial' => 'P3ASN1'],
+    ];
+    $p3dAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p3dRenamed, [], $nbUrl);
+    $check(
+        (int) ($p3dAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r2-3d: accepted exception stays hidden after device rename via stored target_id',
+        'suppressed='.($p3dAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3b: Stack monitoring_gap exception accepted by stack name "stack-cluj".
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'cluj-1', 'name' => 'cluj-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'Cluj'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.93.0.1/24'], 'serial' => 'CLJ1', 'virtual_chassis' => ['id' => 'vc-cluj-1', 'name' => 'stack-cluj']],
+        ['id' => 'cluj-2', 'name' => 'cluj-sw-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'Cluj'], 'rack' => ['name' => 'R1'], 'primary_ip4' => null, 'serial' => 'CLJ2', 'virtual_chassis' => ['id' => 'vc-cluj-1', 'name' => 'stack-cluj']],
+    ];
+    Cache::flush();
+    $p3bRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'stack-cluj',
+        'category' => 'monitoring_gap',
+        'reason' => 'Lab stack',
+    ]), $admin);
+    $p3bAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $p3bRes->getStatusCode() === 200
+        && (int) ($p3bAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r2-3b: stack monitoring_gap accepted by stack name "stack-cluj" returns 200 and hides 1',
+        "status={$p3bRes->getStatusCode()} suppressed=".($p3bAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3e: Ambiguous short name returns 422 "More than one device has this name. Use the full name."
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'amb-1', 'name' => 'sw-dup.site-a.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.94.0.1/24'], 'serial' => 'AMBSN1'],
+        ['id' => 'amb-2', 'name' => 'sw-dup.site-b.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => null, 'primary_ip4' => ['address' => '10.94.0.2/24'], 'serial' => 'AMBSN2'],
+    ];
+    Cache::flush();
+    $p3eRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'sw-dup',
+        'category' => 'rack_missing',
+        'reason' => 'Ambiguous short name test',
+    ]), $admin);
+    $p3eBody = json_decode((string) $p3eRes->getContent(), true);
+    $check(
+        $p3eRes->getStatusCode() === 422 && str_contains((string) ($p3eBody['message'] ?? ''), 'More than one device has this name'),
+        'pr8r2-3e: ambiguous short name returns 422 "More than one device has this name. Use the full name."',
+        "status={$p3eRes->getStatusCode()} msg=".json_encode($p3eBody['message'] ?? '')
+    );
+
+    // Point 3f: Site exception hides rack and IP problems for all devices of that site.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'p3f-1', 'name' => 'p3f-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteF'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'P3FSN1'],
+        ['id' => 'p3f-2', 'name' => 'p3f-sw-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteF'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'P3FSN2'],
+    ];
+    Cache::flush();
+    $p3fRack = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'SiteF',
+        'category' => 'rack_missing',
+        'reason' => 'Site-wide rack exception',
+    ]), $admin);
+    $p3fIp = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'SiteF',
+        'category' => 'ip_missing',
+        'reason' => 'Site-wide IP exception',
+    ]), $admin);
+    $p3fAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $p3fRack->getStatusCode() === 200
+        && $p3fIp->getStatusCode() === 200
+        && (int) ($p3fAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 4,
+        'pr8r2-3f: site exceptions hide rack and IP problems for all devices in that site',
+        'suppressed='.($p3fAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3g (replaced in round 3): keep hidden-button check for expiring_exception,
+    // and test real load -> POST -> reload cycle for EVERY other queue category in pr8r3-g below.
+    $ovTpl = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+    $check(
+        str_contains($ovTpl, "expiring_exception") && str_contains($ovTpl, "!== 'expiring_exception'"),
+        'pr8r2-3g: Accept button is hidden for expiring_exception in overview template'
+    );
+    $nbExtraDevices = [];
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // Point 4 (fixed in round 3): LibreNMS has serial, Nautobot serial empty, and no rack -> BOTH problems exist, device_count = 1.
+    $p4Lnms = new Device();
+    $p4Lnms->hostname = 'p4-dev.example.com';
+    $p4Lnms->sysName = 'p4-dev';
+    $p4Lnms->os = 'iosxe';
+    $p4Lnms->serial = 'P4SN1';
+    $p4Lnms->status_reason = '';
+    $p4Lnms->save();
+    $pr1CreatedDeviceIds[] = $p4Lnms->device_id;
+    $p4Nb = [
+        ['id' => 'p4-nb-uuid', 'name' => 'p4-dev.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.95.0.1/24'], 'serial' => ''],
+    ];
+    $p4Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p4Nb, [$p4Lnms], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p4Types = array_values(array_unique(array_map(static fn (array $it): string => (string) ($it['issue_type'] ?? ''), $p4Audit['reconciliationQueue']['items'] ?? [])));
+    $check(
+        in_array('serial_missing_in_nautobot', $p4Types, true)
+        && in_array('rack_missing', $p4Types, true)
+        && (int) ($p4Audit['reconciliationQueue']['device_count'] ?? 0) === 1,
+        'pr8r3-h: matched device with missing serial + missing rack emits both problems and counts as 1 distinct device',
+        'types='.json_encode($p4Types).' device_count='.($p4Audit['reconciliationQueue']['device_count'] ?? -1)
+    );
+
+    // Point 5: Patch panel without IP excluded from IP & rack denominator -> 100% score when 0 open problems.
+    $p5Nb = [
+        ['id' => 'p5-sw', 'name' => 'p5-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'P5Site'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.96.0.1/24'], 'serial' => 'P5SN1'],
+        ['id' => 'p5-pp', 'name' => 'p5-pp-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Patch Panel'], 'location' => ['name' => 'P5Site'], 'rack' => null, 'primary_ip4' => null, 'serial' => ''],
+    ];
+    $p5Audit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($p5Nb, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p5Site = $p5Audit['siteScores'][0] ?? [];
+    $check(
+        ($p5Audit['missingIpDevices'] ?? null) === []
+        && ($p5Audit['quality']['management_ips'] ?? null) === 100
+        && ($p5Audit['quality']['rack_placement'] ?? null) === 100
+        && ($p5Site['ip_pct'] ?? null) === 100
+        && ($p5Site['rack_pct'] ?? null) === 100,
+        'pr8r2-5: patch panel without IP/rack excluded from fleet and site denominators (score = 100%)',
+        'ip='.$p5Audit['quality']['management_ips'].' rack='.$p5Audit['quality']['rack_placement'].' site='.json_encode($p5Site)
+    );
+
+    echo "\n=== PR #8 FINAL ROUND 3: Tests a-k ===\n";
+
+    // Test a: Garbage target_id, single field, wrong type/category combo, and expiring_exception -> 422, no DB row.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'r3a-dev-1', 'name' => 'r3a-sw.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3ASite'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.1.1/24'], 'serial' => 'R3ASN1'],
+        ['id' => 'r3a-stk-1', 'name' => 'r3a-stk-sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3ASite'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.1.2/24'], 'serial' => 'R3ASN2', 'virtual_chassis' => ['id' => 'r3a-vc-1', 'name' => 'r3a-stack']],
+    ];
+    Cache::flush();
+    $r3aCases = [
+        'garbage_id' => ['target' => 'nope', 'target_type' => 'nautobot_device', 'target_id' => 'garbage', 'category' => 'rack_missing', 'reason' => 'bad id'],
+        'only_type' => ['target' => 'r3a-sw.example.com', 'target_type' => 'nautobot_device', 'target_id' => '', 'category' => 'rack_missing', 'reason' => 'missing id'],
+        'only_id' => ['target' => 'r3a-sw.example.com', 'target_type' => '', 'target_id' => 'r3a-dev-1', 'category' => 'rack_missing', 'reason' => 'missing type'],
+        'site_on_drift' => ['target' => 'R3ASite', 'target_type' => 'site', 'target_id' => 'r3asite', 'category' => 'serial_missing_in_nautobot', 'reason' => 'wrong type'],
+        'stack_on_drift' => ['target' => 'r3a-stack', 'target_type' => 'stack', 'target_id' => 'r3a-vc-1', 'category' => 'software_version_mismatch', 'reason' => 'wrong type'],
+        'lnms_on_rack' => ['target' => $d1->hostname, 'target_type' => 'librenms_device', 'target_id' => (string) $d1->device_id, 'category' => 'rack_missing', 'reason' => 'wrong type'],
+        'nb_on_missing' => ['target' => 'r3a-sw.example.com', 'target_type' => 'nautobot_device', 'target_id' => 'r3a-dev-1', 'category' => 'missing_in_nautobot', 'reason' => 'wrong type'],
+        'typed_site_drift' => ['target' => 'R3ASite', 'category' => 'serial_missing_in_nautobot', 'reason' => 'wrong typed type'],
+        'typed_stack_drift' => ['target' => 'r3a-stack', 'category' => 'software_version_mismatch', 'reason' => 'wrong typed type'],
+        'expiring_exc' => ['target' => 'r3a-sw.example.com', 'target_type' => 'nautobot_device', 'target_id' => 'r3a-dev-1', 'category' => 'expiring_exception', 'reason' => 'cannot accept'],
+    ];
+    $r3aBad = [];
+    foreach ($r3aCases as $cLabel => $cPayload) {
+        $cRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode($cPayload), $admin);
+        if ($cRes->getStatusCode() !== 422) {
+            $r3aBad[] = $cLabel.'='.$cRes->getStatusCode();
+        }
+    }
+    $r3aRowCount = DB::table('nautobot_doc_exceptions')->count();
+    $check(
+        $r3aBad === [] && $r3aRowCount === 0,
+        'pr8r3-a: garbage target_id, partial ID, wrong type/category combos, and expiring_exception all return 422 with 0 DB rows',
+        'bad='.json_encode($r3aBad).' rows='.$r3aRowCount
+    );
+
+    // Test b: Monitored stack without rack, typed stack name -> 200, item gone.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $r3bLnms = new Device();
+    $r3bLnms->hostname = 'r3b-mstack-1.example.com';
+    $r3bLnms->sysName = 'r3b-mstack-1';
+    $r3bLnms->os = 'iosxe';
+    $r3bLnms->serial = 'R3BSN1';
+    $r3bLnms->status_reason = '';
+    $r3bLnms->save();
+    $pr1CreatedDeviceIds[] = $r3bLnms->device_id;
+    $nbExtraDevices = [
+        ['id' => 'r3b-nb-1', 'name' => 'r3b-mstack-1.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3BSite'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.2.1/24'], 'serial' => 'R3BSN1', 'virtual_chassis' => ['id' => 'r3b-vc-1', 'name' => 'stack-monitored']],
+        ['id' => 'r3b-nb-2', 'name' => 'r3b-mstack-2.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3BSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3BSN2', 'virtual_chassis' => ['id' => 'r3b-vc-1', 'name' => 'stack-monitored']],
+    ];
+    Cache::flush();
+    $r3bBefore = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+    $r3bHasGapBefore = false;
+    foreach ($r3bBefore['audit']['reconciliationQueue']['items'] ?? [] as $it) {
+        if (($it['issue_type'] ?? '') === 'rack_missing' && ($it['device'] ?? '') === 'stack-monitored') {
+            $r3bHasGapBefore = true;
+        }
+    }
+    $r3bPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'stack-monitored',
+        'category' => 'rack_missing',
+        'reason' => 'Monitored stack without rack',
+    ]), $admin);
+    $r3bAfter = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+    $r3bHasGapAfter = false;
+    foreach ($r3bAfter['audit']['reconciliationQueue']['items'] ?? [] as $it) {
+        if (($it['issue_type'] ?? '') === 'rack_missing' && ($it['device'] ?? '') === 'stack-monitored') {
+            $r3bHasGapAfter = true;
+        }
+    }
+    $check(
+        $r3bHasGapBefore && $r3bPost->getStatusCode() === 200 && ! $r3bHasGapAfter,
+        'pr8r3-b: monitored stack without rack accepted by typed stack name returns 200 and removes item',
+        "before=".json_encode($r3bHasGapBefore)." status={$r3bPost->getStatusCode()} after=".json_encode($r3bHasGapAfter)
+    );
+
+    // Test c: Typed stack member name for rack_missing, ip_missing, monitoring_gap -> 200, item gone.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'r3c-nb-1', 'name' => 'r3c-mem-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3CSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3CSN1', 'virtual_chassis' => ['id' => 'r3c-vc-1', 'name' => 'stack-r3c']],
+        ['id' => 'r3c-nb-2', 'name' => 'r3c-mem-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3CSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3CSN2', 'virtual_chassis' => ['id' => 'r3c-vc-1', 'name' => 'stack-r3c']],
+    ];
+    Cache::flush();
+    $r3cBad = [];
+    foreach (['rack_missing', 'ip_missing', 'monitoring_gap'] as $cCat) {
+        $cRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+            'target' => 'r3c-mem-2',
+            'category' => $cCat,
+            'reason' => 'Accept via stack member '.$cCat,
+        ]), $admin);
+        $cRow = DB::table('nautobot_doc_exceptions')->where('category', $cCat)->first();
+        if ($cRes->getStatusCode() !== 200 || $cRow === null || ($cRow->target_type ?? '') !== 'stack' || ($cRow->target_id ?? '') !== 'r3c-vc-1') {
+            $r3cBad[] = $cCat.':status='.$cRes->getStatusCode().':type='.($cRow->target_type ?? 'null').':id='.($cRow->target_id ?? 'null');
+        }
+    }
+    $r3cAfter = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+    $r3cLeft = array_values(array_filter(
+        $r3cAfter['audit']['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['target_id'] ?? '') === 'r3c-vc-1'
+    ));
+    $check(
+        $r3cBad === [] && $r3cLeft === [],
+        'pr8r3-c: typed stack member name resolves to stack for rack_missing, ip_missing, monitoring_gap and hides all 3',
+        'bad='.json_encode($r3cBad).' left='.count($r3cLeft)
+    );
+
+    // Test d: Typed LibreNMS hostname differing from Nautobot name (drift) -> 200, item gone;
+    // typed name for ambiguous_match (also in Nautobot) -> 200, item gone.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $r3dLnms = new Device();
+    $r3dLnms->hostname = 'r3d-lnms-only.example.com';
+    $r3dLnms->sysName = 'r3d-lnms-only';
+    $r3dLnms->os = 'iosxe';
+    $r3dLnms->serial = 'R3DSN1';
+    $r3dLnms->status_reason = '';
+    $r3dLnms->save();
+    $pr1CreatedDeviceIds[] = $r3dLnms->device_id;
+    $r3dUuid = '3d010000-0000-4000-8000-000000003d01';
+    SettingsStore::setDeviceBinding($r3dLnms->device_id, $r3dUuid);
+
+    $r3dAmbLnms = new Device();
+    $r3dAmbLnms->hostname = 'r3d-amb.example.com';
+    $r3dAmbLnms->sysName = 'r3d-amb';
+    $r3dAmbLnms->os = 'iosxe';
+    $r3dAmbLnms->serial = '';
+    $r3dAmbLnms->status_reason = '';
+    $r3dAmbLnms->save();
+    $pr1CreatedDeviceIds[] = $r3dAmbLnms->device_id;
+
+    $nbExtraDevices = [
+        ['id' => $r3dUuid, 'name' => 'r3d-nautobot-name', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.1/24'], 'serial' => ''],
+        ['id' => 'r3d-amb-1', 'name' => 'r3d-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.2/24'], 'serial' => ''],
+        ['id' => 'r3d-amb-2', 'name' => 'r3d-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.3/24'], 'serial' => ''],
+    ];
+    Cache::flush();
+    $r3dDriftPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'r3d-lnms-only.example.com',
+        'category' => 'serial_missing_in_nautobot',
+        'reason' => 'Matched device with differing names',
+    ]), $admin);
+    $r3dAmbPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'r3d-amb.example.com',
+        'category' => 'ambiguous_match',
+        'reason' => 'Ambiguous match accepted by name',
+    ]), $admin);
+    $r3dAfter = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+    $r3dRemaining = array_values(array_filter(
+        $r3dAfter['audit']['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => in_array((string) ($it['issue_key'] ?? ''), ['serial_missing_in_nautobot:'.$r3dLnms->device_id, 'ambiguous_match:'.$r3dAmbLnms->device_id], true)
+    ));
+    SettingsStore::clearDeviceBinding($r3dLnms->device_id);
+    $check(
+        $r3dDriftPost->getStatusCode() === 200
+        && $r3dAmbPost->getStatusCode() === 200
+        && $r3dRemaining === [],
+        'pr8r3-d: typed differing LibreNMS hostname hides drift and typed ambiguous name hides ambiguous_match',
+        "drift={$r3dDriftPost->getStatusCode()} amb={$r3dAmbPost->getStatusCode()} remaining=".json_encode($r3dRemaining)
+    );
+
+    // Test e: Edit reason after device rename with stored IDs -> 200, same target_id, still hidden;
+    // Edit button renders stored target_type and target_id.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'r3e-uuid-1', 'name' => 'r3e-orig.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.4.1/24'], 'serial' => 'R3ESN1'],
+    ];
+    Cache::flush();
+    $r3eCreate = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'r3e-orig.example.com',
+        'category' => 'rack_missing',
+        'reason' => 'Initial reason',
+    ]), $admin);
+    $r3eCreated = json_decode((string) $r3eCreate->getContent(), true);
+    $r3eExcId = (string) ($r3eCreated['exception']['id'] ?? '');
+
+    // Rename device in Nautobot.
+    $nbExtraDevices = [
+        ['id' => 'r3e-uuid-1', 'name' => 'r3e-renamed.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.4.1/24'], 'serial' => 'R3ESN1'],
+    ];
+    Cache::flush();
+    $r3ePage = $send('GET', '/plugin/nautobot', [], '', $admin);
+    $r3eHtml = (string) $r3ePage->getContent();
+    $r3eHasEditAttrs = str_contains($r3eHtml, 'data-nb-exc-tt="nautobot_device"') && str_contains($r3eHtml, 'data-nb-exc-ti="r3e-uuid-1"');
+
+    $r3eEdit = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'id' => $r3eExcId,
+        'target' => 'r3e-orig.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => 'r3e-uuid-1',
+        'category' => 'rack_missing',
+        'reason' => 'Edited reason after rename',
+    ]), $admin);
+    $r3eBadCatEdit = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'id' => $r3eExcId,
+        'target' => 'r3e-orig.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => 'r3e-uuid-1',
+        'category' => 'missing_in_nautobot',
+        'reason' => 'Incompatible category edit',
+    ]), $admin);
+    $r3eRow = DB::table('nautobot_doc_exceptions')->where('id', $r3eExcId)->first();
+    $r3eAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $r3eCreate->getStatusCode() === 200
+        && $r3eHasEditAttrs
+        && $r3eEdit->getStatusCode() === 200
+        && $r3eBadCatEdit->getStatusCode() === 422
+        && $r3eRow !== null
+        && ($r3eRow->target_id ?? '') === 'r3e-uuid-1'
+        && ($r3eRow->reason ?? '') === 'Edited reason after rename'
+        && (int) ($r3eAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r3-e: Edit button renders stored type/ID, editing after rename keeps target_id and stays hidden, incompatible category edit returns 422',
+        "attrs=".json_encode($r3eHasEditAttrs)." edit={$r3eEdit->getStatusCode()} badCat={$r3eBadCatEdit->getStatusCode()} suppressed=".($r3eAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Test f: Legacy rows with NULL type/ID — member name hides stack rack problem;
+    // LibreNMS hostname AND Nautobot name both hide serial problem and exclude from score.
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'leg-r3f-stk',
+        'target' => 'r3f-stk-2',
+        'target_type' => null,
+        'target_id' => null,
+        'category' => 'rack_missing',
+        'reason' => 'Legacy stack member row',
+        'owner' => 'admin',
+        'expires_at' => null,
+        'created_at' => '2026-12-01',
+    ]);
+    $r3fStackNb = [
+        ['id' => 'r3f-stk-id1', 'name' => 'r3f-stk-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3FSite'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.5.1/24'], 'serial' => 'R3FSN1', 'virtual_chassis' => ['id' => 'r3f-vc-1', 'name' => 'stack-r3f']],
+        ['id' => 'r3f-stk-id2', 'name' => 'r3f-stk-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3FSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3FSN2', 'virtual_chassis' => ['id' => 'r3f-vc-1', 'name' => 'stack-r3f']],
+    ];
+    $r3fStkAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fStackNb, [], $nbUrl);
+
+    $r3fSerLnms = new Device();
+    $r3fSerLnms->hostname = 'r3f-ser-host.example.com';
+    $r3fSerLnms->sysName = 'r3f-ser-host';
+    $r3fSerLnms->os = 'iosxe';
+    $r3fSerLnms->serial = 'R3FSERSN1';
+    $r3fSerLnms->status_reason = '';
+    $r3fSerLnms->save();
+    $pr1CreatedDeviceIds[] = $r3fSerLnms->device_id;
+    $r3fSerUuid = '3f010000-0000-4000-8000-000000003f01';
+    SettingsStore::setDeviceBinding($r3fSerLnms->device_id, $r3fSerUuid);
+    $r3fCtx = ['deviceBindings' => [(string) $r3fSerLnms->device_id => $r3fSerUuid]];
+    $r3fSerNb = [
+        ['id' => $r3fSerUuid, 'name' => 'r3f-ser-nb-name', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3FSite'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.5.2/24'], 'serial' => ''],
+    ];
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'leg-r3f-host', 'target' => 'r3f-ser-host.example.com', 'target_type' => null, 'target_id' => null,
+        'category' => 'serial_missing_in_nautobot', 'reason' => 'Legacy hostname row', 'owner' => 'admin', 'expires_at' => null, 'created_at' => '2026-12-01',
+    ]);
+    $r3fHostAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fSerNb, [$r3fSerLnms], $nbUrl, $r3fCtx);
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'leg-r3f-nb', 'target' => 'r3f-ser-nb-name', 'target_type' => null, 'target_id' => null,
+        'category' => 'serial_missing_in_nautobot', 'reason' => 'Legacy NB name row', 'owner' => 'admin', 'expires_at' => null, 'created_at' => '2026-12-01',
+    ]);
+    $r3fNbAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fSerNb, [$r3fSerLnms], $nbUrl, $r3fCtx);
+    SettingsStore::clearDeviceBinding($r3fSerLnms->device_id);
+    $r3fHostCatMap = array_column($r3fHostAudit['docAssessment']['categories'] ?? [], 'accepted_count', 'key');
+    $r3fNbCatMap = array_column($r3fNbAudit['docAssessment']['categories'] ?? [], 'accepted_count', 'key');
+    $check(
+        (int) ($r3fStkAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
+        && ($r3fStkAudit['quality']['rack_placement'] ?? null) === 100
+        && (int) ($r3fHostAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
+        && (int) ($r3fHostCatMap['device_identity'] ?? 0) === 1
+        && (int) ($r3fNbAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
+        && (int) ($r3fNbCatMap['device_identity'] ?? 0) === 1,
+        'pr8r3-f: legacy NULL type/ID rows match stack member names and both hostname/Nautobot name consistently in queue & score',
+        'stkSup='.($r3fStkAudit['reconciliationQueue']['suppressed_count'] ?? 0).' stkRack='.json_encode($r3fStkAudit['quality']['rack_placement'] ?? null).' hostSup='.($r3fHostAudit['reconciliationQueue']['suppressed_count'] ?? 0).' nbSup='.($r3fNbAudit['reconciliationQueue']['suppressed_count'] ?? 0).' hostAcc='.json_encode($r3fHostCatMap['device_identity'] ?? null).' nbAcc='.json_encode($r3fNbCatMap['device_identity'] ?? null)
+    );
+
+    // Test g: Every queue category except expiring_exception — load real queue, POST item's device/target_type/target_id/category, reload: item gone & suppressed_count +1.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $mkGDev = static function (string $host, string $serial, string $ip, string $ver = '17.9.4a') use (&$pr1CreatedDeviceIds): Device {
+        $dev = new Device();
+        $dev->hostname = $host;
+        $dev->sysName = explode('.', $host)[0];
+        $dev->os = 'iosxe';
+        $dev->ip = $ip;
+        $dev->serial = $serial;
+        $dev->version = $ver;
+        $dev->status = 1;
+        $dev->status_reason = '';
+        $dev->save();
+        $pr1CreatedDeviceIds[] = $dev->device_id;
+
+        return $dev;
+    };
+    $gSerMiss = $mkGDev('r3g-sermiss.example.com', 'R3G-SN-MISS', '10.98.0.1');
+    $gSerUnavail = $mkGDev('r3g-serunav.example.com', '', '10.98.0.2');
+    $gRma = $mkGDev('r3g-rma.example.com', 'R3G-SN-NEW', '10.98.0.3');
+    $gDup = $mkGDev('r3g-dup1.example.com', 'R3G-DUP-SN', '10.98.0.4');
+    $gIpDiff = $mkGDev('r3g-ipdiff.example.com', 'R3G-SN-IP', '10.98.0.5');
+    $gSwDiff = $mkGDev('r3g-swdiff.example.com', 'R3G-SN-SW', '10.98.0.6', '17.9.5a');
+    $gStatus = $mkGDev('r3g-status.example.com', 'R3G-SN-ST', '10.98.0.7');
+    $gShadow = $mkGDev('r3g-shadow.example.com', 'R3G-SN-SH', '10.98.0.8');
+    $gAmb = $mkGDev('r3g-amb.example.com', '', '10.98.0.9');
+    $nbExtraDevices = [
+        ['id' => 'r3g-nb-sermiss', 'name' => 'r3g-sermiss.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.1/24'], 'serial' => ''],
+        ['id' => 'r3g-nb-serunav', 'name' => 'r3g-serunav.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.2/24'], 'serial' => 'R3G-SN-UNAV'],
+        ['id' => 'r3g-nb-rma', 'name' => 'r3g-rma.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.3/24'], 'serial' => 'R3G-SN-OLD'],
+        ['id' => 'r3g-nb-dup1', 'name' => 'r3g-dup1.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.4/24'], 'serial' => 'R3G-DUP-SN'],
+        ['id' => 'r3g-nb-dup2', 'name' => 'r3g-dup2.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.14/24'], 'serial' => 'R3G-DUP-SN'],
+        ['id' => 'r3g-nb-ipdiff', 'name' => 'r3g-ipdiff.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.99.5/24'], 'serial' => 'R3G-SN-IP'],
+        ['id' => 'r3g-nb-swdiff', 'name' => 'r3g-swdiff.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.6/24'], 'serial' => 'R3G-SN-SW', 'software_version' => ['version' => '17.9.1a']],
+        ['id' => 'r3g-nb-status', 'name' => 'r3g-status.example.com', 'status' => ['name' => 'Decommissioning'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.7/24'], 'serial' => 'R3G-SN-ST'],
+        ['id' => 'r3g-nb-amb1', 'name' => 'r3g-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.29/24'], 'serial' => ''],
+        ['id' => 'r3g-nb-amb2', 'name' => 'r3g-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.39/24'], 'serial' => ''],
+        ['id' => 'r3g-nb-gap', 'name' => 'r3g-gap.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3G-SN-GAP'],
+    ];
+    Cache::flush();
+    $gFleetCats = [
+        'serial_missing_in_nautobot',
+        'serial_unavailable_snmp',
+        'hardware_replacement_suspected',
+        'duplicate_serial',
+        'primary_ip_mismatch',
+        'software_version_mismatch',
+        'monitoring_gap',
+        'missing_in_nautobot',
+        'ambiguous_match',
+        'rack_missing',
+        'ip_missing',
+        'status_reconciliation',
+    ];
+    $r3gErrors = [];
+    foreach ($gFleetCats as $gCat) {
+        $gBefore = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+        $gBeforeQ = $gBefore['audit']['reconciliationQueue'] ?? [];
+        $gSupBefore = (int) ($gBeforeQ['suppressed_count'] ?? 0);
+        $gItem = null;
+        foreach ($gBeforeQ['items'] ?? [] as $it) {
+            if (($it['issue_type'] ?? '') === $gCat) {
+                $gItem = $it;
+                break;
+            }
+        }
+        if ($gItem === null) {
+            $r3gErrors[] = $gCat.':missing_in_queue';
+            continue;
+        }
+        $gRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+            'target' => (string) ($gItem['device'] ?? ''),
+            'target_type' => (string) ($gItem['target_type'] ?? ''),
+            'target_id' => (string) ($gItem['target_id'] ?? ''),
+            'category' => $gCat,
+            'reason' => 'pr8r3-g accept '.$gCat,
+        ]), $admin);
+        $gAfter = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class)->fleetOverview(true);
+        $gAfterQ = $gAfter['audit']['reconciliationQueue'] ?? [];
+        $gSupAfter = (int) ($gAfterQ['suppressed_count'] ?? 0);
+        $gStillKeys = array_column($gAfterQ['items'] ?? [], 'issue_key');
+        if ($gRes->getStatusCode() !== 200 || in_array($gItem['issue_key'] ?? '', $gStillKeys, true) || $gSupAfter !== $gSupBefore + 1) {
+            $r3gErrors[] = $gCat.':status='.$gRes->getStatusCode().':sup='.$gSupBefore.'->'.$gSupAfter;
+        }
+    }
+    // Also verify other_difference round-trips cleanly via POST + buildReconciliationQueue().
+    $gOtherQ = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildReconciliationQueue([
+        'driftDevices' => [[
+            'device_id' => $gSerMiss->device_id,
+            'nautobot_id' => 'r3g-nb-sermiss',
+            'hostname' => 'r3g-sermiss.example.com',
+            'nautobot_name' => 'r3g-sermiss.example.com',
+            'location' => 'HQ',
+            'region' => 'Unassigned',
+            'responsible' => '',
+            'issue_types' => ['custom_unknown_drift'],
+            'drifts' => [['field' => 'Custom', 'category' => 'custom_unknown_drift', 'nautobot' => 'a', 'librenms' => 'b']],
+        ]],
+    ]);
+    $gOtherItem = $gOtherQ['items'][0] ?? null;
+    if ($gOtherItem === null) {
+        $r3gErrors[] = 'other_difference:missing_in_queue';
+    } else {
+        $gOtherRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+            'target' => (string) ($gOtherItem['device'] ?? ''),
+            'target_type' => (string) ($gOtherItem['target_type'] ?? ''),
+            'target_id' => (string) ($gOtherItem['target_id'] ?? ''),
+            'category' => 'other_difference',
+            'reason' => 'pr8r3-g accept other_difference',
+        ]), $admin);
+        $gOtherAfter = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildReconciliationQueue([
+            'driftDevices' => [[
+                'device_id' => $gSerMiss->device_id,
+                'nautobot_id' => 'r3g-nb-sermiss',
+                'hostname' => 'r3g-sermiss.example.com',
+                'nautobot_name' => 'r3g-sermiss.example.com',
+                'location' => 'HQ',
+                'region' => 'Unassigned',
+                'responsible' => '',
+                'issue_types' => ['custom_unknown_drift'],
+                'drifts' => [['field' => 'Custom', 'category' => 'custom_unknown_drift', 'nautobot' => 'a', 'librenms' => 'b']],
+            ]],
+            'docAssessment' => ['exceptions' => \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::listExceptions()],
+        ]);
+        if ($gOtherRes->getStatusCode() !== 200 || count($gOtherAfter['items'] ?? []) !== 0 || (int) ($gOtherAfter['suppressed_count'] ?? 0) !== 1) {
+            $r3gErrors[] = 'other_difference:status='.$gOtherRes->getStatusCode().':sup='.($gOtherAfter['suppressed_count'] ?? 0);
+        }
+    }
+    $nbExtraDevices = [];
+    DB::table('nautobot_doc_exceptions')->delete();
+    $check(
+        $r3gErrors === [],
+        'pr8r3-g: every queue category except expiring_exception accepts its real item, removes it on reload, and increments suppressed_count by 1',
+        'errors='.json_encode($r3gErrors)
+    );
+
+    // Test m4: Editing serial -> rack on a stack member converts stored target to stack;
+    // pre-existing member-ID rows for rack_missing also hide the stack queue item and exclude score.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $m4Lnms = new Device();
+    $m4Lnms->hostname = 'r3m4-sw1.example.com';
+    $m4Lnms->sysName = 'r3m4-sw1';
+    $m4Lnms->os = 'iosxe';
+    $m4Lnms->serial = 'R3M4SN1';
+    $m4Lnms->status_reason = '';
+    $m4Lnms->save();
+    $pr1CreatedDeviceIds[] = $m4Lnms->device_id;
+    $m4NbDevices = [
+        ['id' => '34010000-0000-4000-8000-000000003401', 'name' => 'r3m4-sw1.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'M4Site'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.9.1/24'], 'serial' => '', 'virtual_chassis' => ['id' => 'm4-vc-1', 'name' => 'stack-m4']],
+        ['id' => '34020000-0000-4000-8000-000000003402', 'name' => 'r3m4-sw2.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'M4Site'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3M4SN2', 'virtual_chassis' => ['id' => 'm4-vc-1', 'name' => 'stack-m4']],
+    ];
+    $nbExtraDevices = $m4NbDevices;
+    Cache::flush();
+    $m4SerPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'r3m4-sw1.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => '34010000-0000-4000-8000-000000003401',
+        'category' => 'serial_missing_in_nautobot',
+        'reason' => 'Initial serial acceptance',
+    ]), $admin);
+    $m4SerBody = json_decode((string) $m4SerPost->getContent(), true);
+    $m4ExcId = (string) ($m4SerBody['exception']['id'] ?? '');
+    $m4EditPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'id' => $m4ExcId,
+        'target' => 'r3m4-sw1.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => '34010000-0000-4000-8000-000000003401',
+        'category' => 'rack_missing',
+        'reason' => 'Converted to rack exception',
+    ]), $admin);
+    $m4Row = DB::table('nautobot_doc_exceptions')->where('id', $m4ExcId)->first();
+    $m4After = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($m4NbDevices, [$m4Lnms], $nbUrl);
+    $m4StillRack = array_values(array_filter(
+        $m4After['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['issue_type'] ?? '') === 'rack_missing' && ($it['target_id'] ?? '') === 'm4-vc-1'
+    ));
+
+    // Also test a pre-existing round-2 row stored with member nautobot_device UUID for rack_missing.
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'm4-legacy-member-id',
+        'target' => 'r3m4-sw2.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => '34020000-0000-4000-8000-000000003402',
+        'category' => 'rack_missing',
+        'reason' => 'Round-2 member ID row',
+        'owner' => 'admin',
+        'expires_at' => null,
+        'created_at' => '2027-01-01',
+    ]);
+    $m4MemAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($m4NbDevices, [$m4Lnms], $nbUrl);
+    $m4MemStillRack = array_values(array_filter(
+        $m4MemAudit['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['issue_type'] ?? '') === 'rack_missing' && ($it['target_id'] ?? '') === 'm4-vc-1'
+    ));
+    $nbExtraDevices = [];
+    DB::table('nautobot_doc_exceptions')->delete();
+    $check(
+        $m4SerPost->getStatusCode() === 200
+        && $m4EditPost->getStatusCode() === 200
+        && $m4Row !== null
+        && ($m4Row->target_type ?? '') === 'stack'
+        && ($m4Row->target_id ?? '') === 'm4-vc-1'
+        && $m4StillRack === []
+        && ($m4After['quality']['rack_placement'] ?? null) === 100
+        && $m4MemStillRack === []
+        && (int) ($m4MemAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
+        && ($m4MemAudit['quality']['rack_placement'] ?? null) === 100,
+        'pr8r3-m4: editing serial->rack on stack member converts row to stack, and round-2 member-ID rows hide the stack item consistently',
+        'edit='.$m4EditPost->getStatusCode().' type='.($m4Row->target_type ?? 'null').' id='.($m4Row->target_id ?? 'null').' still='.count($m4StillRack).' rack='.json_encode($m4After['quality']['rack_placement'] ?? null).' memStill='.count($m4MemStillRack).' memSup='.($m4MemAudit['reconciliationQueue']['suppressed_count'] ?? 0).' memRack='.json_encode($m4MemAudit['quality']['rack_placement'] ?? null)
+    );
+
+    // Test i: Unmonitored stack with no rack/IP -> 3 problems, device_count = 1;
+    // monitored stack with serial problem + no rack -> device_count = 1.
+    $r3iUnmonNb = [
+        ['id' => 'r3i-u1', 'name' => 'r3i-u-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3ISite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3IU1', 'virtual_chassis' => ['id' => 'r3i-vc-u', 'name' => 'stack-u']],
+        ['id' => 'r3i-u2', 'name' => 'r3i-u-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3ISite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3IU2', 'virtual_chassis' => ['id' => 'r3i-vc-u', 'name' => 'stack-u']],
+    ];
+    $r3iUnmonAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3iUnmonNb, [], $nbUrl, ['exceptions' => ['all' => []]]);
+
+    $r3iMonLnms = new Device();
+    $r3iMonLnms->hostname = 'r3i-m-2.example.com';
+    $r3iMonLnms->sysName = 'r3i-m-2';
+    $r3iMonLnms->os = 'iosxe';
+    $r3iMonLnms->serial = 'R3IM2SN';
+    $r3iMonLnms->status_reason = '';
+    $r3iMonLnms->save();
+    $pr1CreatedDeviceIds[] = $r3iMonLnms->device_id;
+    $r3iMonNb = [
+        ['id' => 'r3i-m1', 'name' => 'r3i-m-1.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3ISite'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.6.1/24'], 'serial' => 'R3IM1SN', 'virtual_chassis' => ['id' => 'r3i-vc-m', 'name' => 'stack-m']],
+        ['id' => 'r3i-m2', 'name' => 'r3i-m-2.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3ISite'], 'rack' => null, 'primary_ip4' => null, 'serial' => '', 'virtual_chassis' => ['id' => 'r3i-vc-m', 'name' => 'stack-m']],
+    ];
+    $r3iMonAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3iMonNb, [$r3iMonLnms], $nbUrl, ['exceptions' => ['all' => []]]);
+    $check(
+        count($r3iUnmonAudit['reconciliationQueue']['items'] ?? []) === 3
+        && (int) ($r3iUnmonAudit['reconciliationQueue']['device_count'] ?? 0) === 1
+        && (int) ($r3iMonAudit['reconciliationQueue']['device_count'] ?? 0) === 1,
+        'pr8r3-i: unmonitored stack (3 problems) and monitored stack (serial + rack) each count as device_count = 1',
+        'unmonItems='.count($r3iUnmonAudit['reconciliationQueue']['items'] ?? []).' unmonDev='.($r3iUnmonAudit['reconciliationQueue']['device_count'] ?? -1).' monDev='.($r3iMonAudit['reconciliationQueue']['device_count'] ?? -1)
+    );
+
+    // Test j: All eligible accepted -> fleet & site rack score = 100; site with only a patch panel -> null.
+    $r3jNb = [
+        ['id' => 'r3j-sw-1', 'name' => 'r3j-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3JSite'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.7.1/24'], 'serial' => 'R3JSN1'],
+        ['id' => 'r3j-pp-1', 'name' => 'r3j-pp-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Patch Panel'], 'location' => ['name' => 'R3JPatchOnly'], 'rack' => null, 'primary_ip4' => null, 'serial' => ''],
+    ];
+    $r3jAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3jNb, [], $nbUrl, [
+        'exceptions' => ['all' => [[
+            'id' => 'r3j-exc-1', 'target' => 'r3j-sw-1', 'target_type' => 'nautobot_device', 'target_id' => 'r3j-sw-1',
+            'category' => 'rack_missing', 'category_key' => 'rack_missing', 'status' => 'active',
+        ]]],
+    ]);
+    $r3jSites = [];
+    foreach ($r3jAudit['siteScores'] ?? [] as $ss) {
+        $r3jSites[$ss['site']] = $ss;
+    }
+    $check(
+        ($r3jAudit['quality']['rack_placement'] ?? null) === 100
+        && ($r3jSites['R3JSite']['rack_pct'] ?? null) === 100
+        && array_key_exists('rack_pct', $r3jSites['R3JPatchOnly'] ?? [])
+        && $r3jSites['R3JPatchOnly']['rack_pct'] === null
+        && $r3jSites['R3JPatchOnly']['ip_pct'] === null,
+        'pr8r3-j: all eligible devices accepted gives 100% fleet & site score; patch-panel-only site stays null',
+        'fleetRack='.json_encode($r3jAudit['quality']['rack_placement'] ?? null).' sites='.json_encode($r3jSites)
+    );
+
+    // Test k: Device without location + "Unassigned" rack exception -> hidden in queue and excluded from score.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'r3k-sw-1', 'name' => 'r3k-noloc-sw', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => null, 'rack' => null, 'primary_ip4' => ['address' => '10.97.8.1/24'], 'serial' => 'R3KSN1'],
+    ];
+    Cache::flush();
+    $r3kPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'Unassigned',
+        'category' => 'rack_missing',
+        'reason' => 'Unassigned site rack exception',
+    ]), $admin);
+    $r3kAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $r3kSite = $r3kAudit['siteScores'][0] ?? [];
+    $check(
+        $r3kPost->getStatusCode() === 200
+        && (int) ($r3kAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
+        && ($r3kAudit['quality']['rack_placement'] ?? null) === 100
+        && ($r3kSite['rack_pct'] ?? null) === 100,
+        'pr8r3-k: device without location hidden by "Unassigned" rack exception and excluded from score',
+        "status={$r3kPost->getStatusCode()} sup=".($r3kAudit['reconciliationQueue']['suppressed_count'] ?? 0).' rack='.json_encode($r3kAudit['quality']['rack_placement'] ?? null).' site='.json_encode($r3kSite)
+    );
+    $nbExtraDevices = [];
+    DB::table('nautobot_doc_exceptions')->delete();
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];

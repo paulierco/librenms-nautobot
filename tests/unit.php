@@ -1289,6 +1289,9 @@ $qRes = NautobotDataService::buildReconciliationQueue([
     'ambiguousDevices' => [
         ['hostname' => 'core-sw01', 'candidate_count' => 2, 'locations' => 'SiteA, SiteB', 'device_id' => 10],
     ],
+    'missingRackDevices' => [
+        ['id' => 'uuid-rack-1', 'name' => 'sw-ro-unracked', 'location' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'ui_url' => 'https://nb.local/d/r1'],
+    ],
     'siteScores' => [
         ['site' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'device_count' => 10, 'rack_pct' => 80, 'ip_pct' => 100],
     ],
@@ -1405,6 +1408,8 @@ $spPlan = NautobotDataService::buildSpareEquipmentPlan(
 $readiness = NautobotDataService::buildFleetSiteReadiness([
     ['site' => 'Bocsig', 'region' => 'EMEA', 'responsible' => 'Alice', 'monitoring_pct' => 100, 'serial_pct' => 95, 'ip_pct' => 100, 'score' => 92],
     ['site' => 'NewPlant', 'region' => 'NA', 'responsible' => '', 'monitoring_pct' => 60, 'serial_pct' => 50, 'ip_pct' => 70, 'score' => 55],
+], [
+    'Bocsig' => ['has_backup' => true, 'has_spof' => false, 'has_unapproved_fw' => false],
 ]);
 $impact = NautobotDataService::summarizeChangeImpact('core-sw01', 'rma_update', 12, 2, 18, 1);
 ok(count($spPlan) === 2
@@ -1789,12 +1794,12 @@ ok(isset($extractedIssues['missing_in_nautobot:53'])
     && isset($extractedIssues['software_version_mismatch:51'])
     && isset($extractedIssues['status_reconciliation:51'])
     && isset($extractedIssues['duplicate_serial:52'])
-    && ! isset($extractedIssues['serial_unavailable_snmp:52'])
+    && isset($extractedIssues['serial_unavailable_snmp:52'])
     && ! isset($extractedIssues['serial_missing_in_nautobot:uuid-gap-only'])
-    && ! isset($extractedIssues['ip_missing:uuid-gap-only'])
-    && ! isset($extractedIssues['rack_missing:uuid-gap-only'])
+    && isset($extractedIssues['ip_missing:uuid-gap-only'])
+    && isset($extractedIssues['rack_missing:uuid-gap-only'])
     && ($ihAudit['monitoringGaps'][0]['id'] ?? '') === 'uuid-gap-only',
-    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys and ignores serial_unavailable_snmp & extra monitoringGap types');
+    'IssueHistoryStore::extractIssuesFromFleet tracks exact issue keys including serial_unavailable_snmp and per-device rack/ip missing');
 
 $mkCur = static fn (string $k, string $t, string $s, ?int $did = null): array => [
     'issue_key' => $k, 'issue_type' => $t, 'subject' => $s, 'device_id' => $did, 'url' => $did !== null ? "/device/device={$did}/tab=nautobot/" : null,
@@ -2574,5 +2579,414 @@ $configDocSrc = (string) file_get_contents(__DIR__.'/../docs/configuration.md');
 ok(str_contains($settingsBladeSrc, 'name="cve_exploited_custom_field"')
     && str_contains($configDocSrc, 'NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD'),
     'pr7-rev-5-doc: cve_exploited_custom_field is present in settings UI and docs/configuration.md');
+
+// ---------------------------------------------------------------------------
+// PR 2b — Commit A: PR #7 leftovers
+// ---------------------------------------------------------------------------
+
+// A2: clear match removed before reporting remaining ambiguous candidates; disjoint partition; order-independent.
+$a2NbFwd = [
+    ['id' => 'a2-nb-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'Site A'], 'serial' => 'SN1'],
+    ['id' => 'a2-nb-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'Site B'], 'serial' => ''],
+];
+$a2LnmsFwd = [
+    (object) ['device_id' => 301, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => 'SN1', 'ip' => '', 'status' => 1],
+    (object) ['device_id' => 302, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => '', 'ip' => '', 'status' => 1],
+];
+$a2ResFwd = NautobotDataService::buildFleetAudit($a2NbFwd, $a2LnmsFwd, 'https://nb.example.com');
+$a2ResRev = NautobotDataService::buildFleetAudit(array_reverse($a2NbFwd), array_reverse($a2LnmsFwd), 'https://nb.example.com');
+$a2AmbFwdIds = array_column($a2ResFwd['ambiguousDevices'] ?? [], 'device_id');
+$a2AmbRevIds = array_column($a2ResRev['ambiguousDevices'] ?? [], 'device_id');
+$a2SumFwd = ($a2ResFwd['matchedCount'] ?? -1) + count($a2ResFwd['shadowDevices'] ?? []) + count($a2ResFwd['ambiguousDevices'] ?? []);
+$a2SumRev = ($a2ResRev['matchedCount'] ?? -1) + count($a2ResRev['shadowDevices'] ?? []) + count($a2ResRev['ambiguousDevices'] ?? []);
+ok(($a2ResFwd['matchedCount'] ?? -1) === 1
+    && $a2AmbFwdIds === [302]
+    && $a2SumFwd === count($a2LnmsFwd)
+    && ($a2ResRev['matchedCount'] ?? -1) === 1
+    && $a2AmbRevIds === [302]
+    && $a2SumRev === count($a2LnmsFwd),
+    'pr2b-a2: buildFleetAudit removes clearly matched device before listing ambiguous (only sw1.b.com ambiguous), satisfies matched+missing+ambiguous=all, and is order-independent');
+
+// A1 & A3: security.blade.php wording when 0 devices have software, when some lack software, and grey text for not_affecting.
+$secSrcA = (string) file_get_contents(__DIR__.'/../resources/views/overview/security.blade.php');
+$secWarnStart = strpos($secSrcA, 'class="alert alert-warning"');
+$secNotAffPos = strpos($secSrcA, 'not running on your devices');
+$secMutedPos = strpos($secSrcA, 'class="text-muted"', $secWarnStart !== false ? $secWarnStart : 0);
+ok(str_contains($secSrcA, 'CVE exposure could not be checked')
+    && str_contains($secSrcA, 'devices that could be checked')
+    && $secWarnStart !== false && $secMutedPos !== false && $secNotAffPos !== false
+    && $secMutedPos < $secNotAffPos,
+    'pr2b-a1-a3: security.blade.php handles 0/partial devices with software and shows not_affecting as grey text outside alert-warning');
+
+// A4: MCP get_circuit_context always recalculates `active` (never trusts cached value).
+$mcpSrcA = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/NautobotMcpController.php');
+ok(! str_contains($mcpSrcA, "array_key_exists('active', \$m)")
+    && str_contains($mcpSrcA, 'NautobotDataService::isCircuitMaintenanceActive($m)'),
+    'pr2b-a4: MCP get_circuit_context always recalculates active instead of returning cached value');
+
+// ---------------------------------------------------------------------------
+// PR 2b — Commit B: Honest scores (2.7)
+// ---------------------------------------------------------------------------
+
+// B1: DocumentationScoreStore::computeWeightedScore keeps null as null (not measured), excludes its weight,
+// keeps short reason, and returns overall=null when nothing is measured.
+$wAllNull = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::computeWeightedScore([
+    'device_identity' => null,
+    'rack_placement' => null,
+    'cable_documentation' => null,
+    'device_ownership' => null,
+    'lifecycle' => null,
+    'management_addressing' => null,
+    'compliance_information' => null,
+], null, ['compliance_information' => 'Golden Config is not installed.']);
+$wCompNull = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::computeWeightedScore([
+    'device_identity' => 100,
+    'rack_placement' => null,
+    'cable_documentation' => null,
+    'device_ownership' => null,
+    'lifecycle' => null,
+    'management_addressing' => null,
+    'compliance_information' => null,
+], null, ['compliance_information' => 'Golden Config is not installed.']);
+$compCatRow = null;
+foreach ($wCompNull['categories'] ?? [] as $row) {
+    if (($row['key'] ?? '') === 'compliance_information') {
+        $compCatRow = $row;
+    }
+}
+ok($wAllNull['overall'] === null
+    && $wCompNull['overall'] === 100
+    && $compCatRow !== null
+    && $compCatRow['completion'] === null
+    && ($compCatRow['reason'] ?? '') === 'Golden Config is not installed.',
+    'pr2b-b1: computeWeightedScore returns null overall when nothing is measured, excludes unmeasured weights, and keeps reason');
+
+// B2: buildFleetAudit never falls back cable_documentation or compliance_information to platform_software,
+// never reports 0% or 100% when denominator is 0, and counts covered stack members as monitored.
+$b2EmptyAudit = NautobotDataService::buildFleetAudit([], [], 'https://nb.example.com');
+ok(array_key_exists('device_inventory', $b2EmptyAudit['quality']) && $b2EmptyAudit['quality']['device_inventory'] === null
+    && array_key_exists('serial_numbers', $b2EmptyAudit['quality']) && $b2EmptyAudit['quality']['serial_numbers'] === null
+    && array_key_exists('overall', $b2EmptyAudit['docAssessment']) && $b2EmptyAudit['docAssessment']['overall'] === null,
+    'pr2b-b2a: buildFleetAudit returns null (not 0 or 100) for all scores when there are no devices');
+
+$b2Nb = [
+    ['id' => 'b2-m1', 'name' => 'b2-stk-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => 'b2-vc', 'name' => 'b2-stk'], 'serial' => 'B2-1', 'platform' => ['name' => 'AOS8']],
+    ['id' => 'b2-m2', 'name' => 'b2-stk-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => 'b2-vc', 'name' => 'b2-stk'], 'serial' => 'B2-2', 'platform' => ['name' => 'AOS8']],
+];
+$b2Lnms = [
+    (object) ['device_id' => 401, 'hostname' => 'b2-stk-1.example.com', 'sysName' => 'b2-stk-1', 'serial' => 'B2-1', 'status' => 1],
+];
+$b2Audit = NautobotDataService::buildFleetAudit($b2Nb, $b2Lnms, 'https://nb.example.com', [
+    'complianceAvailable' => false,
+    'complianceReason' => 'Golden Config is not installed.',
+]);
+$b2Cats = [];
+foreach ($b2Audit['docAssessment']['categories'] ?? [] as $c) {
+    $b2Cats[$c['key']] = $c;
+}
+ok(array_key_exists('cable_documentation', $b2Cats) && $b2Cats['cable_documentation']['completion'] === null
+    && array_key_exists('compliance_information', $b2Cats) && $b2Cats['compliance_information']['completion'] === null
+    && ($b2Cats['compliance_information']['reason'] ?? '') === 'Golden Config is not installed.'
+    && ($b2Audit['siteScores'][0]['monitoring_pct'] ?? 0) === 100,
+    'pr2b-b2b: unmeasured cable/compliance categories stay null (never platform_software fallback) and covered stack member counts as monitored');
+
+// ---------------------------------------------------------------------------
+// PR 2b — Commit C: Unified work queue & stable keys (2.8)
+// ---------------------------------------------------------------------------
+
+// C1: One device with 2 problems counts total_items=2 and device_count=1; stable issue_key ignores text/site/serial changes;
+// IssueHistoryStore::extractIssuesFromFleet uses the same list and keys.
+$c1AuditA = [
+    'driftDevices' => [[
+        'device_id' => 501,
+        'hostname' => 'c1-sw1.example.com',
+        'location' => 'Site Old',
+        'region' => 'EMEA',
+        'responsible' => 'Alice',
+        'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+        'drifts' => [
+            ['category' => 'serial_missing_in_nautobot', 'field' => 'Serial', 'nautobot' => '', 'librenms' => 'OLD-SN'],
+            ['category' => 'software_version_mismatch', 'field' => 'Software', 'nautobot' => '1.0', 'librenms' => '2.0'],
+        ],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+];
+$c1AuditB = [
+    'driftDevices' => [[
+        'device_id' => 501,
+        'hostname' => 'c1-sw1-renamed.example.com',
+        'location' => 'Site New',
+        'region' => 'AMER',
+        'responsible' => 'Bob',
+        'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+        'drifts' => [
+            ['category' => 'serial_missing_in_nautobot', 'field' => 'Serial', 'nautobot' => '', 'librenms' => 'NEW-SN'],
+            ['category' => 'software_version_mismatch', 'field' => 'Software', 'nautobot' => '9.9', 'librenms' => '10.0'],
+        ],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+];
+$qA = NautobotDataService::buildReconciliationQueue($c1AuditA);
+$qB = NautobotDataService::buildReconciliationQueue($c1AuditB);
+$keysA = array_column($qA['items'] ?? [], 'issue_key');
+$keysB = array_column($qB['items'] ?? [], 'issue_key');
+sort($keysA);
+sort($keysB);
+$extractedC1 = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::extractIssuesFromFleet(['audit' => array_merge($c1AuditA, ['reconciliationQueue' => $qA])]);
+ok(($qA['total_items'] ?? -1) === 2
+    && ($qA['device_count'] ?? -1) === 1
+    && count($keysA) === 2
+    && $keysA === $keysB
+    && count($extractedC1) === ($qA['total_items'] ?? -1),
+    'pr2b-c1: buildReconciliationQueue counts problems (2) separately from devices (1), keeps stable keys across text/site/serial changes, and shares list with IssueHistoryStore');
+
+// C2: Upgrade baseline — v1.29.0 stored rows + changed keys/new categories produce 0 new and 0 gone when isUpgradeBaseline=true.
+$v129Existing = [
+    'legacy_key_1' => [
+        'issue_key' => 'legacy_key_1',
+        'issue_type' => 'software_version_mismatch',
+        'subject' => 'old-sw',
+        'device_id' => 501,
+        'url' => '/device/device=501/tab=nautobot/',
+        'baseline' => true,
+        'miss_count' => 0,
+        'first_seen_at' => '2026-12-30 00:00:00',
+        'last_seen_at' => '2026-12-31 23:00:00',
+        'gone_at' => null,
+    ],
+];
+$v130Current = [
+    'software_version_mismatch:501' => [
+        'issue_key' => 'software_version_mismatch:501',
+        'issue_type' => 'software_version_mismatch',
+        'subject' => 'old-sw',
+        'device_id' => 501,
+        'url' => '/device/device=501/tab=nautobot/',
+    ],
+    'rack_missing:hq' => [
+        'issue_key' => 'rack_missing:hq',
+        'issue_type' => 'rack_missing',
+        'subject' => 'HQ',
+        'device_id' => null,
+        'url' => null,
+    ],
+];
+$c2Rec = \LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::reconcileSnapshot($v129Existing, $v130Current, '2027-01-01 12:00:00', true);
+ok(($c2Rec['stats']['new'] ?? -1) === 0
+    && ($c2Rec['stats']['gone'] ?? -1) === 0
+    && ($c2Rec['stats']['baselined'] ?? -1) === 2,
+    'pr2b-c2: upgrade re-baseline marks new/changed keys as baseline=true with 0 new and 0 gone');
+
+// ---------------------------------------------------------------------------
+// PR 2b — Commit D: Scoped accepted exceptions (2.9)
+// ---------------------------------------------------------------------------
+
+// D1: Exception hides only the exact category + target it names (never other problems on same device) and counts hidden items.
+$d1Audit = [
+    'driftDevices' => [[
+        'device_id' => 601,
+        'hostname' => 'd1-sw1.example.com',
+        'location' => 'HQ',
+        'region' => 'EMEA',
+        'responsible' => 'Alice',
+        'issue_types' => ['serial_missing_in_nautobot', 'software_version_mismatch'],
+        'drifts' => [
+            ['category' => 'serial_missing_in_nautobot', 'field' => 'Serial', 'nautobot' => '', 'librenms' => 'SN-1'],
+            ['category' => 'software_version_mismatch', 'field' => 'Software', 'nautobot' => '1.0', 'librenms' => '2.0'],
+        ],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+    'docAssessment' => [
+        'exceptions' => [
+            'all' => [[
+                'id' => 'exc-d1',
+                'target' => 'd1-sw1.example.com',
+                'category' => 'serial_missing_in_nautobot',
+                'reason' => 'Legacy chassis',
+                'owner' => 'Alice',
+                'expires_at' => '2099-12-31',
+                'status' => 'active',
+            ]],
+        ],
+    ],
+];
+$d1Queue = NautobotDataService::buildReconciliationQueue($d1Audit);
+$d1Types = array_column($d1Queue['items'] ?? [], 'issue_type');
+ok(($d1Queue['total_items'] ?? -1) === 1
+    && ($d1Queue['suppressed_count'] ?? -1) === 1
+    && $d1Types === ['software_version_mismatch'],
+    'pr2b-d1: active exception hides only matching category+target, keeps other problems on same device, and reports suppressed_count');
+
+// D2: Expiry uses LibreNMS timezone and is valid until end of that day (23:59:59 local).
+$d2StillValid = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::evaluateExpiry('2027-01-01', strtotime('2027-01-01T21:00:00Z'), 'Europe/Bucharest');
+$d2Expired = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::evaluateExpiry('2027-01-01', strtotime('2027-01-01T22:01:00Z'), 'Europe/Bucharest');
+ok($d2StillValid['status'] !== 'expired' && $d2Expired['status'] === 'expired',
+    'pr2b-d2: exception expiry uses configured timezone and stays valid through 23:59:59 of that local day');
+
+// ---------------------------------------------------------------------------
+// PR 2b — Commit E: Database tables & migrations (2.10)
+// ---------------------------------------------------------------------------
+$migE = (string) file_get_contents(__DIR__.'/../database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php');
+$healthBladeE = (string) file_get_contents(__DIR__.'/../resources/views/health/index.blade.php');
+$readmeE = (string) file_get_contents(__DIR__.'/../README.md');
+$tmpBadJson = sys_get_temp_dir().'/nb-damaged-'.uniqid('', true).'.json';
+file_put_contents($tmpBadJson, '{not-valid-json');
+$badDetected = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::hasDamagedLegacyFile($tmpBadJson);
+$badStillExists = is_file($tmpBadJson) && file_get_contents($tmpBadJson) === '{not-valid-json';
+@unlink($tmpBadJson);
+ok(str_contains($migE, 'nautobot_doc_exceptions')
+    && str_contains($migE, 'nautobot_doc_monthly')
+    && str_contains($migE, 'nautobot_compliance_trends')
+    && str_contains($healthBladeE, 'Run the plugin migrations')
+    && str_contains($readmeE, './lnms migrate')
+    && $badDetected === $tmpBadJson
+    && $badStillExists,
+    'pr2b-e: doc/compliance migration defines 3 idempotent tables, Health warns on missing tables, README documents ./lnms migrate, and damaged JSON is kept untouched');
+
+// ---------------------------------------------------------------------------
+// PR 2b — Commit F: Configuration text access control (2.11)
+// ---------------------------------------------------------------------------
+$fSecretCtx = [
+    'found' => true,
+    'device' => ['name' => 'fw-1', 'local_config_context_data' => ['snmp' => 'S3cretCommunity']],
+    'contextInfo' => ['enabled' => true, 'config_context' => ['community' => 'S3cretCommunity'], 'dynamic_groups' => []],
+    'goldenConfig' => [
+        'enabled' => true,
+        'installed' => true,
+        'items' => [[
+            'feature' => 'SNMP',
+            'compliant' => false,
+            'actual' => 'snmp-server community S3cretCommunity',
+            'intended' => 'snmp-server community S3cretCommunity',
+            'missing' => 'snmp-server community S3cretCommunity',
+            'extra' => 'snmp-server community S3cretCommunity',
+            'diff' => '-snmp-server community S3cretCommunity',
+        ]],
+    ],
+    'gcNonCompliant' => [[
+        'actual' => 'S3cretCommunity',
+        'intended' => 'S3cretCommunity',
+        'missing' => 'S3cretCommunity',
+        'extra' => 'S3cretCommunity',
+    ]],
+];
+$hasRedactFn = method_exists(NautobotDataService::class, 'redactConfigText');
+$redactedF = $hasRedactFn ? NautobotDataService::redactConfigText($fSecretCtx) : $fSecretCtx;
+$redactedJsonF = (string) json_encode($redactedF);
+$origJsonF = (string) json_encode($fSecretCtx);
+ok($hasRedactFn
+    && ! str_contains($redactedJsonF, 'S3cretCommunity')
+    && str_contains($origJsonF, 'S3cretCommunity')
+    && ! empty($redactedF['contextInfo']['config_context_redacted'])
+    && ! empty($redactedF['goldenConfig']['items'][0]['redacted']),
+    'pr2b-f1: redactConfigText strips S3cretCommunity from config_context, local_config_context_data, actual, intended, missing, extra, diff, and gcNonCompliant without mutating cached copy');
+
+$hasCanViewCfg = method_exists(\LibreNMS\Plugins\Nautobot\Services\SettingsStore::class, 'canViewConfigText');
+ok($hasCanViewCfg
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, true) === false
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canViewConfigText(null, false) === false
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('config_text_access', 'missing') === 'admin'
+    && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::get('api_allow_config_text', true) === false,
+    'pr2b-f2: config_text_access defaults to admin and API token without user gets no configuration text by default');
+
+// ---------------------------------------------------------------------------
+// PR #8 review fixes (points 1–8)
+// ---------------------------------------------------------------------------
+
+// Point 1: missing_lines and extra_lines computed before redaction; settings form sends hidden 0 before api_allow_config_text checkbox; global_read option exists.
+$p1Ctx = [
+    'goldenConfig' => [
+        'enabled' => true,
+        'installed' => true,
+        'items' => [[
+            'feature' => 'SNMP',
+            'compliant' => false,
+            'actual' => "line1\nline2\nline3",
+            'intended' => "line1",
+            'missing' => "m1\nm2",
+            'extra' => "e1\ne2\ne3",
+            'diff' => "-m1\n+e1",
+        ]],
+    ],
+];
+$p1Red = NautobotDataService::redactConfigText($p1Ctx);
+$settingsSrcP1 = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
+ok(($p1Red['goldenConfig']['items'][0]['missing_lines'] ?? -1) === 2
+    && ($p1Red['goldenConfig']['items'][0]['extra_lines'] ?? -1) === 3
+    && str_contains($settingsSrcP1, 'type="hidden" name="api_allow_config_text" value="0"')
+    && str_contains($settingsSrcP1, 'value="global_read"'),
+    'pr8-rev-1: redactConfigText counts missing/extra lines before clearing, settings form sends hidden 0 for api_allow_config_text, and offers global_read');
+
+// Point 2: legacy exception category translation.
+$hasTransFn = method_exists(\LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::class, 'translateLegacyCategory');
+ok($hasTransFn
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Rack placement') === 'rack_missing'
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Serial') === 'serial_missing_in_nautobot'
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Management IP') === 'ip_missing'
+    && \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::translateLegacyCategory('Totally Unknown') === null,
+    'pr8-rev-2: translateLegacyCategory maps known old labels and returns null for unclear ones');
+
+// Point 3: buildFleetSiteReadiness returns state=passed|failed|not_measured and Ready needs >=4 measured checks.
+$p3Read = NautobotDataService::buildFleetSiteReadiness([
+    ['site' => 'HQ', 'region' => 'EMEA', 'responsible' => 'Alice', 'monitoring_pct' => 100, 'serial_pct' => 100, 'ip_pct' => 100, 'rack_pct' => 100, 'lifecycle_pct' => 100, 'score' => 100],
+]);
+$p3Checks = $p3Read[0]['checks'] ?? [];
+ok(($p3Checks['backup_coverage']['state'] ?? '') === 'not_measured'
+    && ($p3Checks['redundant_uplinks']['state'] ?? '') === 'not_measured'
+    && ($p3Checks['firmware_compliance']['state'] ?? '') === 'not_measured'
+    && ($p3Checks['monitoring_coverage']['state'] ?? '') === 'passed',
+    'pr8-rev-3: buildFleetSiteReadiness marks backup/uplinks/firmware as not_measured when no real source data is supplied');
+
+// Point 4: serial_unavailable_snmp and unknown categories ("Other difference") are never dropped from queue.
+$p4Q = NautobotDataService::buildReconciliationQueue([
+    'driftDevices' => [[
+        'device_id' => 701,
+        'hostname' => 'p4-sw.example.com',
+        'location' => 'HQ',
+        'region' => 'EMEA',
+        'responsible' => 'Alice',
+        'issue_types' => ['serial_unavailable_snmp', 'brand_new_future_cat'],
+        'drifts' => [],
+    ]],
+    'monitoringGaps' => [],
+    'shadowDevices' => [],
+    'ambiguousDevices' => [],
+    'siteScores' => [],
+]);
+$p4Keys = array_column($p4Q['batches'] ?? [], 'key');
+ok(in_array('serial_unavailable_snmp', $p4Keys, true)
+    && in_array('other_difference', $p4Keys, true)
+    && ($p4Q['total_items'] ?? 0) === 2,
+    'pr8-rev-4: queue includes serial_unavailable_snmp and routes unknown categories into other_difference');
+
+// Point 6: 3 Nautobot devices (SN1, SN2, no serial) vs 2 LibreNMS (SN1, SN2) -> matched=2, gaps=1, ambiguous=0.
+$p6Nb = [
+    ['id' => 'p6-1', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'A'], 'serial' => 'P6-SN1'],
+    ['id' => 'p6-2', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'B'], 'serial' => 'P6-SN2'],
+    ['id' => 'p6-3', 'name' => 'sw1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l3', 'name' => 'C'], 'serial' => ''],
+];
+$p6Lnms = [
+    (object) ['device_id' => 801, 'hostname' => 'sw1.a.com', 'sysName' => 'sw1', 'serial' => 'P6-SN1', 'ip' => '', 'status' => 1],
+    (object) ['device_id' => 802, 'hostname' => 'sw1.b.com', 'sysName' => 'sw1', 'serial' => 'P6-SN2', 'ip' => '', 'status' => 1],
+];
+$p6Audit = NautobotDataService::buildFleetAudit($p6Nb, $p6Lnms, 'https://nb.example.com');
+ok(($p6Audit['matchedCount'] ?? -1) === 2
+    && count($p6Audit['monitoringGaps'] ?? []) === 1
+    && count($p6Audit['ambiguousDevices'] ?? []) === 0,
+    'pr8-rev-6: third Nautobot device with no remaining LibreNMS candidates becomes a monitoring gap (never disappears)');
+
+// Point 8: pluralize helper for queue heading.
+$ovSrcP8 = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+ok(! str_contains($ovSrcP8, 'problem(s) on') && ! str_contains($ovSrcP8, 'device(s) across'),
+    'pr8-rev-8-plural: overview queue heading uses proper singular/plural wording');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

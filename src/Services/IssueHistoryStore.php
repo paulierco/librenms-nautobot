@@ -18,6 +18,8 @@ final class IssueHistoryStore
     public const TABLE = 'nautobot_issues';
     public const METRICS_TABLE = 'nautobot_api_metrics';
     public const MARKER_KEY = 'issues_last_checked_at';
+    public const HISTORY_VERSION_KEY = 'issues_history_version';
+    public const CURRENT_HISTORY_VERSION = 2;
     public const LOCK_NAME = 'record-changes';
     public const PRUNE_DAYS = 90;
     public const STALE_HOURS = 3;
@@ -41,10 +43,15 @@ final class IssueHistoryStore
         'monitoring_gap' => 'Monitoring gap',
         'hardware_replacement_suspected' => 'Hardware replacement suspected',
         'serial_missing_in_nautobot' => 'Serial missing in Nautobot',
+        'serial_unavailable_snmp' => 'Serial unavailable via SNMP',
         'duplicate_serial' => 'Duplicate serial',
         'primary_ip_mismatch' => 'Primary IP mismatch',
         'software_version_mismatch' => 'Software version mismatch',
         'status_reconciliation' => 'Lifecycle status drift',
+        'rack_missing' => 'Missing rack position',
+        'ip_missing' => 'Missing management IP',
+        'expiring_exception' => 'Expiring / expired exception',
+        'other_difference' => 'Other difference',
     ];
 
     /**
@@ -56,6 +63,34 @@ final class IssueHistoryStore
     public static function extractIssuesFromFleet(array $fleet): array
     {
         $audit = is_array($fleet['audit'] ?? null) ? $fleet['audit'] : [];
+
+        // Single source of truth: when reconciliationQueue['items'] is present, use those exact items & stable keys.
+        if (isset($audit['reconciliationQueue']['items']) && is_array($audit['reconciliationQueue']['items'])) {
+            $issues = [];
+            foreach ($audit['reconciliationQueue']['items'] as $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+                $key = self::clip(trim((string) ($item['issue_key'] ?? '')), 191);
+                if ($key === '') {
+                    continue;
+                }
+                $type = self::clip(trim((string) ($item['issue_type'] ?? 'drift')), 64);
+                $devId = isset($item['device_id']) && is_numeric($item['device_id']) && (int) $item['device_id'] > 0 ? (int) $item['device_id'] : null;
+                $url = trim((string) ($item['url'] ?? ''));
+                $subject = trim((string) ($item['device'] ?? '')) ?: $key;
+                $issues[$key] = [
+                    'issue_key' => $key,
+                    'issue_type' => $type,
+                    'subject' => self::clip($subject, 255),
+                    'device_id' => $devId,
+                    'url' => $url !== '' ? self::clip($url, 512) : null,
+                ];
+            }
+
+            return $issues;
+        }
+
         $issues = [];
 
         foreach (($audit['shadowDevices'] ?? []) as $s) {
@@ -165,13 +200,52 @@ final class IssueHistoryStore
     }
 
     /**
+     * Extract accepted-exception fleet issues from `reconciliationQueue['accepted_items']`.
+     *
+     * @param array<string, mixed> $fleet
+     * @return array<string, array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string}>
+     */
+    public static function extractAcceptedIssuesFromFleet(array $fleet): array
+    {
+        $audit = is_array($fleet['audit'] ?? null) ? $fleet['audit'] : [];
+        $items = $audit['reconciliationQueue']['accepted_items'] ?? [];
+        if (! is_array($items)) {
+            return [];
+        }
+        $out = [];
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $key = self::clip(trim((string) ($item['issue_key'] ?? '')), 191);
+            if ($key === '') {
+                continue;
+            }
+            $type = self::clip(trim((string) ($item['issue_type'] ?? 'drift')), 64);
+            $devId = isset($item['device_id']) && is_numeric($item['device_id']) && (int) $item['device_id'] > 0 ? (int) $item['device_id'] : null;
+            $url = trim((string) ($item['url'] ?? ''));
+            $subject = trim((string) ($item['device'] ?? '')) ?: $key;
+            $out[$key] = [
+                'issue_key' => $key,
+                'issue_type' => $type,
+                'subject' => self::clip($subject, 255),
+                'device_id' => $devId,
+                'url' => $url !== '' ? self::clip($url, 512) : null,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
      * Pure snapshot comparison: computes inserts, updates, and 90-day prunes without touching the database.
      *
-     * @param array<string, array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string}> $existingByKey
+     * @param array<string, array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,accepted?:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string}> $existingByKey
      * @param array<string, array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string}> $currentByKey
+     * @param array<string, array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string}> $acceptedByKey
      * @return array{
-     *   inserts:list<array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string}>,
-     *   updates:list<array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string}>,
+     *   inserts:list<array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,accepted:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string}>,
+     *   updates:list<array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,accepted:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string}>,
      *   delete_keys:list<string>,
      *   stats:array{first_run:bool,baselined:int,new:int,reopened:int,still_open:int,pending_gone:int,gone:int,pruned:int}
      * }
@@ -181,7 +255,9 @@ final class IssueHistoryStore
         array $currentByKey,
         string $nowIso,
         bool $isFirstRun,
-        int $pruneDays = self::PRUNE_DAYS
+        int $pruneDays = self::PRUNE_DAYS,
+        array $acceptedByKey = [],
+        bool $isUpgradeRun = false
     ): array {
         $inserts = [];
         $updates = [];
@@ -200,6 +276,7 @@ final class IssueHistoryStore
         $nowTs = strtotime($nowIso.' UTC');
         $cutoffTs = $nowTs !== false ? $nowTs - (max(1, $pruneDays) * 86400) : null;
 
+        // Active (non-accepted) problems.
         foreach ($currentByKey as $key => $cur) {
             if (! isset($existingByKey[$key])) {
                 $inserts[] = [
@@ -209,6 +286,7 @@ final class IssueHistoryStore
                     'device_id' => $cur['device_id'],
                     'url' => $cur['url'],
                     'baseline' => $isFirstRun,
+                    'accepted' => false,
                     'miss_count' => 0,
                     'first_seen_at' => $nowIso,
                     'last_seen_at' => $nowIso,
@@ -223,8 +301,25 @@ final class IssueHistoryStore
             }
 
             $ex = $existingByKey[$key];
+            if (! empty($ex['accepted'])) {
+                // Exception ended or removed — restore with original first_seen_at, never count as new or reopened.
+                $updates[] = [
+                    'issue_key' => $cur['issue_key'],
+                    'issue_type' => $cur['issue_type'],
+                    'subject' => $cur['subject'],
+                    'device_id' => $cur['device_id'],
+                    'url' => $cur['url'],
+                    'baseline' => (bool) $ex['baseline'],
+                    'accepted' => false,
+                    'miss_count' => 0,
+                    'first_seen_at' => $ex['first_seen_at'],
+                    'last_seen_at' => $nowIso,
+                    'gone_at' => null,
+                ];
+                $stats['still_open']++;
+                continue;
+            }
             if ($ex['gone_at'] !== null) {
-                // Came back after previously being marked gone.
                 $updates[] = [
                     'issue_key' => $cur['issue_key'],
                     'issue_type' => $cur['issue_type'],
@@ -232,6 +327,7 @@ final class IssueHistoryStore
                     'device_id' => $cur['device_id'],
                     'url' => $cur['url'],
                     'baseline' => false,
+                    'accepted' => false,
                     'miss_count' => 0,
                     'first_seen_at' => $nowIso,
                     'last_seen_at' => $nowIso,
@@ -241,7 +337,6 @@ final class IssueHistoryStore
                 continue;
             }
 
-            // Still present (also resets miss_count if it missed once previously).
             $updates[] = [
                 'issue_key' => $cur['issue_key'],
                 'issue_type' => $cur['issue_type'],
@@ -249,6 +344,46 @@ final class IssueHistoryStore
                 'device_id' => $cur['device_id'],
                 'url' => $cur['url'],
                 'baseline' => (bool) $ex['baseline'],
+                'accepted' => false,
+                'miss_count' => 0,
+                'first_seen_at' => $ex['first_seen_at'],
+                'last_seen_at' => $nowIso,
+                'gone_at' => null,
+            ];
+            $stats['still_open']++;
+        }
+
+        // Accepted problems: keep open with accepted=1, never counted as new/gone/reopened, preserving first_seen_at.
+        foreach ($acceptedByKey as $key => $acc) {
+            if (isset($currentByKey[$key])) {
+                continue;
+            }
+            if (! isset($existingByKey[$key])) {
+                $inserts[] = [
+                    'issue_key' => $acc['issue_key'],
+                    'issue_type' => $acc['issue_type'],
+                    'subject' => $acc['subject'],
+                    'device_id' => $acc['device_id'],
+                    'url' => $acc['url'],
+                    'baseline' => true,
+                    'accepted' => true,
+                    'miss_count' => 0,
+                    'first_seen_at' => $nowIso,
+                    'last_seen_at' => $nowIso,
+                    'gone_at' => null,
+                ];
+                $stats['baselined']++;
+                continue;
+            }
+            $ex = $existingByKey[$key];
+            $updates[] = [
+                'issue_key' => $acc['issue_key'],
+                'issue_type' => $acc['issue_type'],
+                'subject' => $acc['subject'],
+                'device_id' => $acc['device_id'],
+                'url' => $acc['url'],
+                'baseline' => (bool) $ex['baseline'],
+                'accepted' => true,
                 'miss_count' => 0,
                 'first_seen_at' => $ex['first_seen_at'],
                 'last_seen_at' => $nowIso,
@@ -258,7 +393,7 @@ final class IssueHistoryStore
         }
 
         foreach ($existingByKey as $key => $ex) {
-            if (isset($currentByKey[$key])) {
+            if (isset($currentByKey[$key]) || isset($acceptedByKey[$key])) {
                 continue;
             }
 
@@ -273,6 +408,34 @@ final class IssueHistoryStore
                 continue;
             }
 
+            // On an upgrade version change, delete old keys that the new version no longer produces (0 gone).
+            if ($isUpgradeRun) {
+                $deleteKeys[] = $key;
+                $stats['pruned']++;
+                continue;
+            }
+            if ($isFirstRun) {
+                continue;
+            }
+
+            // If a problem was solved while accepted, close it silently without listing it as gone.
+            if (! empty($ex['accepted'])) {
+                $updates[] = [
+                    'issue_key' => $ex['issue_key'],
+                    'issue_type' => $ex['issue_type'],
+                    'subject' => $ex['subject'],
+                    'device_id' => $ex['device_id'],
+                    'url' => $ex['url'],
+                    'baseline' => true,
+                    'accepted' => true,
+                    'miss_count' => 0,
+                    'first_seen_at' => $ex['first_seen_at'],
+                    'last_seen_at' => $ex['last_seen_at'],
+                    'gone_at' => $nowIso,
+                ];
+                continue;
+            }
+
             $newMiss = $ex['miss_count'] + 1;
             if ($newMiss >= 2) {
                 $updates[] = [
@@ -282,6 +445,7 @@ final class IssueHistoryStore
                     'device_id' => $ex['device_id'],
                     'url' => $ex['url'],
                     'baseline' => (bool) $ex['baseline'],
+                    'accepted' => false,
                     'miss_count' => $newMiss,
                     'first_seen_at' => $ex['first_seen_at'],
                     'last_seen_at' => $ex['last_seen_at'],
@@ -296,6 +460,7 @@ final class IssueHistoryStore
                     'device_id' => $ex['device_id'],
                     'url' => $ex['url'],
                     'baseline' => (bool) $ex['baseline'],
+                    'accepted' => false,
                     'miss_count' => $newMiss,
                     'first_seen_at' => $ex['first_seen_at'],
                     'last_seen_at' => $ex['last_seen_at'],
@@ -376,12 +541,17 @@ final class IssueHistoryStore
         $ts = $nowTs ?? time();
         $nowIso = gmdate('Y-m-d H:i:s', $ts);
         $currentByKey = self::extractIssuesFromFleet($fleet);
+        $acceptedByKey = self::extractAcceptedIssuesFromFleet($fleet);
+        $hasAcceptedCol = StateTableHelper::hasColumn(self::TABLE, 'accepted');
 
         if ($dryRun) {
             $marker = DB::table(self::METRICS_TABLE)->where('metric_key', self::MARKER_KEY)->first();
-            $isFirstRun = $marker === null;
+            $verRow = DB::table(self::METRICS_TABLE)->where('metric_key', self::HISTORY_VERSION_KEY)->first();
+            $storedVer = $verRow !== null ? (int) ($verRow->int_val ?? 0) : 0;
+            $isUpgradeRun = $marker !== null && $storedVer < self::CURRENT_HISTORY_VERSION;
+            $isFirstRun = $marker === null || $isUpgradeRun;
             $existingByKey = self::loadAllRows();
-            $diff = self::reconcileSnapshot($existingByKey, $currentByKey, $nowIso, $isFirstRun);
+            $diff = self::reconcileSnapshot($existingByKey, $currentByKey, $nowIso, $isFirstRun, self::PRUNE_DAYS, $acceptedByKey, $isUpgradeRun);
 
             return array_merge($diff['stats'], [
                 'current_total' => count($currentByKey),
@@ -390,21 +560,29 @@ final class IssueHistoryStore
         }
 
         /** @var array{first_run:bool,baselined:int,new:int,reopened:int,still_open:int,pending_gone:int,gone:int,pruned:int} $stats */
-        $stats = DB::transaction(function () use ($currentByKey, $nowIso, $ts): array {
+        $stats = DB::transaction(function () use ($currentByKey, $acceptedByKey, $hasAcceptedCol, $nowIso, $ts): array {
             $marker = DB::table(self::METRICS_TABLE)->where('metric_key', self::MARKER_KEY)->first();
-            $isFirstRun = $marker === null;
+            $verRow = DB::table(self::METRICS_TABLE)->where('metric_key', self::HISTORY_VERSION_KEY)->first();
+            $storedVer = $verRow !== null ? (int) ($verRow->int_val ?? 0) : 0;
+            $isUpgradeRun = $marker !== null && $storedVer < self::CURRENT_HISTORY_VERSION;
+            $isFirstRun = $marker === null || $isUpgradeRun;
             $existingByKey = self::loadAllRows();
-            $diff = self::reconcileSnapshot($existingByKey, $currentByKey, $nowIso, $isFirstRun);
+            $diff = self::reconcileSnapshot($existingByKey, $currentByKey, $nowIso, $isFirstRun, self::PRUNE_DAYS, $acceptedByKey, $isUpgradeRun);
+
+            $updateCols = ['issue_type', 'subject', 'device_id', 'url', 'baseline', 'miss_count', 'first_seen_at', 'last_seen_at', 'gone_at'];
+            if ($hasAcceptedCol) {
+                $updateCols[] = 'accepted';
+            }
 
             foreach (array_chunk($diff['inserts'], self::CHUNK_SIZE) as $chunk) {
-                DB::table(self::TABLE)->insert(array_map([self::class, 'toDbRow'], $chunk));
+                DB::table(self::TABLE)->insert(array_map(static fn (array $r): array => self::toDbRow($r, $hasAcceptedCol), $chunk));
             }
 
             foreach (array_chunk($diff['updates'], self::CHUNK_SIZE) as $chunk) {
                 DB::table(self::TABLE)->upsert(
-                    array_map([self::class, 'toDbRow'], $chunk),
+                    array_map(static fn (array $r): array => self::toDbRow($r, $hasAcceptedCol), $chunk),
                     ['issue_key'],
-                    ['issue_type', 'subject', 'device_id', 'url', 'baseline', 'miss_count', 'first_seen_at', 'last_seen_at', 'gone_at']
+                    $updateCols
                 );
             }
 
@@ -417,6 +595,14 @@ final class IssueHistoryStore
                 [
                     'int_val' => $ts,
                     'text_val' => $nowIso,
+                    'updated_at' => $nowIso,
+                ]
+            );
+            DB::table(self::METRICS_TABLE)->updateOrInsert(
+                ['metric_key' => self::HISTORY_VERSION_KEY],
+                [
+                    'int_val' => self::CURRENT_HISTORY_VERSION,
+                    'text_val' => (string) self::CURRENT_HISTORY_VERSION,
                     'updated_at' => $nowIso,
                 ]
             );
@@ -490,27 +676,29 @@ final class IssueHistoryStore
                 : ($checkedTs > 0 ? gmdate('Y-m-d H:i:s', $checkedTs).' UTC' : '');
             $stale = $checkedTs > 0 && ($ts - $checkedTs) > (self::STALE_HOURS * 3600);
 
-            $newCount = (int) DB::table(self::TABLE)
+            $hasAcceptedCol = StateTableHelper::hasColumn(self::TABLE, 'accepted');
+            $newQuery = DB::table(self::TABLE)
                 ->where('baseline', 0)
                 ->whereNull('gone_at')
-                ->where('first_seen_at', '>=', $sinceIso)
-                ->count();
-            $newRows = DB::table(self::TABLE)
-                ->where('baseline', 0)
-                ->whereNull('gone_at')
-                ->where('first_seen_at', '>=', $sinceIso)
+                ->where('first_seen_at', '>=', $sinceIso);
+            if ($hasAcceptedCol) {
+                $newQuery->where('accepted', 0);
+            }
+            $newCount = (int) (clone $newQuery)->count();
+            $newRows = (clone $newQuery)
                 ->orderByDesc('first_seen_at')
                 ->orderByDesc('id')
                 ->limit(self::MAX_LIST_ITEMS)
                 ->get(['subject', 'issue_type', 'url']);
 
-            $goneCount = (int) DB::table(self::TABLE)
+            $goneQuery = DB::table(self::TABLE)
                 ->whereNotNull('gone_at')
-                ->where('gone_at', '>=', $sinceIso)
-                ->count();
-            $goneRows = DB::table(self::TABLE)
-                ->whereNotNull('gone_at')
-                ->where('gone_at', '>=', $sinceIso)
+                ->where('gone_at', '>=', $sinceIso);
+            if ($hasAcceptedCol) {
+                $goneQuery->where('accepted', 0);
+            }
+            $goneCount = (int) (clone $goneQuery)->count();
+            $goneRows = (clone $goneQuery)
                 ->orderByDesc('gone_at')
                 ->orderByDesc('id')
                 ->limit(self::MAX_LIST_ITEMS)
@@ -580,6 +768,7 @@ final class IssueHistoryStore
                 'device_id' => $row->device_id !== null ? (int) $row->device_id : null,
                 'url' => $row->url !== null ? (string) $row->url : null,
                 'baseline' => ! empty($row->baseline),
+                'accepted' => ! empty($row->accepted),
                 'miss_count' => (int) ($row->miss_count ?? 0),
                 'first_seen_at' => (string) ($row->first_seen_at ?? ''),
                 'last_seen_at' => (string) ($row->last_seen_at ?? ''),
@@ -591,12 +780,12 @@ final class IssueHistoryStore
     }
 
     /**
-     * @param array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string} $row
+     * @param array{issue_key:string,issue_type:string,subject:string,device_id:?int,url:?string,baseline:bool,accepted?:bool,miss_count:int,first_seen_at:string,last_seen_at:string,gone_at:?string} $row
      * @return array<string, mixed>
      */
-    private static function toDbRow(array $row): array
+    private static function toDbRow(array $row, bool $includeAccepted = true): array
     {
-        return [
+        $db = [
             'issue_key' => $row['issue_key'],
             'issue_type' => $row['issue_type'],
             'subject' => $row['subject'],
@@ -608,6 +797,11 @@ final class IssueHistoryStore
             'last_seen_at' => $row['last_seen_at'],
             'gone_at' => $row['gone_at'],
         ];
+        if ($includeAccepted) {
+            $db['accepted'] = ! empty($row['accepted']) ? 1 : 0;
+        }
+
+        return $db;
     }
 
     public static function clip(string $value, int $max): string

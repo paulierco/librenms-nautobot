@@ -56,6 +56,7 @@ namespace Illuminate\Database\Schema {
 namespace Illuminate\Support\Facades {
     class Schema {
         public static function hasTable(string $table): bool { return false; }
+        public static function hasColumn(string $table, string $column): bool { return false; }
         public static function create(string $table, callable $callback): void {}
         public static function dropIfExists(string $table): void {}
     }

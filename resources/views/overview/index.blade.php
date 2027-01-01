@@ -109,12 +109,22 @@
                         ? (int) $fleet['cveP0Count']
                         : count(array_filter($cveExposure, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
                     $naTotalCve = (int) ($fleet['cveExposureTotal'] ?? count($cveExposure));
+                    $naRecQueue = is_array($audit['reconciliationQueue'] ?? null) ? $audit['reconciliationQueue'] : [];
+                    $naQueueTotal = isset($naRecQueue['total_items']) ? (int) $naRecQueue['total_items'] : ($naShadow + $naGaps + $naDrift);
+                    $naQueueDevices = isset($naRecQueue['device_count']) ? (int) $naRecQueue['device_count'] : ($naShadow + $naGaps + $naDrift);
+                    $naQByType = [];
+                    foreach (($naRecQueue['batches'] ?? []) as $naB) {
+                        $naQByType[(string) ($naB['key'] ?? '')] = (int) ($naB['count'] ?? 0);
+                    }
+                    $naQMissing = (int) ($naQByType['missing_in_nautobot'] ?? 0);
+                    $naQGaps = (int) ($naQByType['monitoring_gap'] ?? 0);
+                    $naQOther = max(0, $naQueueTotal - $naQMissing - $naQGaps);
                 @endphp
                 <div class="nb-action-strip" id="nb-needs-action">
-                    <a href="#nb-rec-queue" class="nb-action-card {{ ($naShadow + $naGaps + $naDrift) > 0 ? 'is-warn' : 'is-ok' }}">
+                    <a href="#nb-rec-queue" class="nb-action-card {{ $naQueueTotal > 0 ? 'is-warn' : 'is-ok' }}">
                         <span class="nb-action-title">Reconciliation Queue</span>
-                        <span class="nb-action-val">{{ $naShadow + $naGaps + $naDrift }}</span>
-                        <span class="nb-action-sub">{{ $naShadow }} undocumented · {{ $naGaps }} gaps · {{ $naDrift }} drift</span>
+                        <span class="nb-action-val">{{ $naQueueTotal }}</span>
+                        <span class="nb-action-sub">{{ $naQueueTotal }} {{ $naQueueTotal === 1 ? 'problem' : 'problems' }} on {{ $naQueueDevices }} {{ $naQueueDevices === 1 ? 'device' : 'devices' }} · {{ $naQMissing }} undocumented · {{ $naQGaps }} gaps · {{ $naQOther }} other</span>
                     </a>
                     <a href="{{ route('nautobot.firmware') }}" class="nb-action-card {{ $naFw > 0 ? 'is-warn' : 'is-ok' }}">
                         <span class="nb-action-title">Firmware Campaigns</span>
@@ -239,25 +249,27 @@
                     </div>
                     @php
                         $qBars = [
-                            ['label' => 'Device inventory', 'pct' => (int) ($quality['device_inventory'] ?? 0)],
-                            ['label' => 'Serial numbers', 'pct' => (int) ($quality['serial_numbers'] ?? 0)],
-                            ['label' => 'Management IPs', 'pct' => (int) ($quality['management_ips'] ?? 0)],
-                            ['label' => 'Rack placement', 'pct' => (int) ($quality['rack_placement'] ?? 0)],
-                            ['label' => 'Platform & software', 'pct' => (int) ($quality['platform_software'] ?? 0)],
-                            ['label' => 'Lifecycle information', 'pct' => (int) ($quality['lifecycle_info'] ?? 0)],
+                            ['label' => 'Device inventory', 'pct' => $quality['device_inventory'] ?? null],
+                            ['label' => 'Serial numbers', 'pct' => $quality['serial_numbers'] ?? null],
+                            ['label' => 'Management IPs', 'pct' => $quality['management_ips'] ?? null],
+                            ['label' => 'Rack placement', 'pct' => $quality['rack_placement'] ?? null],
+                            ['label' => 'Platform & software', 'pct' => $quality['platform_software'] ?? null],
+                            ['label' => 'Lifecycle information', 'pct' => $quality['lifecycle_info'] ?? null],
                         ];
                     @endphp
                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:10px 18px">
                         @foreach($qBars as $qb)
                             @php
-                                $qCol = $qb['pct'] >= 85 ? 'var(--nb-ok)' : ($qb['pct'] >= 60 ? 'var(--nb-warn)' : 'var(--nb-err)');
+                                $qMeasured = $qb['pct'] !== null;
+                                $qVal = $qMeasured ? (int) $qb['pct'] : 0;
+                                $qCol = !$qMeasured ? 'var(--nb-muted)' : ($qVal >= 85 ? 'var(--nb-ok)' : ($qVal >= 60 ? 'var(--nb-warn)' : 'var(--nb-err)'));
                             @endphp
                             <div>
                                 <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600">
                                     <span>{{ $qb['label'] }}</span>
-                                    <span style="color:{{ $qCol }}">{{ $qb['pct'] }}%</span>
+                                    <span style="color:{{ $qCol }}">{{ $qMeasured ? $qVal.'%' : '—' }}</span>
                                 </div>
-                                <div class="nb-q-bar-wrap"><div class="nb-q-bar" style="width:{{ $qb['pct'] }}%;background:{{ $qCol }}"></div></div>
+                                <div class="nb-q-bar-wrap">@if($qMeasured)<div class="nb-q-bar" style="width:{{ $qVal }}%;background:{{ $qCol }}"></div>@endif</div>
                             </div>
                         @endforeach
                     </div>
@@ -428,20 +440,34 @@
                                         <td>{{ trim(($ss['region'] ?: '').' / '.($ss['country'] ?: ''), ' /') ?: '—' }}</td>
                                         <td>{{ $ss['responsible'] ?: '—' }}</td>
                                         <td>{{ $ss['device_count'] }}</td>
-                                        <td>{{ $ss['monitoring_pct'] }}%</td>
-                                        <td>{{ $ss['serial_pct'] }}%</td>
-                                        <td>{{ $ss['ip_pct'] }}%</td>
-                                        <td>{{ $ss['rack_pct'] }}%</td>
-                                        <td>{{ $ss['lifecycle_pct'] }}%</td>
+                                        <td>{{ $ss['monitoring_pct'] !== null ? $ss['monitoring_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['serial_pct'] !== null ? $ss['serial_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['ip_pct'] !== null ? $ss['ip_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['rack_pct'] !== null ? $ss['rack_pct'].'%' : '—' }}</td>
+                                        <td>{{ $ss['lifecycle_pct'] !== null ? $ss['lifecycle_pct'].'%' : '—' }}</td>
                                         <td>
-                                            <div style="display:flex;align-items:center;gap:8px">
-                                                <strong style="color:{{ $sCol }};min-width:34px">{{ $ss['score'] }}%</strong>
-                                                <div class="nb-q-bar-wrap" style="flex:1;margin:0"><div class="nb-q-bar" style="width:{{ $ss['score'] }}%;background:{{ $sCol }}"></div></div>
-                                            </div>
+                                            @if($ss['score'] !== null)
+                                                <div style="display:flex;align-items:center;gap:8px">
+                                                    <strong style="color:{{ $sCol }};min-width:34px">{{ $ss['score'] }}%</strong>
+                                                    <div class="nb-q-bar-wrap" style="flex:1;margin:0"><div class="nb-q-bar" style="width:{{ $ss['score'] }}%;background:{{ $sCol }}"></div></div>
+                                                </div>
+                                            @else
+                                                <span class="text-muted">Not measured</span>
+                                            @endif
                                         </td>
                                         <td class="text-nowrap">
                                             @if($srItem !== null)
-                                                <span class="label {{ $srCls }}" style="font-size:11px">{{ $srSt }} ({{ $srItem['passed'] }}/{{ $srItem['total'] }})</span>
+                                                @php
+                                                    $srReasons = [];
+                                                    foreach (is_array($srItem['checks'] ?? null) ? $srItem['checks'] : [] as $srChk) {
+                                                        $srReasons[] = ($srChk['label'] ?? '').': '.($srChk['state'] ?? 'not_measured').(!empty($srChk['reason']) ? ' ('.$srChk['reason'].')' : '');
+                                                    }
+                                                    $srTooltip = implode("\n", $srReasons);
+                                                @endphp
+                                                <span class="label {{ $srCls }}" style="font-size:11px" title="{{ $srTooltip }}">{{ $srSt }}, {{ (int) ($srItem['passed'] ?? 0) }} of {{ (int) ($srItem['measured'] ?? $srItem['total'] ?? 0) }} passed</span>
+                                                @if((int) ($srItem['not_measured'] ?? 0) > 0)
+                                                    <br><small class="text-muted">{{ (int) $srItem['not_measured'] }} not measured</small>
+                                                @endif
                                             @else
                                                 —
                                             @endif
@@ -470,7 +496,9 @@
                         <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
                                 <strong style="font-size:13px"><i class="fa fa-check-square-o"></i> Documentation Completeness Score</strong>
-                                <span class="label {{ ($docAssess['overall'] ?? 0) >= 85 ? 'label-success' : (($docAssess['overall'] ?? 0) >= 60 ? 'label-warning' : 'label-danger') }}" style="font-size:12px">{{ (int) ($docAssess['overall'] ?? 0) }}%</span>
+                                @if(isset($docAssess['overall']) && $docAssess['overall'] !== null)
+                                    <span class="label {{ $docAssess['overall'] >= 85 ? 'label-success' : ($docAssess['overall'] >= 60 ? 'label-warning' : 'label-danger') }}" style="font-size:12px">{{ (int) $docAssess['overall'] }}%</span>
+                                @endif
                             </div>
                             <table class="table table-condensed table-striped" style="font-size:12px;margin:0">
                                 <thead><tr><th>Category</th><th class="text-right">Weight</th><th class="text-right">Completion</th></tr></thead>
@@ -479,7 +507,17 @@
                                         <tr>
                                             <td>{{ $dc['label'] }}</td>
                                             <td class="text-right text-muted">{{ $dc['weight'] }}%</td>
-                                            <td class="text-right"><strong>{{ $dc['completion'] }}%</strong></td>
+                                            <td class="text-right">
+                                                @if($dc['completion'] !== null)
+                                                    <strong>{{ $dc['completion'] }}%</strong>
+                                                @else
+                                                    <span class="text-muted" title="{{ $dc['reason'] ?? 'Not measured.' }}">Not measured</span>
+                                                    @if(!empty($dc['reason']))<br><small class="text-muted">{{ $dc['reason'] }}</small>@endif
+                                                @endif
+                                                @if((int) ($dc['accepted_count'] ?? 0) > 0)
+                                                    <br><small class="text-muted">{{ (int) $dc['accepted_count'] }} accepted</small>
+                                                @endif
+                                            </td>
                                         </tr>
                                     @endforeach
                                 </tbody>
@@ -488,13 +526,20 @@
                                 <div style="margin-top:8px;font-size:11px;color:var(--nb-muted)">
                                     <strong>Monthly Progress:</strong>
                                     @foreach($docMonthly as $mp)
-                                        <span class="label label-default" style="margin-right:4px">{{ $mp['month'] }}: {{ $mp['score'] }}%</span>
+                                        <span class="label label-default" style="margin-right:4px">
+                                            {{ $mp['month'] }}: {{ $mp['score'] }}%
+                                            @if(!empty($mp['calculated_differently']))
+                                                · Calculated differently
+                                            @elseif(isset($mp['delta']) && $mp['delta'] !== null && (int) $mp['delta'] !== 0)
+                                                ({{ (int) $mp['delta'] > 0 ? '+'.(int) $mp['delta'] : (int) $mp['delta'] }}%)
+                                            @endif
+                                        </span>
                                     @endforeach
                                 </div>
                             @endif
                         </div>
 
-                        <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
+                        <div id="nb-exceptions" style="border:1px solid var(--nb-border);border-radius:8px;padding:12px">
                             <strong style="font-size:13px;display:block;margin-bottom:8px"><i class="fa fa-globe"></i> Regional Rankings &amp; Accepted Exceptions</strong>
                             @if(count($regRanks) > 0)
                                 <table class="table table-condensed table-striped" style="font-size:12px;margin-bottom:10px">
@@ -506,7 +551,7 @@
                                                 <td><strong>{{ $rr['region'] }}</strong></td>
                                                 <td class="text-right">{{ $rr['sites'] }}</td>
                                                 <td class="text-right">{{ $rr['devices'] }}</td>
-                                                <td class="text-right"><strong>{{ $rr['score'] }}%</strong></td>
+                                                <td class="text-right"><strong>{{ $rr['score'] !== null ? $rr['score'].'%' : '—' }}</strong></td>
                                             </tr>
                                         @endforeach
                                     </tbody>
@@ -527,9 +572,26 @@
                             </div>
                             @if(!empty($isAdmin))
                                 <div id="nb-exc-form" hidden style="padding:8px;border:1px solid var(--nb-border);border-radius:6px;margin-bottom:8px;font-size:11px">
+                                    <input type="hidden" id="nb-exc-id" value="">
+                                    <input type="hidden" id="nb-exc-target-type" value="">
+                                    <input type="hidden" id="nb-exc-target-id" value="">
                                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
-                                        <input type="text" class="form-control input-sm" id="nb-exc-target" placeholder="Site or Device (e.g. Lab-Switch-01)">
-                                        <input type="text" class="form-control input-sm" id="nb-exc-cat" placeholder="Category (e.g. Rack placement)">
+                                        <input type="text" class="form-control input-sm" id="nb-exc-target" list="nb-exc-targets" placeholder="Site or Device (e.g. Lab-Switch-01)">
+                                        <datalist id="nb-exc-targets">
+                                            @foreach(($filterOpts['locations'] ?? []) as $optLoc)
+                                                <option value="{{ $optLoc }}"></option>
+                                            @endforeach
+                                            @foreach(($fleet['devices'] ?? []) as $optDev)
+                                                @if(!empty($optDev['name']))<option value="{{ $optDev['name'] }}"></option>@endif
+                                            @endforeach
+                                        </datalist>
+                                        <select class="form-control input-sm" id="nb-exc-cat">
+                                            @foreach(\LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::TYPE_LABELS as $tKey => $tLabel)
+                                                @if($tKey !== 'expiring_exception')
+                                                    <option value="{{ $tKey }}">{{ $tLabel }}</option>
+                                                @endif
+                                            @endforeach
+                                        </select>
                                         <input type="text" class="form-control input-sm" id="nb-exc-reason" placeholder="Reason (e.g. Temporary lab bench)">
                                         <input type="date" class="form-control input-sm" id="nb-exc-exp" title="Expiration date">
                                     </div>
@@ -544,12 +606,18 @@
                                             @foreach($docExc['all'] as $ex)
                                                 <tr>
                                                     <td><strong>{{ $ex['target'] }}</strong><br><small class="text-muted">{{ $ex['owner'] }}</small></td>
-                                                    <td>{{ $ex['category'] }}: {{ $ex['reason'] }}</td>
+                                                    <td>
+                                                        @if(!empty($ex['needs_category']))<span class="label label-warning">Needs a category</span> @endif
+                                                        {{ $ex['category'] }}: {{ $ex['reason'] }}
+                                                    </td>
                                                     <td class="text-nowrap">
                                                         <span class="label {{ ($ex['status'] ?? '') === 'expired' ? 'label-danger' : (($ex['status'] ?? '') === 'expiring' ? 'label-warning' : 'label-default') }}">{{ $ex['expires_at'] ?: 'No expiry' }}</span>
                                                     </td>
                                                     @if(!empty($isAdmin))
-                                                        <td class="text-right"><button type="button" class="btn btn-link btn-xs text-danger" data-nb-del-exc="{{ $ex['id'] }}"><i class="fa fa-times"></i></button></td>
+                                                        <td class="text-right text-nowrap">
+                                                            <button type="button" class="btn btn-link btn-xs" title="Edit exception" data-nb-edit-exc="{{ $ex['id'] }}" data-nb-exc-t="{{ $ex['target'] }}" data-nb-exc-tt="{{ $ex['target_type'] ?? '' }}" data-nb-exc-ti="{{ $ex['target_id'] ?? '' }}" data-nb-exc-c="{{ $ex['category_key'] ?? '' }}" data-nb-exc-r="{{ $ex['reason'] }}" data-nb-exc-e="{{ $ex['expires_at'] ?? '' }}"><i class="fa fa-pencil"></i></button>
+                                                            <button type="button" class="btn btn-link btn-xs text-danger" title="Remove exception" data-nb-del-exc="{{ $ex['id'] }}"><i class="fa fa-times"></i></button>
+                                                        </td>
                                                     @endif
                                                 </tr>
                                             @endforeach
@@ -584,7 +652,14 @@
                     <div style="border:1px solid var(--nb-border);border-radius:8px;padding:12px;margin-bottom:18px" id="nb-rec-queue">
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
                             <div>
-                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ (int) ($recQueue['total_items'] ?? 0) }} items across {{ count($recQueue['batches']) }} batches)</strong>
+                                @php
+                                    $qTotal = (int) ($recQueue['total_items'] ?? 0);
+                                    $qDevs = (int) ($recQueue['device_count'] ?? 0);
+                                @endphp
+                                <strong style="font-size:14px"><i class="fa fa-tasks"></i> Bulk Reconciliation Work Queue ({{ $qTotal }} {{ $qTotal === 1 ? 'problem' : 'problems' }} on {{ $qDevs }} {{ $qDevs === 1 ? 'device' : 'devices' }} across {{ count($recQueue['batches']) }} {{ count($recQueue['batches']) === 1 ? 'batch' : 'batches' }})</strong>
+                                @if((int) ($recQueue['suppressed_count'] ?? 0) > 0)
+                                    <a href="#nb-exceptions" class="label label-default" style="margin-left:6px">{{ (int) $recQueue['suppressed_count'] }} hidden by accepted exceptions</a>
+                                @endif
                             </div>
                             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                                 <select class="form-control input-sm" id="nb-queue-region" style="width:auto">
@@ -635,7 +710,7 @@
                                                 <div style="font-size:11px;margin-bottom:6px"><strong>Preview Changes — {{ $qb['issue'] }}</strong> (showing up to {{ count($qb['items']) }} items)</div>
                                                 <div style="max-height:220px;overflow:auto">
                                                     <table class="table table-condensed" style="font-size:11px;margin:0">
-                                                        <thead><tr><th>Device / Target</th><th>Site</th><th>Region</th><th>Owner</th><th>Current State</th><th>Proposed Change</th></tr></thead>
+                                                        <thead><tr><th>Device / Target</th><th>Site</th><th>Region</th><th>Owner</th><th>Current State</th><th>Proposed Change</th>@if(!empty($isAdmin))<th></th>@endif</tr></thead>
                                                         <tbody>
                                                             @foreach($qb['items'] as $qi)
                                                                 <tr data-nb-q-item data-region="{{ $qi['region'] }}">
@@ -651,6 +726,13 @@
                                                                     <td>{{ $qi['owner'] ?: '—' }}</td>
                                                                     <td><code>{{ $qi['current'] }}</code></td>
                                                                     <td>{{ $qi['proposed'] }}</td>
+                                                                    @if(!empty($isAdmin))
+                                                                        <td class="text-right">
+                                                                            @if($qb['key'] !== 'expiring_exception')
+                                                                                <button type="button" class="btn btn-default btn-xs" data-nb-accept-exc data-nb-accept-target="{{ $qi['device'] }}" data-nb-accept-target-type="{{ $qi['target_type'] ?? '' }}" data-nb-accept-target-id="{{ $qi['target_id'] ?? '' }}" data-nb-accept-cat="{{ $qb['key'] }}">Accept</button>
+                                                                            @endif
+                                                                        </td>
+                                                                    @endif
                                                                 </tr>
                                                             @endforeach
                                                         </tbody>
@@ -1165,10 +1247,71 @@
     renderPresets('');
     applyFleetFilters();
 
-    // Accepted Documentation Exceptions (Add / Delete)
+    // Accepted Documentation Exceptions (Add / Edit / Accept from queue / Delete)
     document.getElementById('nb-open-exc-form')?.addEventListener('click', () => {
         const f = document.getElementById('nb-exc-form');
+        const idEl = document.getElementById('nb-exc-id');
+        const tEl = document.getElementById('nb-exc-target');
+        const ttEl = document.getElementById('nb-exc-target-type');
+        const tiEl = document.getElementById('nb-exc-target-id');
+        const rEl = document.getElementById('nb-exc-reason');
+        const eEl = document.getElementById('nb-exc-exp');
+        if (idEl) idEl.value = '';
+        if (tEl) tEl.value = '';
+        if (ttEl) ttEl.value = '';
+        if (tiEl) tiEl.value = '';
+        if (rEl) rEl.value = '';
+        if (eEl) eEl.value = '';
         if (f) f.hidden = !f.hidden;
+    });
+    document.addEventListener('click', (e) => {
+        const editBtn = e.target.closest ? e.target.closest('[data-nb-edit-exc]') : null;
+        if (editBtn) {
+            const f = document.getElementById('nb-exc-form');
+            if (f) f.hidden = false;
+            const idEl = document.getElementById('nb-exc-id');
+            const tEl = document.getElementById('nb-exc-target');
+            const ttEl = document.getElementById('nb-exc-target-type');
+            const tiEl = document.getElementById('nb-exc-target-id');
+            const cEl = document.getElementById('nb-exc-cat');
+            const rEl = document.getElementById('nb-exc-reason');
+            const eEl = document.getElementById('nb-exc-exp');
+            if (idEl) idEl.value = editBtn.dataset.nbEditExc || '';
+            if (tEl) tEl.value = editBtn.dataset.nbExcT || '';
+            if (ttEl) ttEl.value = editBtn.dataset.nbExcTt || '';
+            if (tiEl) tiEl.value = editBtn.dataset.nbExcTi || '';
+            if (cEl && editBtn.dataset.nbExcC) cEl.value = editBtn.dataset.nbExcC;
+            if (rEl) rEl.value = editBtn.dataset.nbExcR || '';
+            if (eEl) eEl.value = editBtn.dataset.nbExcE || '';
+            f?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+        }
+        const accBtn = e.target.closest ? e.target.closest('[data-nb-accept-exc]') : null;
+        if (accBtn) {
+            const f = document.getElementById('nb-exc-form');
+            if (f) f.hidden = false;
+            const idEl = document.getElementById('nb-exc-id');
+            const tEl = document.getElementById('nb-exc-target');
+            const ttEl = document.getElementById('nb-exc-target-type');
+            const tiEl = document.getElementById('nb-exc-target-id');
+            const cEl = document.getElementById('nb-exc-cat');
+            const rEl = document.getElementById('nb-exc-reason');
+            const eEl = document.getElementById('nb-exc-exp');
+            if (idEl) idEl.value = '';
+            if (tEl) tEl.value = accBtn.dataset.nbAcceptTarget || '';
+            if (ttEl) ttEl.value = accBtn.dataset.nbAcceptTargetType || '';
+            if (tiEl) tiEl.value = accBtn.dataset.nbAcceptTargetId || '';
+            if (cEl && accBtn.dataset.nbAcceptCat) cEl.value = accBtn.dataset.nbAcceptCat;
+            if (rEl) rEl.value = '';
+            if (eEl) eEl.value = '';
+            f?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    });
+    document.getElementById('nb-exc-target')?.addEventListener('input', () => {
+        const ttEl = document.getElementById('nb-exc-target-type');
+        const tiEl = document.getElementById('nb-exc-target-id');
+        if (ttEl) ttEl.value = '';
+        if (tiEl) tiEl.value = '';
     });
     document.getElementById('nb-exc-save')?.addEventListener('click', async () => {
         const target = (document.getElementById('nb-exc-target')?.value || '').trim();
@@ -1178,13 +1321,22 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
             body: JSON.stringify({
+                id: (document.getElementById('nb-exc-id')?.value || '').trim(),
                 target,
-                category: (document.getElementById('nb-exc-cat')?.value || 'General').trim(),
+                target_type: (document.getElementById('nb-exc-target-type')?.value || '').trim(),
+                target_id: (document.getElementById('nb-exc-target-id')?.value || '').trim(),
+                category: (document.getElementById('nb-exc-cat')?.value || '').trim(),
                 reason,
                 expires_at: (document.getElementById('nb-exc-exp')?.value || '').trim(),
             }),
         });
-        if (resp.ok) window.location.reload();
+        if (resp.ok) {
+            window.location.reload();
+        } else {
+            let msg = 'Could not save exception (HTTP ' + resp.status + ')';
+            try { const d = await resp.json(); if (d && d.message) msg = d.message; } catch (e) {}
+            alert(msg);
+        }
     });
     document.addEventListener('click', async (e) => {
         const btn = e.target.closest ? e.target.closest('[data-nb-del-exc]') : null;

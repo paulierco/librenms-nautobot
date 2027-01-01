@@ -45,19 +45,26 @@
         <div class="kpi"><div class="kpi-lbl">Devices</div><div class="kpi-val">{{ count($devices) }}</div></div>
         <div class="kpi"><div class="kpi-lbl">Racks</div><div class="kpi-val">{{ count($racks) }}</div></div>
         <div class="kpi"><div class="kpi-lbl">WAN Circuits</div><div class="kpi-val">{{ count($circuits) }}</div></div>
-        <div class="kpi"><div class="kpi-lbl">Documentation Score</div><div class="kpi-val">{{ is_array($siteScore) ? ((int) ($siteScore['score'] ?? 0)).'%' : '—' }}</div></div>
+        <div class="kpi"><div class="kpi-lbl">Documentation Score</div><div class="kpi-val">{{ (is_array($siteScore) && isset($siteScore['score']) && $siteScore['score'] !== null) ? ((int) $siteScore['score']).'%' : '—' }}</div></div>
         <div class="kpi"><div class="kpi-lbl">Site Readiness</div><div class="kpi-val">{{ is_array($siteReadiness) ? ($siteReadiness['status'] ?? '—').' ('.$siteReadiness['passed'].'/'.$siteReadiness['total'].')' : '—' }}</div></div>
     </div>
 
     @if(is_array($siteReadiness) && !empty($siteReadiness['checks']))
         <h2>1. Site Readiness Assessment</h2>
+        <p style="font-size:12px;color:#4b5563;margin:0 0 8px">{{ (int) ($siteReadiness['passed'] ?? 0) }} of {{ (int) ($siteReadiness['measured'] ?? $siteReadiness['total'] ?? 0) }} checks passed, {{ (int) ($siteReadiness['not_measured'] ?? 0) }} not measured — <strong>{{ $siteReadiness['status'] ?? 'Not enough data' }}</strong></p>
         <table>
-            <thead><tr><th>Criterion</th><th>Status</th></tr></thead>
+            <thead><tr><th>Criterion</th><th>Status</th><th>Details</th></tr></thead>
             <tbody>
                 @foreach($siteReadiness['checks'] as $chk)
+                    @php
+                        $cState = (string) ($chk['state'] ?? (!empty($chk['ok']) ? 'passed' : 'failed'));
+                        $cCls = $cState === 'passed' ? 'ok' : ($cState === 'not_measured' ? 'warn' : 'bad');
+                        $cLbl = $cState === 'passed' ? 'Passed' : ($cState === 'not_measured' ? 'Not measured' : 'Failed');
+                    @endphp
                     <tr>
                         <td>{{ $chk['label'] }}</td>
-                        <td><span class="pill {{ !empty($chk['ok']) ? 'ok' : 'bad' }}">{{ !empty($chk['ok']) ? 'Pass' : 'Action Needed' }}</span></td>
+                        <td><span class="pill {{ $cCls }}">{{ $cLbl }}</span></td>
+                        <td>{{ $chk['reason'] ?? '—' }}</td>
                     </tr>
                 @endforeach
             </tbody>
