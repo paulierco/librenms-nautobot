@@ -39,7 +39,7 @@ final class SyncMaintenanceCommand extends Command
 
     public function handle(NautobotClient $client): int
     {
-        if (! NautobotServiceProvider::isEnabled()) {
+        if (! NautobotServiceProvider::isEnabledFresh()) {
             $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
 
             return self::FAILURE;

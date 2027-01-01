@@ -28,7 +28,7 @@ final class ImportLegacyStateCommand extends Command
 
     public function handle(): int
     {
-        if (! NautobotServiceProvider::isEnabled()) {
+        if (! NautobotServiceProvider::isEnabledFresh()) {
             $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
 
             return self::FAILURE;

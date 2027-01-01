@@ -108,4 +108,22 @@ final class NautobotServiceProvider extends ServiceProvider
 
         return true;
     }
+
+    /** Check live DB plugin_active state for CLI commands (avoids stale PluginManager singleton cache). */
+    public static function isEnabledFresh(): bool
+    {
+        if (class_exists(\Illuminate\Support\Facades\DB::class) && Services\StateTableHelper::hasTable('plugins')) {
+            try {
+                $active = \Illuminate\Support\Facades\DB::table('plugins')
+                    ->where('plugin_name', self::NAME)
+                    ->value('plugin_active');
+                if ($active !== null) {
+                    return (int) $active === 1;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        return self::isEnabled();
+    }
 }

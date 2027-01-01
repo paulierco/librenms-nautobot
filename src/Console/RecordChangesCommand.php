@@ -27,7 +27,7 @@ final class RecordChangesCommand extends Command
 
     public function handle(NautobotClient $client, NautobotDataService $service): int
     {
-        if (! NautobotServiceProvider::isEnabled()) {
+        if (! NautobotServiceProvider::isEnabledFresh()) {
             $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
 
             return self::FAILURE;
