@@ -4777,7 +4777,7 @@ try {
     $pr3PortSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3PortClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3PortClient));
     $pr3PortFail = true;
     Http::swap(new \Illuminate\Http\Client\Factory());
-    Http::fake(function (ClientRequest $req) use (&$pr3PortFail, $d1Uuid) {
+    Http::fake(function (ClientRequest $req) use (&$pr3PortFail, $d1Uuid, $pr3PortObj) {
         $p = (string) parse_url($req->url(), PHP_URL_PATH);
         if ($p === '/api/dcim/devices/') {
             return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
@@ -4785,7 +4785,7 @@ try {
         if ($p === '/api/dcim/interfaces/') {
             return $pr3PortFail
                 ? Http::response(['detail' => 'Interface endpoint down'], 500)
-                : Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-1', 'name' => 'Gi1/0/1', 'type' => ['value' => '1000base-t', 'label' => '1GE'], 'enabled' => true]]], 200);
+                : Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-1', 'name' => (string) ($pr3PortObj->ifName ?? '1/1/1'), 'type' => ['value' => '1000base-t', 'label' => '1GE'], 'enabled' => true]]], 200);
         }
 
         return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
