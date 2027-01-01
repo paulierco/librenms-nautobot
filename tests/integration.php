@@ -3903,6 +3903,7 @@ try {
     $p2Link->remote_device_id = $p2Sw2->device_id;
     $p2Link->remote_hostname = $p2Sw2->hostname;
     $p2Link->remote_port = 'Gi1/0/1';
+    $p2Link->remote_version = '17.9.4a';
     $p2Link->protocol = 'lldp';
     $p2Link->active = 1;
     $p2Link->save();
