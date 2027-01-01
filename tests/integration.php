@@ -4936,7 +4936,7 @@ try {
     );
 
     // pr3-11: Per-command task status records counts, sanitizes secrets, detects Stopped & Never run.
-    DB::table('nautobot_api_metrics')->where('metric_key', 'like', 'task_status.%')->delete();
+    DB::table('nautobot_task_runs')->delete();
     \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
         'started_at' => '2027-01-01T00:00:00Z',
         'finished_at' => '2027-01-01T00:00:10Z',
