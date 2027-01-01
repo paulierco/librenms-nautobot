@@ -587,7 +587,9 @@
                                         </datalist>
                                         <select class="form-control input-sm" id="nb-exc-cat">
                                             @foreach(\LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore::TYPE_LABELS as $tKey => $tLabel)
-                                                <option value="{{ $tKey }}">{{ $tLabel }}</option>
+                                                @if($tKey !== 'expiring_exception')
+                                                    <option value="{{ $tKey }}">{{ $tLabel }}</option>
+                                                @endif
                                             @endforeach
                                         </select>
                                         <input type="text" class="form-control input-sm" id="nb-exc-reason" placeholder="Reason (e.g. Temporary lab bench)">
@@ -1293,11 +1295,15 @@
             const ttEl = document.getElementById('nb-exc-target-type');
             const tiEl = document.getElementById('nb-exc-target-id');
             const cEl = document.getElementById('nb-exc-cat');
+            const rEl = document.getElementById('nb-exc-reason');
+            const eEl = document.getElementById('nb-exc-exp');
             if (idEl) idEl.value = '';
             if (tEl) tEl.value = accBtn.dataset.nbAcceptTarget || '';
             if (ttEl) ttEl.value = accBtn.dataset.nbAcceptTargetType || '';
             if (tiEl) tiEl.value = accBtn.dataset.nbAcceptTargetId || '';
             if (cEl && accBtn.dataset.nbAcceptCat) cEl.value = accBtn.dataset.nbAcceptCat;
+            if (rEl) rEl.value = '';
+            if (eEl) eEl.value = '';
             f?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
     });

@@ -4213,7 +4213,8 @@ try {
     $r3dLnms->status_reason = '';
     $r3dLnms->save();
     $pr1CreatedDeviceIds[] = $r3dLnms->device_id;
-    SettingsStore::setDeviceBinding($r3dLnms->device_id, 'r3d-nb-uuid');
+    $r3dUuid = '3d010000-0000-4000-8000-000000003d01';
+    SettingsStore::setDeviceBinding($r3dLnms->device_id, $r3dUuid);
 
     $r3dAmbLnms = new Device();
     $r3dAmbLnms->hostname = 'r3d-amb.example.com';
@@ -4225,7 +4226,7 @@ try {
     $pr1CreatedDeviceIds[] = $r3dAmbLnms->device_id;
 
     $nbExtraDevices = [
-        ['id' => 'r3d-nb-uuid', 'name' => 'r3d-nautobot-name', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.1/24'], 'serial' => ''],
+        ['id' => $r3dUuid, 'name' => 'r3d-nautobot-name', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.1/24'], 'serial' => ''],
         ['id' => 'r3d-amb-1', 'name' => 'r3d-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.2/24'], 'serial' => ''],
         ['id' => 'r3d-amb-2', 'name' => 'r3d-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.3.3/24'], 'serial' => ''],
     ];
@@ -4337,32 +4338,36 @@ try {
     $r3fSerLnms->status_reason = '';
     $r3fSerLnms->save();
     $pr1CreatedDeviceIds[] = $r3fSerLnms->device_id;
-    SettingsStore::setDeviceBinding($r3fSerLnms->device_id, 'r3f-ser-nb-id');
+    $r3fSerUuid = '3f010000-0000-4000-8000-000000003f01';
+    SettingsStore::setDeviceBinding($r3fSerLnms->device_id, $r3fSerUuid);
+    $r3fCtx = ['deviceBindings' => [(string) $r3fSerLnms->device_id => $r3fSerUuid]];
     $r3fSerNb = [
-        ['id' => 'r3f-ser-nb-id', 'name' => 'r3f-ser-nb-name', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3FSite'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.5.2/24'], 'serial' => ''],
+        ['id' => $r3fSerUuid, 'name' => 'r3f-ser-nb-name', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'R3FSite'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.97.5.2/24'], 'serial' => ''],
     ];
     DB::table('nautobot_doc_exceptions')->delete();
     DB::table('nautobot_doc_exceptions')->insert([
         'id' => 'leg-r3f-host', 'target' => 'r3f-ser-host.example.com', 'target_type' => null, 'target_id' => null,
         'category' => 'serial_missing_in_nautobot', 'reason' => 'Legacy hostname row', 'owner' => 'admin', 'expires_at' => null, 'created_at' => '2026-12-01',
     ]);
-    $r3fHostAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fSerNb, [$r3fSerLnms], $nbUrl);
+    $r3fHostAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fSerNb, [$r3fSerLnms], $nbUrl, $r3fCtx);
     DB::table('nautobot_doc_exceptions')->delete();
     DB::table('nautobot_doc_exceptions')->insert([
         'id' => 'leg-r3f-nb', 'target' => 'r3f-ser-nb-name', 'target_type' => null, 'target_id' => null,
         'category' => 'serial_missing_in_nautobot', 'reason' => 'Legacy NB name row', 'owner' => 'admin', 'expires_at' => null, 'created_at' => '2026-12-01',
     ]);
-    $r3fNbAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fSerNb, [$r3fSerLnms], $nbUrl);
+    $r3fNbAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($r3fSerNb, [$r3fSerLnms], $nbUrl, $r3fCtx);
     SettingsStore::clearDeviceBinding($r3fSerLnms->device_id);
+    $r3fHostCatMap = array_column($r3fHostAudit['docAssessment']['categories'] ?? [], 'accepted_count', 'key');
+    $r3fNbCatMap = array_column($r3fNbAudit['docAssessment']['categories'] ?? [], 'accepted_count', 'key');
     $check(
         (int) ($r3fStkAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
         && ($r3fStkAudit['quality']['rack_placement'] ?? null) === 100
         && (int) ($r3fHostAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
-        && (int) ($r3fHostAudit['docAssessment']['categories']['device_identity']['accepted_count'] ?? 0) === 1
+        && (int) ($r3fHostCatMap['device_identity'] ?? 0) === 1
         && (int) ($r3fNbAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
-        && (int) ($r3fNbAudit['docAssessment']['categories']['device_identity']['accepted_count'] ?? 0) === 1,
+        && (int) ($r3fNbCatMap['device_identity'] ?? 0) === 1,
         'pr8r3-f: legacy NULL type/ID rows match stack member names and both hostname/Nautobot name consistently in queue & score',
-        'stkSup='.($r3fStkAudit['reconciliationQueue']['suppressed_count'] ?? 0).' stkRack='.json_encode($r3fStkAudit['quality']['rack_placement'] ?? null).' hostSup='.($r3fHostAudit['reconciliationQueue']['suppressed_count'] ?? 0).' nbSup='.($r3fNbAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+        'stkSup='.($r3fStkAudit['reconciliationQueue']['suppressed_count'] ?? 0).' stkRack='.json_encode($r3fStkAudit['quality']['rack_placement'] ?? null).' hostSup='.($r3fHostAudit['reconciliationQueue']['suppressed_count'] ?? 0).' nbSup='.($r3fNbAudit['reconciliationQueue']['suppressed_count'] ?? 0).' hostAcc='.json_encode($r3fHostCatMap['device_identity'] ?? null).' nbAcc='.json_encode($r3fNbCatMap['device_identity'] ?? null)
     );
 
     // Test g: Every queue category except expiring_exception — load real queue, POST item's device/target_type/target_id/category, reload: item gone & suppressed_count +1.
@@ -4391,18 +4396,6 @@ try {
     $gStatus = $mkGDev('r3g-status.example.com', 'R3G-SN-ST', '10.98.0.7');
     $gShadow = $mkGDev('r3g-shadow.example.com', 'R3G-SN-SH', '10.98.0.8');
     $gAmb = $mkGDev('r3g-amb.example.com', '', '10.98.0.9');
-    $gBindings = [
-        [$gSerMiss->device_id, 'r3g-nb-sermiss'],
-        [$gSerUnavail->device_id, 'r3g-nb-serunav'],
-        [$gRma->device_id, 'r3g-nb-rma'],
-        [$gDup->device_id, 'r3g-nb-dup1'],
-        [$gIpDiff->device_id, 'r3g-nb-ipdiff'],
-        [$gSwDiff->device_id, 'r3g-nb-swdiff'],
-        [$gStatus->device_id, 'r3g-nb-status'],
-    ];
-    foreach ($gBindings as [$gId, $gUuid]) {
-        SettingsStore::setDeviceBinding($gId, $gUuid);
-    }
     $nbExtraDevices = [
         ['id' => 'r3g-nb-sermiss', 'name' => 'r3g-sermiss.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.1/24'], 'serial' => ''],
         ['id' => 'r3g-nb-serunav', 'name' => 'r3g-serunav.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.2/24'], 'serial' => 'R3G-SN-UNAV'],
@@ -4412,8 +4405,8 @@ try {
         ['id' => 'r3g-nb-ipdiff', 'name' => 'r3g-ipdiff.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.99.5/24'], 'serial' => 'R3G-SN-IP'],
         ['id' => 'r3g-nb-swdiff', 'name' => 'r3g-swdiff.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.6/24'], 'serial' => 'R3G-SN-SW', 'software_version' => ['version' => '17.9.1a']],
         ['id' => 'r3g-nb-status', 'name' => 'r3g-status.example.com', 'status' => ['name' => 'Decommissioning'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.7/24'], 'serial' => 'R3G-SN-ST'],
-        ['id' => 'r3g-nb-amb1', 'name' => 'r3g-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.9/24'], 'serial' => ''],
-        ['id' => 'r3g-nb-amb2', 'name' => 'r3g-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.19/24'], 'serial' => ''],
+        ['id' => 'r3g-nb-amb1', 'name' => 'r3g-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.29/24'], 'serial' => ''],
+        ['id' => 'r3g-nb-amb2', 'name' => 'r3g-amb.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.98.0.39/24'], 'serial' => ''],
         ['id' => 'r3g-nb-gap', 'name' => 'r3g-gap.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3G-SN-GAP'],
     ];
     Cache::flush();
@@ -4505,15 +4498,88 @@ try {
             $r3gErrors[] = 'other_difference:status='.$gOtherRes->getStatusCode().':sup='.($gOtherAfter['suppressed_count'] ?? 0);
         }
     }
-    foreach ($gBindings as [$gId, $_]) {
-        SettingsStore::clearDeviceBinding($gId);
-    }
     $nbExtraDevices = [];
     DB::table('nautobot_doc_exceptions')->delete();
     $check(
         $r3gErrors === [],
         'pr8r3-g: every queue category except expiring_exception accepts its real item, removes it on reload, and increments suppressed_count by 1',
         'errors='.json_encode($r3gErrors)
+    );
+
+    // Test m4: Editing serial -> rack on a stack member converts stored target to stack;
+    // pre-existing member-ID rows for rack_missing also hide the stack queue item and exclude score.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $m4Lnms = new Device();
+    $m4Lnms->hostname = 'r3m4-sw1.example.com';
+    $m4Lnms->sysName = 'r3m4-sw1';
+    $m4Lnms->os = 'iosxe';
+    $m4Lnms->serial = 'R3M4SN1';
+    $m4Lnms->status_reason = '';
+    $m4Lnms->save();
+    $pr1CreatedDeviceIds[] = $m4Lnms->device_id;
+    $m4NbDevices = [
+        ['id' => '34010000-0000-4000-8000-000000003401', 'name' => 'r3m4-sw1.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'M4Site'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.9.1/24'], 'serial' => '', 'virtual_chassis' => ['id' => 'm4-vc-1', 'name' => 'stack-m4']],
+        ['id' => '34020000-0000-4000-8000-000000003402', 'name' => 'r3m4-sw2.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'M4Site'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'R3M4SN2', 'virtual_chassis' => ['id' => 'm4-vc-1', 'name' => 'stack-m4']],
+    ];
+    $nbExtraDevices = $m4NbDevices;
+    Cache::flush();
+    $m4SerPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'r3m4-sw1.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => '34010000-0000-4000-8000-000000003401',
+        'category' => 'serial_missing_in_nautobot',
+        'reason' => 'Initial serial acceptance',
+    ]), $admin);
+    $m4SerBody = json_decode((string) $m4SerPost->getContent(), true);
+    $m4ExcId = (string) ($m4SerBody['exception']['id'] ?? '');
+    $m4EditPost = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'id' => $m4ExcId,
+        'target' => 'r3m4-sw1.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => '34010000-0000-4000-8000-000000003401',
+        'category' => 'rack_missing',
+        'reason' => 'Converted to rack exception',
+    ]), $admin);
+    $m4Row = DB::table('nautobot_doc_exceptions')->where('id', $m4ExcId)->first();
+    $m4After = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($m4NbDevices, [$m4Lnms], $nbUrl);
+    $m4StillRack = array_values(array_filter(
+        $m4After['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['issue_type'] ?? '') === 'rack_missing' && ($it['target_id'] ?? '') === 'm4-vc-1'
+    ));
+
+    // Also test a pre-existing round-2 row stored with member nautobot_device UUID for rack_missing.
+    DB::table('nautobot_doc_exceptions')->delete();
+    DB::table('nautobot_doc_exceptions')->insert([
+        'id' => 'm4-legacy-member-id',
+        'target' => 'r3m4-sw2.example.com',
+        'target_type' => 'nautobot_device',
+        'target_id' => '34020000-0000-4000-8000-000000003402',
+        'category' => 'rack_missing',
+        'reason' => 'Round-2 member ID row',
+        'owner' => 'admin',
+        'expires_at' => null,
+        'created_at' => '2027-01-01',
+    ]);
+    $m4MemAudit = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::buildFleetAudit($m4NbDevices, [$m4Lnms], $nbUrl);
+    $m4MemStillRack = array_values(array_filter(
+        $m4MemAudit['reconciliationQueue']['items'] ?? [],
+        static fn (array $it): bool => ($it['issue_type'] ?? '') === 'rack_missing' && ($it['target_id'] ?? '') === 'm4-vc-1'
+    ));
+    $nbExtraDevices = [];
+    DB::table('nautobot_doc_exceptions')->delete();
+    $check(
+        $m4SerPost->getStatusCode() === 200
+        && $m4EditPost->getStatusCode() === 200
+        && $m4Row !== null
+        && ($m4Row->target_type ?? '') === 'stack'
+        && ($m4Row->target_id ?? '') === 'm4-vc-1'
+        && $m4StillRack === []
+        && ($m4After['quality']['rack_placement'] ?? null) === 100
+        && $m4MemStillRack === []
+        && (int) ($m4MemAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1
+        && ($m4MemAudit['quality']['rack_placement'] ?? null) === 100,
+        'pr8r3-m4: editing serial->rack on stack member converts row to stack, and round-2 member-ID rows hide the stack item consistently',
+        'edit='.$m4EditPost->getStatusCode().' type='.($m4Row->target_type ?? 'null').' id='.($m4Row->target_id ?? 'null').' still='.count($m4StillRack).' rack='.json_encode($m4After['quality']['rack_placement'] ?? null).' memStill='.count($m4MemStillRack).' memSup='.($m4MemAudit['reconciliationQueue']['suppressed_count'] ?? 0).' memRack='.json_encode($m4MemAudit['quality']['rack_placement'] ?? null)
     );
 
     // Test i: Unmonitored stack with no rack/IP -> 3 problems, device_count = 1;

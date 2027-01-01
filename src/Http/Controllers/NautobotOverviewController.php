@@ -229,6 +229,7 @@ final class NautobotOverviewController
         $resolvedId = '';
         $resolvedName = $target;
 
+        $isStackCategory = in_array($catKey, ['rack_missing', 'ip_missing', 'monitoring_gap'], true);
         if ($preservedExisting !== null) {
             if (! in_array($explicitType, $allowedTypes, true)) {
                 return response()->json(['ok' => false, 'message' => 'This exception category does not apply to a '.$explicitType.'.'], 422);
@@ -236,6 +237,35 @@ final class NautobotOverviewController
             $resolvedType = $explicitType;
             $resolvedId = $explicitId;
             $resolvedName = trim((string) ($preservedExisting['target'] ?? '')) ?: $target;
+            // Convert stack member -> stack when editing into a stack-scoped category (rack/ip/monitoring_gap).
+            // Keep the raw ID if the device is no longer in the fleet or fleet data is unavailable.
+            if ($isStackCategory && $explicitType === 'nautobot_device') {
+                $editFleet = $service->fleetOverview(false);
+                if (! empty($editFleet['connected']) && is_array($editFleet['devices'] ?? null)) {
+                    $vcIdFound = '';
+                    $vcNameFound = '';
+                    foreach ($editFleet['devices'] as $nbd) {
+                        if (trim((string) ($nbd['id'] ?? '')) === $explicitId) {
+                            $vcIdFound = trim((string) ($nbd['virtual_chassis_id'] ?? ''));
+                            $vcNameFound = trim((string) ($nbd['virtual_chassis_name'] ?? ''));
+                            break;
+                        }
+                    }
+                    if ($vcIdFound !== '') {
+                        if ($vcNameFound === '') {
+                            foreach ($editFleet['devices'] as $nbd) {
+                                if (trim((string) ($nbd['virtual_chassis_id'] ?? '')) === $vcIdFound && trim((string) ($nbd['virtual_chassis_name'] ?? '')) !== '') {
+                                    $vcNameFound = trim((string) $nbd['virtual_chassis_name']);
+                                    break;
+                                }
+                            }
+                        }
+                        $resolvedType = 'stack';
+                        $resolvedId = $vcIdFound;
+                        $resolvedName = $vcNameFound !== '' ? $vcNameFound : $resolvedName;
+                    }
+                }
+            }
         } else {
             // Validate target against Nautobot sites, stacks, Nautobot devices, and LibreNMS devices.
             $fleet = $service->fleetOverview(false);
@@ -247,7 +277,6 @@ final class NautobotOverviewController
             $filterLocs = is_array($fleet['filterOptions']['locations'] ?? null) ? $fleet['filterOptions']['locations'] : [];
             $monitoringGaps = is_array($fleet['audit']['monitoringGaps'] ?? null) ? $fleet['audit']['monitoringGaps'] : [];
             $matchedNbByDevId = is_array($fleet['audit']['matchedNbByDeviceId'] ?? null) ? $fleet['audit']['matchedNbByDeviceId'] : [];
-            $isStackCategory = in_array($catKey, ['rack_missing', 'ip_missing', 'monitoring_gap'], true);
             $isDriftCategory = ! $isStackCategory && ! in_array($catKey, ['missing_in_nautobot', 'ambiguous_match'], true);
 
             // Authoritative site map (lowercase name => canonical name).
@@ -456,6 +485,18 @@ final class NautobotOverviewController
                                 $disallowedHit = 'nautobot_device';
                                 break;
                             }
+                        }
+                    }
+                    if ($disallowedHit === null && ! in_array('librenms_device', $allowedTypes, true) && class_exists(Device::class)) {
+                        $likeTarget = \LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver::escapeLike($targetLow);
+                        $escapeSql = \LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver::likeEscapeClause();
+                        $hasLnms = Device::query()
+                            ->whereRaw('LOWER(hostname) = ?', [$targetLow])
+                            ->orWhereRaw('LOWER(sysName) = ?', [$targetLow])
+                            ->orWhereRaw("LOWER(hostname) LIKE ? {$escapeSql}", [$likeTarget.'.%'])
+                            ->exists();
+                        if ($hasLnms) {
+                            $disallowedHit = 'librenms_device';
                         }
                     }
                     if ($disallowedHit !== null) {

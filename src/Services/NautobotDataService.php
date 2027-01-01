@@ -6454,6 +6454,7 @@ GQL;
         $vcCanonicalActiveNbId = [];
         $vcCanonicalFirstNbId = [];
         $vcMemberNames = [];
+        $vcMemberIds = [];
         $vcStackNames = [];
         foreach ($nbAll as $nb) {
             $vcId = (string) ($nb['virtual_chassis_id'] ?? '');
@@ -6468,6 +6469,12 @@ GQL;
             }
             if (! isset($vcMemberNames[$vcId])) {
                 $vcMemberNames[$vcId] = [];
+            }
+            if (! isset($vcMemberIds[$vcId])) {
+                $vcMemberIds[$vcId] = [];
+            }
+            if ($nbUuid !== '' && ! in_array($nbUuid, $vcMemberIds[$vcId], true)) {
+                $vcMemberIds[$vcId][] = $nbUuid;
             }
             foreach ([$vcNameItem, trim((string) ($nb['name'] ?? '')), $lnmsHostnameByNbKey[$nbKey] ?? ''] as $mn) {
                 if ($mn !== '' && ! in_array($mn, $vcMemberNames[$vcId], true)) {
@@ -6599,10 +6606,18 @@ GQL;
                 : $serialLegacyNames;
 
             $accSerial = ! $hasSerial && $isAccepted('serial_missing_in_nautobot', (string) $nb['name'], $devSite, 'nautobot_device', (string) $nb['id'], $serialLegacyNames);
-            $accIp = ! $hasIp && ($isAccepted('ip_missing', $devTargetName, $devSite, $devTargetType, $devTargetId, $stackOrDevLegacyNames)
-                || ($vcId !== '' && $isAccepted('ip_missing', (string) $nb['name'], $devSite, 'nautobot_device', (string) $nb['id'], $stackOrDevLegacyNames)));
-            $accRack = ! $hasRack && ($isAccepted('rack_missing', $devTargetName, $devSite, $devTargetType, $devTargetId, $stackOrDevLegacyNames)
-                || ($vcId !== '' && $isAccepted('rack_missing', (string) $nb['name'], $devSite, 'nautobot_device', (string) $nb['id'], $stackOrDevLegacyNames)));
+            $accIp = ! $hasIp && $isAccepted('ip_missing', $devTargetName, $devSite, $devTargetType, $devTargetId, $stackOrDevLegacyNames);
+            $accRack = ! $hasRack && $isAccepted('rack_missing', $devTargetName, $devSite, $devTargetType, $devTargetId, $stackOrDevLegacyNames);
+            if ($vcId !== '' && (! $hasIp || ! $hasRack)) {
+                foreach ($vcMemberIds[$vcId] ?? [] as $mUuid) {
+                    if (! $hasIp && ! $accIp && $isAccepted('ip_missing', (string) $nb['name'], $devSite, 'nautobot_device', $mUuid, $stackOrDevLegacyNames)) {
+                        $accIp = true;
+                    }
+                    if (! $hasRack && ! $accRack && $isAccepted('rack_missing', (string) $nb['name'], $devSite, 'nautobot_device', $mUuid, $stackOrDevLegacyNames)) {
+                        $accRack = true;
+                    }
+                }
+            }
 
             if ($accSerial) {
                 $acceptedByCategory['device_identity']++;
@@ -6643,6 +6658,7 @@ GQL;
                             'device_key' => $canonicalDeviceKey,
                             'target_type' => $vcId !== '' ? 'stack' : 'nautobot_device',
                             'target_id' => $vcId !== '' ? $vcId : (string) $nb['id'],
+                            'member_ids' => $vcId !== '' ? ($vcMemberIds[$vcId] ?? []) : [],
                             'legacy_names' => $stackOrDevLegacyNames,
                             'location' => (string) $nb['location'],
                             'region' => (string) $nb['region'],
@@ -6664,6 +6680,7 @@ GQL;
                             'device_key' => $canonicalDeviceKey,
                             'target_type' => $vcId !== '' ? 'stack' : 'nautobot_device',
                             'target_id' => $vcId !== '' ? $vcId : (string) $nb['id'],
+                            'member_ids' => $vcId !== '' ? ($vcMemberIds[$vcId] ?? []) : [],
                             'legacy_names' => $stackOrDevLegacyNames,
                             'location' => (string) $nb['location'],
                             'region' => (string) $nb['region'],
@@ -6752,6 +6769,7 @@ GQL;
                     'name' => $vcId !== '' && $vcName !== '' ? $vcName : $nb['name'],
                     'device_key' => $canonicalDeviceKey,
                     'virtual_chassis_id' => $vcId,
+                    'member_ids' => $vcId !== '' ? ($vcMemberIds[$vcId] ?? []) : [],
                     'legacy_names' => $stackOrDevLegacyNames,
                     'role' => $nb['role'],
                     'region' => $nb['region'],
@@ -7235,12 +7253,24 @@ GQL;
                 $targetType = trim((string) ($item['target_type'] ?? ''));
                 $targetId = trim((string) ($item['target_id'] ?? ''));
                 $legacyNames = is_array($item['legacy_names'] ?? null) ? $item['legacy_names'] : null;
+                $memberIds = is_array($item['member_ids'] ?? null) ? $item['member_ids'] : [];
+                $isStackItem = $targetType === 'stack' && in_array($key, ['rack_missing', 'ip_missing', 'monitoring_gap'], true) && $memberIds !== [];
                 foreach ($excList as $ex) {
                     if (! is_array($ex)) {
                         continue;
                     }
-                    if (DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetDev, $targetType !== '' ? $targetType : null, $targetId !== '' ? $targetId : null, $legacyNames)
-                        || ($targetSite !== '' && in_array($key, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetSite, 'site', strtolower($targetSite)))) {
+                    $matched = DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetDev, $targetType !== '' ? $targetType : null, $targetId !== '' ? $targetId : null, $legacyNames)
+                        || ($targetSite !== '' && in_array($key, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetSite, 'site', strtolower($targetSite)));
+                    if (! $matched && $isStackItem) {
+                        foreach ($memberIds as $mUuid) {
+                            $mUuidStr = trim((string) $mUuid);
+                            if ($mUuidStr !== '' && DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetDev, 'nautobot_device', $mUuidStr, $legacyNames)) {
+                                $matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if ($matched) {
                         $suppressedCount++;
                         $acceptedItems[] = $item;
                         return;
@@ -7342,6 +7372,7 @@ GQL;
                 'device_key' => $gapDevKey !== '' ? $gapDevKey : ($gapKey !== '' ? 'nb:'.$gapKey : ''),
                 'target_type' => $gapVcId !== '' ? 'stack' : ($gapUuid !== '' ? 'nautobot_device' : ''),
                 'target_id' => $gapVcId !== '' ? $gapVcId : $gapUuid,
+                'member_ids' => is_array($g['member_ids'] ?? null) ? $g['member_ids'] : [],
                 'legacy_names' => is_array($g['legacy_names'] ?? null) ? $g['legacy_names'] : null,
                 'device_id' => null,
                 'device' => $gapName,
@@ -7419,6 +7450,7 @@ GQL;
                     'device_key' => $mDevKey !== '' ? $mDevKey : ($stableM !== '' ? 'nb:'.$stableM : ''),
                     'target_type' => $mTargetId !== '' ? $mTargetType : '',
                     'target_id' => $mTargetId,
+                    'member_ids' => is_array($mr['member_ids'] ?? null) ? $mr['member_ids'] : [],
                     'legacy_names' => is_array($mr['legacy_names'] ?? null) ? $mr['legacy_names'] : null,
                     'device_id' => null,
                     'device' => $mName,
@@ -7447,6 +7479,7 @@ GQL;
                     'device_key' => $mDevKey !== '' ? $mDevKey : ($stableM !== '' ? 'nb:'.$stableM : ''),
                     'target_type' => $mTargetId !== '' ? $mTargetType : '',
                     'target_id' => $mTargetId,
+                    'member_ids' => is_array($mi['member_ids'] ?? null) ? $mi['member_ids'] : [],
                     'legacy_names' => is_array($mi['legacy_names'] ?? null) ? $mi['legacy_names'] : null,
                     'device_id' => null,
                     'device' => $mName,
