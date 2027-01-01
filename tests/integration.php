@@ -4275,7 +4275,7 @@ try {
         ['id' => 'r3e-uuid-1', 'name' => 'r3e-renamed.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.97.4.1/24'], 'serial' => 'R3ESN1'],
     ];
     Cache::flush();
-    $r3ePage = $send('GET', '/plugin/nautobot/overview', [], '', $admin);
+    $r3ePage = $send('GET', '/plugin/nautobot', [], '', $admin);
     $r3eHtml = (string) $r3ePage->getContent();
     $r3eHasEditAttrs = str_contains($r3eHtml, 'data-nb-exc-tt="nautobot_device"') && str_contains($r3eHtml, 'data-nb-exc-ti="r3e-uuid-1"');
 
