@@ -4,6 +4,8 @@
 @php
     $connected = !empty($fleet['connected']);
     $rows = is_array($fleet['cveExposure'] ?? null) ? $fleet['cveExposure'] : [];
+    $totalFindings = (int) ($fleet['cveExposureTotal'] ?? count($rows));
+    $unlinkedCves = (int) ($fleet['cveUnlinkedCount'] ?? 0);
     $p0 = count(array_filter($rows, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P0')));
     $p1 = count(array_filter($rows, static fn (array $r): bool => str_starts_with((string) ($r['priority'] ?? ''), 'P1')));
     $withFix = count(array_filter($rows, static fn (array $r): bool => !empty($r['fix_available'])));
@@ -39,10 +41,19 @@
                     </div>
                     <div class="nb-action-card">
                         <span class="nb-action-title">Total Findings</span>
-                        <span class="nb-action-val">{{ count($rows) }}</span>
-                        <span class="nb-action-sub">Ranked by contextual risk score</span>
+                        <span class="nb-action-val">{{ $totalFindings }}</span>
+                        <span class="nb-action-sub">
+                            @if($totalFindings > count($rows))Showing {{ count($rows) }} of {{ $totalFindings }}@else Ranked by contextual risk score @endif
+                            @if($unlinkedCves > 0) · {{ $unlinkedCves }} CVEs not linked to a software version @endif
+                        </span>
                     </div>
                 </div>
+
+                @if($unlinkedCves > 0)
+                    <div class="text-muted" style="font-size:12px;margin-bottom:8px">
+                        CVEs not linked to a software version: <strong>{{ $unlinkedCves }}</strong>
+                    </div>
+                @endif
 
                 @if(empty($rows))
                     @include('nautobot::partials._empty', ['icon' => 'fa-check', 'title' => 'No open CVE findings', 'body' => 'Nautobot Device Lifecycle Management reports nothing that affects your devices.', 'tone' => 'is-ok'])
@@ -71,7 +82,7 @@
                                     <td><span class="label {{ $cls }}">{{ $prio }}</span></td>
                                     <td><strong>{{ (int) ($f['score'] ?? 0) }}</strong>/100</td>
                                     <td><code>{{ $f['cve'] }}</code></td>
-                                    <td>{{ number_format((float) ($f['cvss'] ?? 0), 1) }}</td>
+                                    <td>@if($f['cvss'] !== null && is_numeric($f['cvss'])){{ number_format((float) $f['cvss'], 1) }}@else no score @endif</td>
                                     <td>
                                         @if(!empty($f['device_url']))<a href="{{ $f['device_url'] }}" target="_blank" rel="noopener">{{ $f['device'] }} ↗</a>@else{{ $f['device'] }}@endif
                                     </td>

@@ -840,13 +840,13 @@ ok(count($catSum) === 2 && $catSum[0]['category'] === 'NTP' && $catSum[0]['pct']
 // 4.2: Firmware upgrade campaign planner (unapproved detection, target preferred version, maintenance flag).
 $fwCamp = NautobotDataService::buildFirmwareCampaign(
     [
-        ['id' => 'd1', 'name' => 'sw-ro-1', 'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'Bocsig'], 'device_type' => ['id' => 'dt1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']], 'platform' => ['name' => 'AOS8'], 'software_version' => ['version' => '8.9.100.R01']],
-        ['id' => 'd2', 'name' => 'sw-de-1', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => 'l2', 'name' => 'Munich'], 'device_type' => ['id' => 'dt1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']], 'platform' => ['name' => 'AOS8'], 'software_version' => ['version' => '8.10.93.R03']],
+        ['id' => 'd1', 'name' => 'sw-ro-1', 'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'Bocsig'], 'device_type' => ['id' => 'dt1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']], 'platform' => ['name' => 'AOS8'], 'software_version' => ['id' => 'sv-89', 'version' => '8.9.100.R01']],
+        ['id' => 'd2', 'name' => 'sw-de-1', 'status' => ['name' => 'Maintenance'], 'location' => ['id' => 'l2', 'name' => 'Munich'], 'device_type' => ['id' => 'dt1', 'model' => 'OS6860N', 'manufacturer' => ['name' => 'ALE']], 'platform' => ['name' => 'AOS8'], 'software_version' => ['id' => 'sv-810', 'version' => '8.10.93.R03']],
     ],
     [
-        ['preferred' => true, 'software' => ['version' => '8.10.93.R03', 'platform' => ['name' => 'AOS8']], 'device_types' => [['id' => 'dt1']]],
+        ['preferred' => true, 'software' => ['id' => 'sv-810', 'version' => '8.10.93.R03', 'platform' => ['name' => 'AOS8']], 'device_types' => [['id' => 'dt1']]],
     ],
-    [['name' => 'CVE-2026-0001', 'affected_softwares' => [['version' => '8.9.100.R01']]]],
+    [['name' => 'CVE-2026-0001', 'affected_softwares' => [['id' => 'sv-89', 'version' => '8.9.100.R01']]]],
     ['l1' => ['country' => 'Romania'], 'l2' => ['country' => 'Germany']],
     'https://nb.local'
 );
@@ -2300,5 +2300,136 @@ ok(isset($grpMapWins['unique'][30]) && ($grpMapWins['unique'][30]['nb']['id'] ??
     && isset($grpTwoMapped['ambiguous'][30]) && empty($grpTwoMapped['unique'])
     && isset($grpTwoName['ambiguous'][30]) && empty($grpTwoName['unique']),
     'pr1-rev-3: groupByDeviceId picks single device_map match over name match while keeping two mapped or two name-only records ambiguous');
+
+// =========================================================================
+// PR 2a: Wrong Nautobot requests and false results (items 2.2, 2.4, 2.5, 2.6)
+// =========================================================================
+
+// PR 2a-2.2: Adapters return exclude_m2m=false only on Nautobot 3.x (never on 2.x).
+$v2m2m = (new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV2Adapter())->m2mQueryParams();
+$v3m2m = (new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter())->m2mQueryParams();
+ok($v2m2m === [] && $v3m2m === ['exclude_m2m' => 'false'],
+    'pr2a-2.2: NautobotV2Adapter sends no exclude_m2m while NautobotV3Adapter sends exclude_m2m=false');
+
+// PR 2a-2.4: CVE matching by software version ID, no description guessing, null CVSS = "no score", unlinked separate, count before slice 50.
+$swV1 = 'aaaa0001-0000-4000-8000-000000000001';
+$swV2 = 'aaaa0002-0000-4000-8000-000000000002';
+$cveDevs = [
+    ['id' => 'd-plat-a', 'name' => 'sw-plat-a', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'device_type' => ['id' => 'dt-a', 'model' => 'M1', 'manufacturer' => ['name' => 'VendorA']], 'platform' => ['name' => 'PlatA'], 'software_version' => ['id' => $swV1, 'version' => '1.0.0']],
+    ['id' => 'd-plat-b', 'name' => 'sw-plat-b', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'device_type' => ['id' => 'dt-b', 'model' => 'M2', 'manufacturer' => ['name' => 'VendorB']], 'platform' => ['name' => 'PlatB'], 'software_version' => ['id' => $swV2, 'version' => '1.0.0']],
+];
+$cveList24 = [
+    // Low CVSS with "exploited" in description must NOT become Known Exploited.
+    ['name' => 'CVE-2026-LOW', 'cvss' => 2.0, 'description' => 'Can be exploited by a local user.', 'affected_softwares' => [['id' => $swV1, 'version' => '1.0.0']], 'custom_fields' => []],
+    // Missing CVSS score must stay null ("no score"), not 5.0.
+    ['name' => 'CVE-2026-NOSCORE', 'cvss' => null, 'description' => 'No score yet', 'affected_softwares' => [['id' => $swV1, 'version' => '1.0.0']], 'custom_fields' => ['cisa_kev' => true]],
+    // Unlinked CVE (no matching device) must NOT appear as "Fleet advisory" in findings.
+    ['name' => 'CVE-2026-UNLINKED', 'cvss' => 9.8, 'description' => 'Unlinked', 'affected_softwares' => [['id' => 'other-sw-id', 'version' => '9.9.9']]],
+    // Missing affected_softwares key (M2M excluded) must be counted as unknown, not empty fleet advisory.
+    ['name' => 'CVE-2026-NOM2M', 'cvss' => 7.5, 'description' => 'Missing m2m'],
+];
+$cveMeta24 = \LibreNMS\Plugins\Nautobot\Services\SecurityCampaignService::prioritizeCveExposureWithMeta(
+    $cveList24,
+    $cveDevs,
+    [],
+    ['l1' => ['country' => 'Romania']],
+    'https://nb.example.com',
+    static fn (array $n, array $h, string $r): array => ['domain' => 'IT', 'environment' => 'Production'],
+    'cisa_kev'
+);
+$fLow24 = null;
+$fNoScore24 = null;
+$matchedPlatB = false;
+$hasFleetAdv = false;
+foreach ($cveMeta24['findings'] ?? [] as $f) {
+    if ($f['cve'] === 'CVE-2026-LOW') { $fLow24 = $f; }
+    if ($f['cve'] === 'CVE-2026-NOSCORE') { $fNoScore24 = $f; }
+    if ($f['device'] === 'sw-plat-b') { $matchedPlatB = true; }
+    if ($f['device'] === 'Fleet advisory') { $hasFleetAdv = true; }
+}
+ok($fLow24 !== null
+    && ! in_array('Known Exploited', $fLow24['factors'], true)
+    && $fLow24['priority'] === 'P3 Low'
+    && $fNoScore24 !== null
+    && $fNoScore24['cvss'] === null
+    && in_array('no score', $fNoScore24['factors'], true)
+    && in_array('Known Exploited', $fNoScore24['factors'], true)
+    && $matchedPlatB === false
+    && $hasFleetAdv === false
+    && ($cveMeta24['unlinked_cves'] ?? 0) === 1
+    && ($cveMeta24['unknown_m2m_cves'] ?? 0) === 1,
+    'pr2a-2.4: CVE exposure matches by software ID only, uses custom field for KEV (no description guess), keeps null CVSS as no score, and separates unlinked/unknown CVEs');
+
+// PR 2a-2.4b: CVE & resilience total_findings counted before slicing to 50.
+$manyCveDevs = [];
+for ($i = 1; $i <= 60; $i++) {
+    $manyCveDevs[] = ['id' => "d-{$i}", 'name' => "sw-{$i}", 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'device_type' => ['id' => 'dt-a', 'model' => 'M1', 'manufacturer' => ['name' => 'V']], 'platform' => ['name' => 'P'], 'software_version' => ['id' => $swV1, 'version' => '1.0.0']];
+}
+$manyCveMeta = \LibreNMS\Plugins\Nautobot\Services\SecurityCampaignService::prioritizeCveExposureWithMeta(
+    [['name' => 'CVE-MANY', 'cvss' => 7.0, 'affected_softwares' => [['id' => $swV1, 'version' => '1.0.0']]]],
+    $manyCveDevs,
+    [],
+    [],
+    'https://nb.example.com',
+    static fn (array $n, array $h, string $r): array => ['domain' => 'IT', 'environment' => 'Production']
+);
+$manyCircuits = [];
+for ($i = 1; $i <= 55; $i++) {
+    $manyCircuits[] = ['location' => "Site-{$i}", 'cid' => "CID-{$i}", 'provider' => 'ISP', 'redundant' => false, 'site_circuit_count' => 1, 'url' => ''];
+}
+$manyRes = \LibreNMS\Plugins\Nautobot\Services\ResilienceService::buildFleetResilienceAudit($manyCircuits, []);
+ok(count($manyCveMeta['findings'] ?? []) === 50 && ($manyCveMeta['total_findings'] ?? 0) === 60
+    && count($manyRes['findings'] ?? []) === 50 && ($manyRes['total_findings'] ?? 0) === 55,
+    'pr2a-2.4b: CVE exposure and resilience audit report real total_findings before slicing display list to 50');
+
+// PR 2a-2.5: Virtual chassis stack member coverage in buildFleetAudit().
+$vcCoveredId = 'vc-cov-1';
+$vcUncoveredId = 'vc-unc-1';
+$stackNb = [
+    ['id' => 'm1', 'name' => 'stk-a-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => $vcCoveredId, 'name' => 'stk-a'], 'serial' => 'S-A1', 'rack' => ['id' => 'r1', 'name' => 'R1']],
+    ['id' => 'm2', 'name' => 'stk-a-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => $vcCoveredId, 'name' => 'stk-a'], 'serial' => 'S-A2', 'rack' => ['id' => 'r1', 'name' => 'R1']],
+    ['id' => 'm3', 'name' => 'stk-a-3', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => $vcCoveredId, 'name' => 'stk-a'], 'serial' => '', 'rack' => null],
+    // Unmonitored 2-member stack -> must produce EXACTLY ONE monitoring gap.
+    ['id' => 'u1', 'name' => 'stk-b-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => $vcUncoveredId, 'name' => 'stk-b'], 'serial' => 'S-B1'],
+    ['id' => 'u2', 'name' => 'stk-b-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'virtual_chassis' => ['id' => $vcUncoveredId, 'name' => 'stk-b'], 'serial' => 'S-B2'],
+];
+// Only member 2 of stk-a is monitored in LibreNMS!
+$stackLnms = [
+    (object) ['device_id' => 10, 'hostname' => 'stk-a-2.example.com', 'sysName' => 'stk-a-2', 'serial' => 'S-A2', 'status' => 1],
+];
+$stackAudit = NautobotDataService::buildFleetAudit($stackNb, $stackLnms, 'https://nb.example.com');
+ok(($stackAudit['coveredStackMembers'] ?? -1) === 2
+    && count($stackAudit['monitoringGaps'] ?? []) === 1
+    && ($stackAudit['quality']['serial_numbers'] ?? 0) === 80, // 4 of 5 members have serial (member 3 still counts for serial!)
+    'pr2a-2.5: matching only member 2 covers whole stack (2 coveredStackMembers), unmatched stack is 1 gap, members still count for serial/rack');
+
+// PR 2a-2.6: buildFleetAudit() uses LocalDeviceResolver order (pinned UUID, device_map, hostname, sysName, short) purely via $context,
+// and groups two unpinned/unmapped Nautobot records pointing to the same LibreNMS device as "Two possible matches" (not gap or missing).
+$pinUuid26 = 'bbbb0001-0000-4000-8000-000000000001';
+$mapUuid26 = 'bbbb0002-0000-4000-8000-000000000002';
+$dup1Uuid26 = 'bbbb0003-0000-4000-8000-000000000003';
+$dup2Uuid26 = 'bbbb0004-0000-4000-8000-000000000004';
+$nb26 = [
+    ['id' => $pinUuid26, 'name' => 'nb-diff-pinned', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'serial' => 'SN-P'],
+    ['id' => $mapUuid26, 'name' => 'nb-diff-mapped', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'serial' => 'SN-M'],
+    ['id' => $dup1Uuid26, 'name' => 'dup-sw', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l1', 'name' => 'HQ'], 'serial' => 'SN-D1'],
+    ['id' => $dup2Uuid26, 'name' => 'dup-sw', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['id' => 'l2', 'name' => 'DC2'], 'serial' => 'SN-D2'],
+];
+$lnms26 = [
+    (object) ['device_id' => 101, 'hostname' => 'lnms-pinned-name', 'sysName' => '', 'serial' => 'SN-P', 'status' => 1],
+    (object) ['device_id' => 102, 'hostname' => 'lnms-mapped-name', 'sysName' => '', 'serial' => 'SN-M', 'status' => 1],
+    (object) ['device_id' => 103, 'hostname' => 'dup-sw.example.com', 'sysName' => 'dup-sw', 'serial' => '', 'status' => 1],
+];
+$audit26 = NautobotDataService::buildFleetAudit($nb26, $lnms26, 'https://nb.example.com', [
+    'deviceBindings' => ['101' => $pinUuid26],
+    'deviceMap' => ['102' => $mapUuid26],
+]);
+ok(($audit26['matchedCount'] ?? 0) === 2
+    && count($audit26['shadowDevices'] ?? []) === 0
+    && count($audit26['monitoringGaps'] ?? []) === 0
+    && count($audit26['ambiguousDevices'] ?? []) === 1
+    && ($audit26['ambiguousDevices'][0]['device_id'] ?? 0) === 103
+    && ($audit26['ambiguousDevices'][0]['reason'] ?? '') === 'Two possible matches',
+    'pr2a-2.6: buildFleetAudit resolves pinned UUID and device_map from context without duplicates and shows unpinned duplicate pair once as "Two possible matches"');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

@@ -352,11 +352,165 @@ final class LocalDeviceResolver
     }
 
     /**
+     * Build an in-memory index of LibreNMS devices so pure callers like `buildFleetAudit()`
+     * can reuse the exact same resolution order and `groupByDeviceId()` logic with zero DB queries.
+     *
+     * @param list<object> $lnmsDevices
+     * @return array{by_id:array<int,object>,by_host:array<string,list<object>>,by_sys:array<string,list<object>>,by_short:array<string,list<object>>}
+     */
+    public static function indexDevices(array $lnmsDevices): array
+    {
+        $byId = [];
+        $byHost = [];
+        $bySys = [];
+        $byShort = [];
+        foreach ($lnmsDevices as $ld) {
+            $id = (int) ($ld->device_id ?? 0);
+            if ($id > 0) {
+                $byId[$id] = $ld;
+            }
+            $host = strtolower(trim((string) ($ld->hostname ?? '')));
+            if ($host !== '') {
+                $byHost[$host][] = $ld;
+                if (str_contains($host, '.')) {
+                    $short = explode('.', $host, 2)[0];
+                    if ($short !== '') {
+                        $byShort[$short][] = $ld;
+                    }
+                }
+            }
+            $sys = strtolower(trim((string) ($ld->sysName ?? '')));
+            if ($sys !== '') {
+                $bySys[$sys][] = $ld;
+            }
+        }
+
+        return [
+            'by_id' => $byId,
+            'by_host' => $byHost,
+            'by_sys' => $bySys,
+            'by_short' => $byShort,
+        ];
+    }
+
+    /**
+     * Pure resolution of a Nautobot device record against an in-memory index built by `indexDevices()`.
+     * Uses the exact same priority order as `resolve()`:
+     *   1. Pinned UUID binding
+     *   2. Explicit device_map (UUID then name)
+     *   3. Exact hostname
+     *   4. Exact sysName
+     *   5. Short name (`hostname` prefix before `.`, or bare `hostname` when Nautobot name is FQDN)
+     *
+     * @param array{by_id:array<int,object>,by_host:array<string,list<object>>,by_sys:array<string,list<object>>,by_short:array<string,list<object>>} $index
+     * @return array{device:?object,ambiguous:bool,candidate_ids:list<int>,matched_by:?string}
+     */
+    public function resolveIndexed(string $nbName, ?string $nbUuid, array $index): array
+    {
+        $name = trim($nbName);
+        $nameLower = strtolower($name);
+        $uuid = $nbUuid !== null ? strtolower(trim($nbUuid)) : '';
+        if ($uuid !== '' && ! DeviceMatcher::isUuid($uuid)) {
+            $uuid = '';
+        }
+        if ($name === '' && $uuid === '') {
+            return ['device' => null, 'ambiguous' => false, 'candidate_ids' => [], 'matched_by' => null];
+        }
+
+        // 1. Pinned UUID binding (highest priority).
+        if ($uuid !== '' && isset($this->pinnedByUuid[$uuid])) {
+            $pinnedRows = [];
+            foreach ($this->pinnedByUuid[$uuid] as $pid) {
+                if (isset($index['by_id'][$pid])) {
+                    $pinnedRows[] = $index['by_id'][$pid];
+                }
+            }
+            $res = self::evaluateRows($pinnedRows, 'pinned_uuid');
+            if ($res !== null) {
+                return $res;
+            }
+        }
+
+        // 2. Explicit device_map (UUID target first, then exact Nautobot device name).
+        $mapKeys = [];
+        if ($uuid !== '' && isset($this->mapByUuid[$uuid])) {
+            $mapKeys = $this->mapByUuid[$uuid];
+        } elseif ($nameLower !== '' && isset($this->mapByName[$nameLower])) {
+            $mapKeys = $this->mapByName[$nameLower];
+        }
+        if ($mapKeys !== []) {
+            $mapRows = [];
+            $seenIds = [];
+            foreach ($mapKeys as $mk) {
+                if (ctype_digit($mk) && (int) $mk > 0) {
+                    $id = (int) $mk;
+                    if (isset($index['by_id'][$id]) && ! isset($seenIds[$id])) {
+                        $seenIds[$id] = true;
+                        $mapRows[] = $index['by_id'][$id];
+                    }
+                } else {
+                    foreach ($index['by_host'][strtolower($mk)] ?? [] as $row) {
+                        $id = (int) ($row->device_id ?? 0);
+                        if (! isset($seenIds[$id])) {
+                            $seenIds[$id] = true;
+                            $mapRows[] = $row;
+                        }
+                    }
+                }
+            }
+            $filtered = $this->excludeDevicesPinnedToOtherUuid($mapRows, $uuid);
+            $res = self::evaluateRows($filtered, 'device_map');
+            if ($res !== null) {
+                return $res;
+            }
+        }
+
+        if ($nameLower === '') {
+            return ['device' => null, 'ambiguous' => false, 'candidate_ids' => [], 'matched_by' => null];
+        }
+
+        // 3. Exact hostname.
+        $exactHost = $this->excludeDevicesPinnedToOtherUuid($index['by_host'][$nameLower] ?? [], $uuid);
+        $res = self::evaluateRows($exactHost, 'hostname');
+        if ($res !== null) {
+            return $res;
+        }
+
+        // 4. Exact sysName.
+        $exactSys = $this->excludeDevicesPinnedToOtherUuid($index['by_sys'][$nameLower] ?? [], $uuid);
+        $res = self::evaluateRows($exactSys, 'sysName');
+        if ($res !== null) {
+            return $res;
+        }
+
+        // 5a. Short name prefix (`name.%` against FQDN hostnames).
+        $prefixRows = $this->excludeDevicesPinnedToOtherUuid($index['by_short'][$nameLower] ?? [], $uuid);
+        $res = self::evaluateRows($prefixRows, 'short_name');
+        if ($res !== null) {
+            return $res;
+        }
+
+        // 5b. Bare short hostname when Nautobot name is an FQDN.
+        if (str_contains($nameLower, '.') && filter_var($nameLower, FILTER_VALIDATE_IP) === false) {
+            $short = trim(explode('.', $nameLower, 2)[0]);
+            if ($short !== '') {
+                $shortRows = $this->excludeDevicesPinnedToOtherUuid($index['by_host'][$short] ?? [], $uuid);
+                $res = self::evaluateRows($shortRows, 'short_name');
+                if ($res !== null) {
+                    return $res;
+                }
+            }
+        }
+
+        return ['device' => null, 'ambiguous' => false, 'candidate_ids' => [], 'matched_by' => null];
+    }
+
+    /**
      * Exclude any LibreNMS device explicitly pinned to a different Nautobot UUID so another
      * Nautobot object with the same name cannot hijack a pinned device.
      *
-     * @param iterable<Device> $rows
-     * @return list<Device>
+     * @param iterable<object> $rows
+     * @return list<object>
      */
     private function excludeDevicesPinnedToOtherUuid(iterable $rows, string $nbUuidLower): array
     {
@@ -373,7 +527,7 @@ final class LocalDeviceResolver
     }
 
     /**
-     * @param iterable<Device> $rows
+     * @param iterable<object> $rows
      * @return array{device:?Device,ambiguous:bool,candidate_ids:list<int>,matched_by:string}|null
      */
     private static function evaluateRows(iterable $rows, string $matchedBy): ?array

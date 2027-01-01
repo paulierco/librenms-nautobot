@@ -70,6 +70,7 @@ final class SettingsStore
             'write_contracts_vpn' => (bool) config('nautobot.write_contracts_vpn', true),
             'allowed_jobs' => (string) config('nautobot.allowed_jobs', ''),
             'golden_config_remediation_job' => (string) config('nautobot.golden_config_remediation_job', ''),
+            'cve_exploited_custom_field' => (string) config('nautobot.cve_exploited_custom_field', ''),
             'servicenow_url' => (string) config('nautobot.servicenow_url', ''),
             'ai_url' => (string) config('nautobot.ai_url', ''),
             'custom_links' => (string) config('nautobot.custom_links', '[]'),
@@ -158,7 +159,7 @@ final class SettingsStore
         if (isset($stored['allowed_jobs']) && is_string($stored['allowed_jobs'])) {
             $defaults['allowed_jobs'] = $stored['allowed_jobs'];
         }
-        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights', 'golden_config_remediation_job'] as $strKey) {
+        foreach (['servicenow_url', 'ai_url', 'custom_links', 'ca_bundle', 'ownership_matrix', 'doc_weights', 'golden_config_remediation_job', 'cve_exploited_custom_field'] as $strKey) {
             if (isset($stored[$strKey]) && is_string($stored[$strKey])) {
                 $defaults[$strKey] = $stored[$strKey];
             }
@@ -225,6 +226,9 @@ final class SettingsStore
             $next['allowed_jobs'] = trim((string) ($input['allowed_jobs'] ?? ''));
             if (array_key_exists('golden_config_remediation_job', $input)) {
                 $next['golden_config_remediation_job'] = trim((string) $input['golden_config_remediation_job']);
+            }
+            if (array_key_exists('cve_exploited_custom_field', $input)) {
+                $next['cve_exploited_custom_field'] = trim((string) $input['cve_exploited_custom_field']);
             }
             if (array_key_exists('servicenow_url', $input)) {
                 $next['servicenow_url'] = trim((string) $input['servicenow_url']);

@@ -65,7 +65,7 @@ final class ResilienceService
      *
      * @param list<array<string, mixed>> $circuitHealth
      * @param list<object>               $lnmsDevices
-     * @return array{findings:list<array{type:string,severity:string,target:string,detail:string,url:string}>}
+     * @return array{findings:list<array{type:string,severity:string,target:string,detail:string,url:string}>,total_findings:int}
      */
     public static function buildFleetResilienceAudit(array $circuitHealth, array $lnmsDevices): array
     {
@@ -129,7 +129,9 @@ final class ResilienceService
             }
         }
 
-        return ['findings' => array_slice($findings, 0, 50)];
+        $totalFindings = count($findings);
+
+        return ['findings' => array_slice($findings, 0, 50), 'total_findings' => $totalFindings];
     }
 
     /**

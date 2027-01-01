@@ -43,12 +43,17 @@ final class SecurityCampaignService
             if (! is_array($vs)) {
                 continue;
             }
+            $swId = trim((string) ($vs['software']['id'] ?? $vs['software_version']['id'] ?? ''));
             $ver = trim((string) ($vs['software']['version'] ?? $vs['software_version']['version'] ?? $vs['software']['display'] ?? ''));
-            if ($ver === '') {
+            if ($swId === '' || $ver === '') {
+                continue;
+            }
+            if (! array_key_exists('device_types', $vs)) {
+                // Nautobot 3 excluded M2M field — do not treat as matching no device types silently.
                 continue;
             }
             $keys = [];
-            foreach (is_array($vs['device_types'] ?? null) ? $vs['device_types'] : [] as $dt) {
+            foreach (is_array($vs['device_types']) ? $vs['device_types'] : [] as $dt) {
                 if (is_array($dt) && ! empty($dt['id'])) {
                     $keys[] = 'dt:'.$dt['id'];
                 }
@@ -58,19 +63,22 @@ final class SecurityCampaignService
                 $keys[] = 'plat:'.$platName;
             }
             foreach ($keys as $k) {
-                $validSetByKey[$k][strtolower($ver)] = true;
+                $validSetByKey[$k][$swId] = true;
                 if (! empty($vs['preferred'])) {
-                    $preferredByKey[$k] = $ver;
+                    $preferredByKey[$k] = ['id' => $swId, 'version' => $ver];
                 }
             }
         }
 
-        $cveByVer = [];
+        $cveBySwId = [];
         foreach ($cves as $cve) {
-            foreach (is_array($cve['affected_softwares'] ?? null) ? $cve['affected_softwares'] : [] as $sw) {
-                $v = strtolower(trim((string) ($sw['version'] ?? $sw['display'] ?? '')));
-                if ($v !== '') {
-                    $cveByVer[$v] = ($cveByVer[$v] ?? 0) + 1;
+            if (! is_array($cve) || ! array_key_exists('affected_softwares', $cve)) {
+                continue;
+            }
+            foreach (is_array($cve['affected_softwares']) ? $cve['affected_softwares'] : [] as $sw) {
+                $swId = trim((string) (is_array($sw) ? ($sw['id'] ?? '') : ''));
+                if ($swId !== '') {
+                    $cveBySwId[$swId] = ($cveBySwId[$swId] ?? 0) + 1;
                 }
             }
         }
@@ -89,14 +97,17 @@ final class SecurityCampaignService
             $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
             $dtKey = $norm['device_type_id'] !== '' ? 'dt:'.$norm['device_type_id'] : '';
             $platKey = $norm['platform'] !== '' ? 'plat:'.strtolower($norm['platform']) : '';
-            $target = ($dtKey !== '' && isset($preferredByKey[$dtKey])) ? $preferredByKey[$dtKey] : ($preferredByKey[$platKey] ?? '');
+            $targetMeta = ($dtKey !== '' && isset($preferredByKey[$dtKey])) ? $preferredByKey[$dtKey] : ($preferredByKey[$platKey] ?? null);
             $validSet = ($dtKey !== '' && isset($validSetByKey[$dtKey])) ? $validSetByKey[$dtKey] : ($validSetByKey[$platKey] ?? []);
-            if ($target === '' && $validSet === []) {
+            if ($targetMeta === null && $validSet === []) {
                 continue;
             }
 
+            $curSwId = trim((string) ($norm['software_version_id'] ?? ''));
             $curVer = trim((string) $norm['software_version']);
-            $isApproved = $curVer !== '' && (isset($validSet[strtolower($curVer)]) || ($target !== '' && DeviceMatcher::versionsMatch($target, $curVer)));
+            $targetId = $targetMeta['id'] ?? '';
+            $target = $targetMeta['version'] ?? '';
+            $isApproved = $curSwId !== '' && (isset($validSet[$curSwId]) || ($targetId !== '' && $curSwId === $targetId));
             $locId = (string) ($norm['location_id'] ?? '');
             $country = $locHierarchy[$locId]['country'] ?? '';
             $inMaint = strcasecmp((string) $norm['status'], 'Maintenance') === 0 || isset($maintSites[$norm['location']]);
@@ -113,7 +124,7 @@ final class SecurityCampaignService
                 'current_fw' => $curVer !== '' ? $curVer : 'Unknown',
                 'target_fw' => $target !== '' ? $target : '—',
                 'approved' => $isApproved,
-                'cve_count' => $curVer !== '' ? (int) ($cveByVer[strtolower($curVer)] ?? 0) : 0,
+                'cve_count' => $curSwId !== '' ? (int) ($cveBySwId[$curSwId] ?? 0) : 0,
             ];
         }
 
@@ -126,6 +137,7 @@ final class SecurityCampaignService
 
     /**
      * Risk-based CVE Exposure Prioritization (0-100 risk score).
+     * Returns only the sliced top-50 list for backwards compatibility; use `prioritizeCveExposureWithMeta()` for totals.
      *
      * @param list<array<string, mixed>>          $cves
      * @param list<array<string, mixed>>          $nbDevices
@@ -140,21 +152,53 @@ final class SecurityCampaignService
         array $validatedSw,
         array $locHierarchy,
         string $baseUrl,
-        callable $metaExtractor
+        callable $metaExtractor,
+        string $exploitedCustomField = ''
+    ): array {
+        return self::prioritizeCveExposureWithMeta(
+            $cves,
+            $nbDevices,
+            $validatedSw,
+            $locHierarchy,
+            $baseUrl,
+            $metaExtractor,
+            $exploitedCustomField
+        )['findings'];
+    }
+
+    /**
+     * Risk-based CVE Exposure Prioritization with real pre-slice totals and separate counts
+     * for unlinked CVEs and CVEs whose `affected_softwares` M2M field was omitted by Nautobot.
+     *
+     * @param list<array<string, mixed>>          $cves
+     * @param list<array<string, mixed>>          $nbDevices
+     * @param list<array<string, mixed>>          $validatedSw
+     * @param array<string, array<string,string>> $locHierarchy
+     * @param callable(array<string, mixed>, array<string, string>, string): array<string, mixed> $metaExtractor
+     * @return array{findings:list<array<string,mixed>>,total_findings:int,unlinked_cves:int,unknown_m2m_cves:int}
+     */
+    public static function prioritizeCveExposureWithMeta(
+        array $cves,
+        array $nbDevices,
+        array $validatedSw,
+        array $locHierarchy,
+        string $baseUrl,
+        callable $metaExtractor,
+        string $exploitedCustomField = ''
     ): array {
         if ($cves === []) {
-            return [];
+            return ['findings' => [], 'total_findings' => 0, 'unlinked_cves' => 0, 'unknown_m2m_cves' => 0];
         }
 
-        $devsBySw = [];
+        $devsBySwId = [];
         foreach ($nbDevices as $raw) {
             $norm = DeviceMatcher::normalizeDevice($raw, $baseUrl);
             $locId = (string) ($norm['location_id'] ?? '');
             $meta = $metaExtractor($norm, $locHierarchy[$locId] ?? [], '');
             $norm = array_merge($norm, $meta);
-            $sw = strtolower(trim((string) $norm['software_version']));
-            if ($sw !== '') {
-                $devsBySw[$sw][] = $norm;
+            $swId = trim((string) ($norm['software_version_id'] ?? ''));
+            if ($swId !== '') {
+                $devsBySwId[$swId][] = $norm;
             }
         }
 
@@ -169,38 +213,40 @@ final class SecurityCampaignService
             }
         }
 
+        $cfName = trim($exploitedCustomField);
         $findings = [];
+        $unlinkedCves = 0;
+        $unknownM2mCves = 0;
+
         foreach ($cves as $cve) {
+            if (! is_array($cve)) {
+                continue;
+            }
             $cveName = trim((string) ($cve['name'] ?? $cve['display'] ?? 'CVE'));
-            $cvss = is_numeric($cve['cvss'] ?? null) ? (float) $cve['cvss'] : 5.0;
-            $desc = strtolower(trim((string) ($cve['description'] ?? '').' '.(string) ($cve['comments'] ?? '')));
-            $knownExploited = str_contains($desc, 'kev') || str_contains($desc, 'exploited') || ! empty($cve['known_exploited']);
+            $cvss = is_numeric($cve['cvss'] ?? null) ? (float) $cve['cvss'] : null;
+            // Never guess exploitation from free-text descriptions; only honor an explicitly configured custom field.
+            $knownExploited = $cfName !== ''
+                && is_array($cve['custom_fields'] ?? null)
+                && ! empty($cve['custom_fields'][$cfName]);
             $fixAvailable = ! empty($cve['fix']) || ! empty($cve['fixed_software']);
 
+            if (! array_key_exists('affected_softwares', $cve)) {
+                $unknownM2mCves++;
+                continue;
+            }
+
             $affectedDevs = [];
-            foreach (is_array($cve['affected_softwares'] ?? null) ? $cve['affected_softwares'] : [] as $sw) {
-                $v = strtolower(trim((string) ($sw['version'] ?? $sw['display'] ?? '')));
-                if ($v !== '' && isset($devsBySw[$v])) {
-                    foreach ($devsBySw[$v] as $d) {
+            foreach (is_array($cve['affected_softwares']) ? $cve['affected_softwares'] : [] as $sw) {
+                $swId = trim((string) (is_array($sw) ? ($sw['id'] ?? '') : ''));
+                if ($swId !== '' && isset($devsBySwId[$swId])) {
+                    foreach ($devsBySwId[$swId] as $d) {
                         $affectedDevs[$d['id'] ?: $d['name']] = $d;
                     }
                 }
             }
 
             if ($affectedDevs === []) {
-                $scored = self::scoreCveRisk($cvss, $knownExploited, '', '', '', $fixAvailable);
-                $findings[] = [
-                    'cve' => $cveName,
-                    'cvss' => $cvss,
-                    'device' => 'Fleet advisory',
-                    'device_url' => '',
-                    'role' => '—',
-                    'environment' => '—',
-                    'score' => $scored['score'],
-                    'priority' => $scored['priority'],
-                    'factors' => $scored['factors'],
-                    'fix_available' => $fixAvailable,
-                ];
+                $unlinkedCves++;
                 continue;
             }
 
@@ -229,9 +275,16 @@ final class SecurityCampaignService
             }
         }
 
-        usort($findings, static fn (array $a, array $b): int => ($b['score'] <=> $a['score']) ?: ($b['cvss'] <=> $a['cvss']));
+        usort($findings, static fn (array $a, array $b): int => ($b['score'] <=> $a['score']) ?: (($b['cvss'] ?? -1.0) <=> ($a['cvss'] ?? -1.0)));
 
-        return array_slice($findings, 0, 50);
+        $totalFindings = count($findings);
+
+        return [
+            'findings' => array_slice($findings, 0, 50),
+            'total_findings' => $totalFindings,
+            'unlinked_cves' => $unlinkedCves,
+            'unknown_m2m_cves' => $unknownM2mCves,
+        ];
     }
 
     /**
@@ -240,15 +293,15 @@ final class SecurityCampaignService
      * @return array{score:int,priority:string,factors:list<string>}
      */
     public static function scoreCveRisk(
-        float $cvss,
+        ?float $cvss,
         bool $knownExploited,
         string $role,
         string $domain,
         string $environment,
         bool $fixAvailable
     ): array {
-        $score = (int) round(min(10.0, max(0.0, $cvss)) * 6.0);
-        $factors = ['CVSS '.number_format($cvss, 1)];
+        $score = $cvss !== null ? (int) round(min(10.0, max(0.0, $cvss)) * 6.0) : 0;
+        $factors = [$cvss !== null ? 'CVSS '.number_format($cvss, 1) : 'no score'];
 
         if ($knownExploited) {
             $score += 15;

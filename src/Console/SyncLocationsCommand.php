@@ -93,6 +93,11 @@ final class SyncLocationsCommand extends Command
 
             return self::FAILURE;
         }
+        if (count($devRes['items']) === 0) {
+            $this->error('Nautobot returned no devices. Check the token permissions. Nothing was changed.');
+
+            return self::FAILURE;
+        }
         if (! empty($devRes['truncated']) && ! $force) {
             $this->error("Safety abort: Nautobot device inventory was truncated ({$devRes['count']} total, fetched ".count($devRes['items']).'). Re-run with --force to override.');
 

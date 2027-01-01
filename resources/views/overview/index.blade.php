@@ -853,8 +853,12 @@
 
                 {{-- 3.8 Network Resilience & Single-Point-of-Failure (SPOF) Audit --}}
                 @if(count($resilienceAudit['findings'] ?? []) > 0)
+                    @php
+                        $resShown = count($resilienceAudit['findings'] ?? []);
+                        $resTotal = (int) ($resilienceAudit['total_findings'] ?? $resShown);
+                    @endphp
                     <div class="nb-card">
-                        <h4 class="nb-section-title"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit ({{ count($resilienceAudit['findings']) }} findings)</h4>
+                        <h4 class="nb-section-title"><i class="fa fa-shield"></i> Network Resilience &amp; SPOF Audit (@if($resTotal > $resShown)Showing {{ $resShown }} of {{ $resTotal }}@else{{ $resTotal }} findings @endif)</h4>
                         <div class="table-responsive">
                             <table class="table table-condensed" style="font-size:12px;margin:0">
                                 <thead><tr><th>SPOF Category</th><th>Target</th><th>Detail</th><th class="text-right">Severity</th></tr></thead>

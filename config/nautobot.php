@@ -92,4 +92,8 @@ return [
     // Explicit Nautobot Job UUID or name shown on non-compliant Golden Config banners.
     // Must also appear in `allowed_jobs`. Leave empty to hide the Golden Config remediation button.
     'golden_config_remediation_job' => (string) env('NAUTOBOT_GOLDEN_CONFIG_REMEDIATION_JOB', ''),
+
+    // Optional Nautobot CVE custom field name indicating a known exploited vulnerability (KEV).
+    // When empty, no CVE is marked as Known Exploited.
+    'cve_exploited_custom_field' => (string) env('NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD', ''),
 ];
