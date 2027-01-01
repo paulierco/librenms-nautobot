@@ -573,6 +573,8 @@
                             @if(!empty($isAdmin))
                                 <div id="nb-exc-form" hidden style="padding:8px;border:1px solid var(--nb-border);border-radius:6px;margin-bottom:8px;font-size:11px">
                                     <input type="hidden" id="nb-exc-id" value="">
+                                    <input type="hidden" id="nb-exc-target-type" value="">
+                                    <input type="hidden" id="nb-exc-target-id" value="">
                                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
                                         <input type="text" class="form-control input-sm" id="nb-exc-target" list="nb-exc-targets" placeholder="Site or Device (e.g. Lab-Switch-01)">
                                         <datalist id="nb-exc-targets">
@@ -723,7 +725,11 @@
                                                                     <td><code>{{ $qi['current'] }}</code></td>
                                                                     <td>{{ $qi['proposed'] }}</td>
                                                                     @if(!empty($isAdmin))
-                                                                        <td class="text-right"><button type="button" class="btn btn-default btn-xs" data-nb-accept-exc data-nb-accept-target="{{ $qi['device'] }}" data-nb-accept-cat="{{ $qb['key'] }}">Accept</button></td>
+                                                                        <td class="text-right">
+                                                                            @if($qb['key'] !== 'expiring_exception')
+                                                                                <button type="button" class="btn btn-default btn-xs" data-nb-accept-exc data-nb-accept-target="{{ $qi['device'] }}" data-nb-accept-target-type="{{ $qi['target_type'] ?? '' }}" data-nb-accept-target-id="{{ $qi['target_id'] ?? '' }}" data-nb-accept-cat="{{ $qb['key'] }}">Accept</button>
+                                                                            @endif
+                                                                        </td>
                                                                     @endif
                                                                 </tr>
                                                             @endforeach
@@ -1270,12 +1276,22 @@
             if (f) f.hidden = false;
             const idEl = document.getElementById('nb-exc-id');
             const tEl = document.getElementById('nb-exc-target');
+            const ttEl = document.getElementById('nb-exc-target-type');
+            const tiEl = document.getElementById('nb-exc-target-id');
             const cEl = document.getElementById('nb-exc-cat');
             if (idEl) idEl.value = '';
             if (tEl) tEl.value = accBtn.dataset.nbAcceptTarget || '';
+            if (ttEl) ttEl.value = accBtn.dataset.nbAcceptTargetType || '';
+            if (tiEl) tiEl.value = accBtn.dataset.nbAcceptTargetId || '';
             if (cEl && accBtn.dataset.nbAcceptCat) cEl.value = accBtn.dataset.nbAcceptCat;
             f?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
+    });
+    document.getElementById('nb-exc-target')?.addEventListener('input', () => {
+        const ttEl = document.getElementById('nb-exc-target-type');
+        const tiEl = document.getElementById('nb-exc-target-id');
+        if (ttEl) ttEl.value = '';
+        if (tiEl) tiEl.value = '';
     });
     document.getElementById('nb-exc-save')?.addEventListener('click', async () => {
         const target = (document.getElementById('nb-exc-target')?.value || '').trim();
@@ -1287,6 +1303,8 @@
             body: JSON.stringify({
                 id: (document.getElementById('nb-exc-id')?.value || '').trim(),
                 target,
+                target_type: (document.getElementById('nb-exc-target-type')?.value || '').trim(),
+                target_id: (document.getElementById('nb-exc-target-id')?.value || '').trim(),
                 category: (document.getElementById('nb-exc-cat')?.value || '').trim(),
                 reason,
                 expires_at: (document.getElementById('nb-exc-exp')?.value || '').trim(),

@@ -121,6 +121,7 @@ $m2 = $pluginRoot.'/database/migrations/2026_12_28_000002_import_legacy_json_sta
 $m3 = $pluginRoot.'/database/migrations/2026_12_30_000003_create_nautobot_issues_table.php';
 $m4 = $pluginRoot.'/database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php';
 $m5 = $pluginRoot.'/database/migrations/2027_01_01_000005_add_history_version_and_accepted_columns.php';
+$m6 = $pluginRoot.'/database/migrations/2027_01_01_000006_add_exception_target_columns.php';
 if (is_file($m1) && ! Schema::hasTable('nautobot_api_metrics')) {
     (require $m1)->up();
 }
@@ -132,6 +133,9 @@ if (is_file($m4)) {
 }
 if (is_file($m5)) {
     (require $m5)->up();
+}
+if (is_file($m6)) {
+    (require $m6)->up();
 }
 
 // Seed plugin row and users.
@@ -304,6 +308,7 @@ $nbInterfacesOverride = null;
 $nbGraphql500 = false;
 $nbCircuitTermOverrides = [];
 $nbCircuitOverrides = [];
+$nbFleetCircuitsOverride = null;
 $nbLocationsList = [
     ['id' => $d1LocUuid, 'name' => 'HQ', 'display' => 'HQ', 'latitude' => 46.1866, 'longitude' => 21.3123],
     ['id' => 'loc-2', 'name' => 'DC2', 'display' => 'DC2', 'latitude' => null, 'longitude' => null],
@@ -350,7 +355,7 @@ $nbDeviceB = [
 Http::fake(function (ClientRequest $req) use (
     &$writes, &$gcNonCompliant, &$nbStatusOverrides, &$nbLocationOverrides, &$nbOmitDevices, &$nbForceTruncated,
     &$nbStatus500, &$nbZeroDevices,
-    &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides,
+    &$nbInterfacesOverride, &$nbGraphql500, &$nbCircuitTermOverrides, &$nbCircuitOverrides, &$nbFleetCircuitsOverride,
     &$nbLocationsList, &$nbExtraDevices, &$nbDeviceByIdOverrides, &$nbVcPeersOverride,
     &$nbRedirectTarget, &$nbRedirectHits, &$nbNotesFail500, &$nbInterfacesByDevice,
     $nbUrl, $tinyPng,
@@ -486,6 +491,13 @@ Http::fake(function (ClientRequest $req) use (
         }
 
         return Http::response($nbDeviceA, 200);
+    }
+    if ($path === '/api/circuits/circuits/' && is_array($nbFleetCircuitsOverride)) {
+        return Http::response([
+            'count' => count($nbFleetCircuitsOverride),
+            'next' => null,
+            'results' => $nbFleetCircuitsOverride,
+        ], 200);
     }
     if ($path === "/api/dcim/devices/{$d2Uuid}/") {
         if ($method === 'PATCH') {
@@ -3831,6 +3843,235 @@ try {
         && array_key_exists('delta', $p7Jan) && $p7Jan['delta'] === null,
         'pr8f-7c: monthly score writes calc_version & measured_categories and marks calculated_differently with null delta',
         json_encode($p7Jan)
+    );
+
+    echo "\n=== PR #8 FINAL ROUND 2: Points 1-5 ===\n";
+
+    // Point 1: Stack members share management IP ($vcHasIp) and create ONE problem per stack when none has IP/rack.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $p1VcDevices = [
+        ['id' => 'vc-stk-1', 'name' => 'stk-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.90.0.1/24'], 'serial' => 'STKSN1', 'virtual_chassis' => ['id' => 'vc-ip-1', 'name' => 'stack-ip-ok']],
+        ['id' => 'vc-stk-2', 'name' => 'stk-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => ['name' => ''], 'primary_ip4' => null, 'serial' => 'STKSN2', 'virtual_chassis' => ['id' => 'vc-ip-1', 'name' => 'stack-ip-ok']],
+    ];
+    $p1Audit = NautobotDataService::buildFleetAudit($p1VcDevices, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $check(
+        ($p1Audit['missingIpDevices'] ?? null) === []
+        && ($p1Audit['missingRackDevices'] ?? null) === []
+        && ($p1Audit['quality']['management_ips'] ?? null) === 100
+        && ($p1Audit['quality']['rack_placement'] ?? null) === 100,
+        'pr8r2-1a: stack member without primary IP or rack inherits from sibling ($vcHasIp / $vcHasRack)',
+        'missingIp='.json_encode($p1Audit['missingIpDevices'] ?? []).' ipPct='.json_encode($p1Audit['quality']['management_ips'] ?? null)
+    );
+    $p1NoIpVc = [
+        ['id' => 'vc-noip-1', 'name' => 'noip-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'NOIP1', 'virtual_chassis' => ['id' => 'vc-empty-1', 'name' => 'stack-empty']],
+        ['id' => 'vc-noip-2', 'name' => 'noip-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'StackSite'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'NOIP2', 'virtual_chassis' => ['id' => 'vc-empty-1', 'name' => 'stack-empty']],
+    ];
+    $p1NoIpAudit = NautobotDataService::buildFleetAudit($p1NoIpVc, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $check(
+        count($p1NoIpAudit['missingIpDevices'] ?? []) === 1
+        && count($p1NoIpAudit['missingRackDevices'] ?? []) === 1,
+        'pr8r2-1b: stack with no IP and no rack reports ONE problem per stack, not one per member',
+        'ipCnt='.count($p1NoIpAudit['missingIpDevices'] ?? []).' rackCnt='.count($p1NoIpAudit['missingRackDevices'] ?? [])
+    );
+
+    // Point 2: Redundant uplinks via loadFleetUncached() with 4 sites.
+    $p2Sw1 = new Device();
+    $p2Sw1->hostname = 'sw-site-a-01.example.com';
+    $p2Sw1->sysName = 'sw-site-a-01';
+    $p2Sw1->os = 'iosxe';
+    $p2Sw1->serial = 'P2SN1';
+    $p2Sw1->save();
+    $p2Sw2 = new Device();
+    $p2Sw2->hostname = 'sw-site-a-peer.example.com';
+    $p2Sw2->sysName = 'sw-site-a-peer';
+    $p2Sw2->os = 'iosxe';
+    $p2Sw2->serial = 'P2SN2';
+    $p2Sw2->save();
+    $pr1CreatedDeviceIds[] = $p2Sw1->device_id;
+    $pr1CreatedDeviceIds[] = $p2Sw2->device_id;
+    $p2Port = new Port();
+    $p2Port->device_id = $p2Sw1->device_id;
+    $p2Port->ifName = 'Gi1/0/1';
+    $p2Port->ifDescr = 'Uplink';
+    $p2Port->ifIndex = 1;
+    $p2Port->save();
+    $p2Link = new Link();
+    $p2Link->local_device_id = $p2Sw1->device_id;
+    $p2Link->local_port_id = $p2Port->port_id;
+    $p2Link->remote_device_id = $p2Sw2->device_id;
+    $p2Link->remote_hostname = $p2Sw2->hostname;
+    $p2Link->remote_port = 'Gi1/0/1';
+    $p2Link->protocol = 'lldp';
+    $p2Link->active = 1;
+    $p2Link->save();
+    $nbExtraDevices = [
+        ['id' => 'p2-dev-s1', 'name' => 'sw-one-ckt', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteOneCkt'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.1.1/24'], 'serial' => 'S1SN'],
+        ['id' => 'p2-dev-s2', 'name' => 'sw-two-ckt-ok', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteTwoOk'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.2.1/24'], 'serial' => 'S2SN'],
+        ['id' => 'p2-dev-s3', 'name' => 'sw-site-a-01.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteTwoSpof'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.3.1/24'], 'serial' => 'P2SN1'],
+        ['id' => 'p2-dev-s4', 'name' => 'sw-no-ckt', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteNoCkt'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.91.4.1/24'], 'serial' => 'S4SN'],
+    ];
+    $nbFleetCircuitsOverride = [
+        ['id' => 'ckt-1', 'cid' => 'CID-1', 'provider' => ['name' => 'ISP1'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteOneCkt']]],
+        ['id' => 'ckt-2', 'cid' => 'CID-2', 'provider' => ['name' => 'ISP1'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoOk']]],
+        ['id' => 'ckt-3', 'cid' => 'CID-3', 'provider' => ['name' => 'ISP2'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoOk']]],
+        ['id' => 'ckt-4', 'cid' => 'CID-4', 'provider' => ['name' => 'ISP1'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoSpof']]],
+        ['id' => 'ckt-5', 'cid' => 'CID-5', 'provider' => ['name' => 'ISP2'], 'status' => ['name' => 'Active'], 'termination_a' => ['location' => ['name' => 'SiteTwoSpof']]],
+    ];
+    Cache::flush();
+    $p2Fleet = app(NautobotDataService::class)->fleetOverview(true);
+    $p2Ready = [];
+    foreach ($p2Fleet['audit']['siteReadiness'] ?? [] as $sr) {
+        $p2Ready[$sr['site']] = $sr['checks']['redundant_uplinks']['state'] ?? 'missing';
+    }
+    $check(
+        ($p2Ready['SiteOneCkt'] ?? '') === 'failed'
+        && ($p2Ready['SiteTwoOk'] ?? '') === 'passed'
+        && ($p2Ready['SiteTwoSpof'] ?? '') === 'failed'
+        && ($p2Ready['SiteNoCkt'] ?? '') === 'not_measured',
+        'pr8r2-2: loadFleetUncached() redundant_uplinks matches all 4 sites (1ckt=failed, 2ckt-ok=passed, 2ckt+spof=failed, 0ckt=not_measured)',
+        json_encode($p2Ready)
+    );
+    $nbFleetCircuitsOverride = null;
+    $nbExtraDevices = [];
+    DB::table('links')->where('local_device_id', $p2Sw1->device_id)->delete();
+
+    // Point 3a: Short name exception hides the problem for full hostname device.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'p3a-uuid-1', 'name' => 'sw-core-01.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.92.0.1/24'], 'serial' => 'P3ASN1'],
+    ];
+    Cache::flush();
+    $p3aRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'sw-core-01',
+        'category' => 'rack_missing',
+        'reason' => 'Short name test',
+    ]), $admin);
+    $p3aAudit = NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $p3aRes->getStatusCode() === 200
+        && (int) ($p3aAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r2-3a: short name exception "sw-core-01" hides problem for "sw-core-01.example.com"',
+        "status={$p3aRes->getStatusCode()} suppressed=".($p3aAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3d: Rename device after accepting exception — still hidden by stored target_id!
+    $p3dRenamed = [
+        ['id' => 'p3a-uuid-1', 'name' => 'sw-core-01-renamed.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.92.0.1/24'], 'serial' => 'P3ASN1'],
+    ];
+    $p3dAudit = NautobotDataService::buildFleetAudit($p3dRenamed, [], $nbUrl);
+    $check(
+        (int) ($p3dAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r2-3d: accepted exception stays hidden after device rename via stored target_id',
+        'suppressed='.($p3dAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3b: Stack monitoring_gap exception accepted by stack name "stack-cluj".
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'cluj-1', 'name' => 'cluj-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'Cluj'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.93.0.1/24'], 'serial' => 'CLJ1', 'virtual_chassis' => ['id' => 'vc-cluj-1', 'name' => 'stack-cluj']],
+        ['id' => 'cluj-2', 'name' => 'cluj-sw-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'Cluj'], 'rack' => ['name' => 'R1'], 'primary_ip4' => null, 'serial' => 'CLJ2', 'virtual_chassis' => ['id' => 'vc-cluj-1', 'name' => 'stack-cluj']],
+    ];
+    Cache::flush();
+    $p3bRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'stack-cluj',
+        'category' => 'monitoring_gap',
+        'reason' => 'Lab stack',
+    ]), $admin);
+    $p3bAudit = NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $p3bRes->getStatusCode() === 200
+        && (int) ($p3bAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 1,
+        'pr8r2-3b: stack monitoring_gap accepted by stack name "stack-cluj" returns 200 and hides 1',
+        "status={$p3bRes->getStatusCode()} suppressed=".($p3bAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3e: Ambiguous short name returns 422 "More than one device has this name. Use the full name."
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'amb-1', 'name' => 'sw-dup.site-a.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.94.0.1/24'], 'serial' => 'AMBSN1'],
+        ['id' => 'amb-2', 'name' => 'sw-dup.site-b.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'DC2'], 'rack' => null, 'primary_ip4' => ['address' => '10.94.0.2/24'], 'serial' => 'AMBSN2'],
+    ];
+    Cache::flush();
+    $p3eRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'sw-dup',
+        'category' => 'rack_missing',
+        'reason' => 'Ambiguous short name test',
+    ]), $admin);
+    $p3eBody = json_decode((string) $p3eRes->getContent(), true);
+    $check(
+        $p3eRes->getStatusCode() === 422 && str_contains((string) ($p3eBody['message'] ?? ''), 'More than one device has this name'),
+        'pr8r2-3e: ambiguous short name returns 422 "More than one device has this name. Use the full name."',
+        "status={$p3eRes->getStatusCode()} msg=".json_encode($p3eBody['message'] ?? '')
+    );
+
+    // Point 3f: Site exception hides rack and IP problems for all devices of that site.
+    DB::table('nautobot_doc_exceptions')->delete();
+    $nbExtraDevices = [
+        ['id' => 'p3f-1', 'name' => 'p3f-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteF'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'P3FSN1'],
+        ['id' => 'p3f-2', 'name' => 'p3f-sw-2', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'SiteF'], 'rack' => null, 'primary_ip4' => null, 'serial' => 'P3FSN2'],
+    ];
+    Cache::flush();
+    $p3fRack = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'SiteF',
+        'category' => 'rack_missing',
+        'reason' => 'Site-wide rack exception',
+    ]), $admin);
+    $p3fIp = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'SiteF',
+        'category' => 'ip_missing',
+        'reason' => 'Site-wide IP exception',
+    ]), $admin);
+    $p3fAudit = NautobotDataService::buildFleetAudit($nbExtraDevices, [], $nbUrl);
+    $check(
+        $p3fRack->getStatusCode() === 200
+        && $p3fIp->getStatusCode() === 200
+        && (int) ($p3fAudit['reconciliationQueue']['suppressed_count'] ?? 0) === 4,
+        'pr8r2-3f: site exceptions hide rack and IP problems for all devices in that site',
+        'suppressed='.($p3fAudit['reconciliationQueue']['suppressed_count'] ?? 0)
+    );
+
+    // Point 3g: overview template must not render Accept button for expiring_exception.
+    $ovTpl = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+    $check(
+        str_contains($ovTpl, "expiring_exception") && str_contains($ovTpl, "!== 'expiring_exception'"),
+        'pr8r2-3g: Accept button is hidden for expiring_exception in overview template'
+    );
+    $nbExtraDevices = [];
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // Point 4: Matched device with missing serial AND missing rack counts as 1 device, not 2.
+    $p4Lnms = new Device();
+    $p4Lnms->hostname = 'p4-dev.example.com';
+    $p4Lnms->sysName = 'p4-dev';
+    $p4Lnms->os = 'iosxe';
+    $p4Lnms->serial = '';
+    $p4Lnms->save();
+    $pr1CreatedDeviceIds[] = $p4Lnms->device_id;
+    $p4Nb = [
+        ['id' => 'p4-nb-uuid', 'name' => 'p4-dev.example.com', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'HQ'], 'rack' => null, 'primary_ip4' => ['address' => '10.95.0.1/24'], 'serial' => ''],
+    ];
+    $p4Audit = NautobotDataService::buildFleetAudit($p4Nb, [$p4Lnms], $nbUrl, ['exceptions' => ['all' => []]]);
+    $check(
+        (int) ($p4Audit['reconciliationQueue']['device_count'] ?? 0) === 1,
+        'pr8r2-4: matched device with missing serial + missing rack counts as 1 distinct device',
+        'device_count='.($p4Audit['reconciliationQueue']['device_count'] ?? -1)
+    );
+
+    // Point 5: Patch panel without IP excluded from IP & rack denominator -> 100% score when 0 open problems.
+    $p5Nb = [
+        ['id' => 'p5-sw', 'name' => 'p5-sw-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch'], 'location' => ['name' => 'P5Site'], 'rack' => ['name' => 'R1'], 'primary_ip4' => ['address' => '10.96.0.1/24'], 'serial' => 'P5SN1'],
+        ['id' => 'p5-pp', 'name' => 'p5-pp-1', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Patch Panel'], 'location' => ['name' => 'P5Site'], 'rack' => null, 'primary_ip4' => null, 'serial' => ''],
+    ];
+    $p5Audit = NautobotDataService::buildFleetAudit($p5Nb, [], $nbUrl, ['exceptions' => ['all' => []]]);
+    $p5Site = $p5Audit['siteScores'][0] ?? [];
+    $check(
+        ($p5Audit['missingIpDevices'] ?? null) === []
+        && ($p5Audit['quality']['management_ips'] ?? null) === 100
+        && ($p5Audit['quality']['rack_placement'] ?? null) === 100
+        && ($p5Site['ip_pct'] ?? null) === 100
+        && ($p5Site['rack_pct'] ?? null) === 100,
+        'pr8r2-5: patch panel without IP/rack excluded from fleet and site denominators (score = 100%)',
+        'ip='.$p5Audit['quality']['management_ips'].' rack='.$p5Audit['quality']['rack_placement'].' site='.json_encode($p5Site)
     );
 } finally {
     $nbExtraDevices = [];

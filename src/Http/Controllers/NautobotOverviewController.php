@@ -195,51 +195,126 @@ final class NautobotOverviewController
             return response()->json(['ok' => false, 'message' => 'Unknown exception category. Please select a valid problem type from the list.'], 422);
         }
 
-        // Validate target against Nautobot sites, Nautobot devices, and LibreNMS devices.
+        // Validate target against Nautobot sites, stacks, Nautobot devices, and LibreNMS devices.
         $fleet = $service->fleetOverview(false);
         if (empty($fleet['connected'])) {
             return response()->json(['ok' => false, 'message' => 'Cannot validate target: Nautobot fleet data is unavailable.'], 503);
         }
         $targetLow = strtolower($target);
-        $matched = false;
-        foreach (is_array($fleet['filterOptions']['locations'] ?? null) ? $fleet['filterOptions']['locations'] : [] as $locName) {
-            if (strtolower(trim((string) $locName)) === $targetLow) {
-                $matched = true;
-                break;
-            }
-        }
-        if (! $matched) {
-            foreach (is_array($fleet['audit']['siteScores'] ?? null) ? $fleet['audit']['siteScores'] : [] as $ss) {
-                if (strtolower(trim((string) ($ss['site'] ?? ''))) === $targetLow) {
-                    $matched = true;
-                    break;
+        $explicitType = strtolower(trim((string) $request->input('target_type', '')));
+        $explicitId = trim((string) $request->input('target_id', ''));
+
+        $resolvedType = '';
+        $resolvedId = '';
+        $resolvedName = $target;
+
+        if ($explicitType !== '' && $explicitId !== '' && in_array($explicitType, ['site', 'stack', 'nautobot_device', 'librenms_device'], true)) {
+            $resolvedType = $explicitType;
+            $resolvedId = $explicitId;
+        } else {
+            // 1. Sites (exact name match)
+            $siteMatches = [];
+            foreach (is_array($fleet['filterOptions']['locations'] ?? null) ? $fleet['filterOptions']['locations'] : [] as $locName) {
+                $ln = trim((string) $locName);
+                if ($ln !== '' && strtolower($ln) === $targetLow) {
+                    $siteMatches[strtolower($ln)] = ['type' => 'site', 'id' => strtolower($ln), 'name' => $ln];
                 }
             }
-        }
-        if (! $matched) {
+            if ($siteMatches === []) {
+                foreach (is_array($fleet['audit']['siteScores'] ?? null) ? $fleet['audit']['siteScores'] : [] as $ss) {
+                    $sn = trim((string) ($ss['site'] ?? ''));
+                    if ($sn !== '' && strtolower($sn) === $targetLow) {
+                        $siteMatches[strtolower($sn)] = ['type' => 'site', 'id' => strtolower($sn), 'name' => $sn];
+                    }
+                }
+            }
+
+            // 2. Virtual chassis / stacks (exact name match)
+            $stackMatches = [];
             foreach (is_array($fleet['devices'] ?? null) ? $fleet['devices'] : [] as $nbd) {
-                $n = strtolower(trim((string) ($nbd['name'] ?? '')));
-                $short = str_contains($n, '.') ? explode('.', $n, 2)[0] : $n;
-                if ($n === $targetLow || ($short !== '' && $short === $targetLow)) {
-                    $matched = true;
-                    break;
+                $vcId = trim((string) ($nbd['virtual_chassis_id'] ?? ''));
+                $vcName = trim((string) ($nbd['virtual_chassis_name'] ?? ''));
+                if ($vcId !== '' && $vcName !== '' && strtolower($vcName) === $targetLow) {
+                    $stackMatches[$vcId] = ['type' => 'stack', 'id' => $vcId, 'name' => $vcName];
                 }
             }
-        }
-        if (! $matched && class_exists(Device::class)) {
-            $exact = Device::query()->where('hostname', $target)->orWhere('sysName', $target)->count();
-            if ($exact === 1) {
-                $matched = true;
+            foreach (is_array($fleet['audit']['monitoringGaps'] ?? null) ? $fleet['audit']['monitoringGaps'] : [] as $gap) {
+                $vcId = trim((string) ($gap['virtual_chassis_id'] ?? ''));
+                $gapName = trim((string) ($gap['name'] ?? ''));
+                if ($vcId !== '' && $gapName !== '' && strtolower($gapName) === $targetLow) {
+                    $stackMatches[$vcId] = ['type' => 'stack', 'id' => $vcId, 'name' => $gapName];
+                }
+            }
+
+            // 3. Nautobot devices (exact matches separate from short-name matches)
+            $nbExact = [];
+            $nbShort = [];
+            foreach (is_array($fleet['devices'] ?? null) ? $fleet['devices'] : [] as $nbd) {
+                $id = trim((string) ($nbd['id'] ?? ''));
+                $name = trim((string) ($nbd['name'] ?? ''));
+                if ($id === '' || $name === '') {
+                    continue;
+                }
+                $nLow = strtolower($name);
+                $short = str_contains($nLow, '.') ? explode('.', $nLow, 2)[0] : $nLow;
+                if ($nLow === $targetLow) {
+                    $nbExact[$id] = ['type' => 'nautobot_device', 'id' => $id, 'name' => $name];
+                } elseif ($short !== '' && $short === $targetLow) {
+                    $nbShort[$id] = ['type' => 'nautobot_device', 'id' => $id, 'name' => $name];
+                }
+            }
+
+            // 4. LibreNMS devices (when no Nautobot site/stack/device match exists)
+            $lnmsExact = [];
+            $lnmsShort = [];
+            if ($siteMatches === [] && $stackMatches === [] && $nbExact === [] && $nbShort === [] && class_exists(Device::class)) {
+                $likeTarget = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $target);
+                $rows = Device::query()
+                    ->whereRaw('LOWER(hostname) = ?', [$targetLow])
+                    ->orWhereRaw('LOWER(sysName) = ?', [$targetLow])
+                    ->get(['device_id', 'hostname', 'sysName']);
+                foreach ($rows as $ld) {
+                    $lid = (string) ((int) $ld->device_id);
+                    $lnmsExact[$lid] = ['type' => 'librenms_device', 'id' => $lid, 'name' => (string) $ld->hostname];
+                }
+                if ($lnmsExact === []) {
+                    $shortRows = Device::query()
+                        ->whereRaw("LOWER(hostname) LIKE ? ESCAPE '\\'", [strtolower($likeTarget).'.%'])
+                        ->get(['device_id', 'hostname', 'sysName']);
+                    foreach ($shortRows as $ld) {
+                        $lid = (string) ((int) $ld->device_id);
+                        $lnmsShort[$lid] = ['type' => 'librenms_device', 'id' => $lid, 'name' => (string) $ld->hostname];
+                    }
+                }
+            }
+
+            $pick = $siteMatches !== [] ? $siteMatches
+                : ($stackMatches !== [] ? $stackMatches
+                : ($nbExact !== [] ? $nbExact
+                : ($nbShort !== [] ? $nbShort
+                : ($lnmsExact !== [] ? $lnmsExact : $lnmsShort))));
+
+            if (count($pick) > 1) {
+                return response()->json(['ok' => false, 'message' => 'More than one device has this name. Use the full name.'], 422);
+            }
+            if (count($pick) === 1) {
+                $only = array_values($pick)[0];
+                $resolvedType = $only['type'];
+                $resolvedId = $only['id'];
+                $resolvedName = $only['name'];
             }
         }
-        if (! $matched) {
+
+        if ($resolvedType === '' || $resolvedId === '') {
             return response()->json(['ok' => false, 'message' => 'No device or site with this name.'], 422);
         }
 
         try {
             $entry = DocumentationScoreStore::addException([
                 'id' => trim((string) $request->input('id', '')),
-                'target' => $target,
+                'target' => $resolvedName,
+                'target_type' => $resolvedType,
+                'target_id' => $resolvedId,
                 'category' => $catKey,
                 'reason' => $reason,
                 'owner' => trim((string) $request->input('owner', '')) ?: (string) ($request->user()->username ?? 'admin'),

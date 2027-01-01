@@ -243,9 +243,13 @@ final class DocumentationScoreStore
     {
         $existingId = trim((string) ($input['id'] ?? ''));
         $id = $existingId !== '' ? $existingId : ('exc-'.substr(md5(uniqid('', true)), 0, 8));
+        $targetType = trim((string) ($input['target_type'] ?? ''));
+        $targetId = trim((string) ($input['target_id'] ?? ''));
         $entry = [
             'id' => $id,
             'target' => trim((string) ($input['target'] ?? '')),
+            'target_type' => $targetType !== '' ? $targetType : null,
+            'target_id' => $targetId !== '' ? $targetId : null,
             'category' => trim((string) ($input['category'] ?? 'General')),
             'reason' => trim((string) ($input['reason'] ?? '')),
             'owner' => trim((string) ($input['owner'] ?? '')),
@@ -263,8 +267,17 @@ final class DocumentationScoreStore
                 'expires_at' => $entry['expires_at'] !== '' ? mb_substr($entry['expires_at'], 0, 32, 'UTF-8') : null,
                 'created_at' => $entry['created_at'],
             ];
+            $updateCols = ['target', 'category', 'reason', 'owner', 'expires_at'];
+            if (StateTableHelper::hasColumn(self::EXCEPTIONS_TABLE, 'target_type')) {
+                $row['target_type'] = $entry['target_type'] !== null ? mb_substr($entry['target_type'], 0, 32, 'UTF-8') : null;
+                $updateCols[] = 'target_type';
+            }
+            if (StateTableHelper::hasColumn(self::EXCEPTIONS_TABLE, 'target_id')) {
+                $row['target_id'] = $entry['target_id'] !== null ? mb_substr($entry['target_id'], 0, 191, 'UTF-8') : null;
+                $updateCols[] = 'target_id';
+            }
             if ($existingId !== '') {
-                DB::table(self::EXCEPTIONS_TABLE)->upsert([$row], ['id'], ['target', 'category', 'reason', 'owner', 'expires_at']);
+                DB::table(self::EXCEPTIONS_TABLE)->upsert([$row], ['id'], $updateCols);
             } else {
                 DB::table(self::EXCEPTIONS_TABLE)->insert($row);
             }
@@ -359,11 +372,17 @@ final class DocumentationScoreStore
 
     /**
      * Check whether an active/expiring exception strictly matches a queue item's category and target.
+     * Matches by stored target_type + target_id first; falls back to name only for legacy rows without an ID.
      *
      * @param array<string, mixed> $exception
      */
-    public static function exceptionMatchesItem(array $exception, string $category, string $target): bool
-    {
+    public static function exceptionMatchesItem(
+        array $exception,
+        string $category,
+        string $target,
+        ?string $targetType = null,
+        ?string $targetId = null
+    ): bool {
         $status = strtolower(trim((string) ($exception['status'] ?? 'active')));
         if ($status === 'expired') {
             return false;
@@ -374,13 +393,31 @@ final class DocumentationScoreStore
         if (! is_string($exCat) || trim($exCat) === '') {
             return false;
         }
+        if (strtolower(trim($exCat)) !== strtolower(trim($category))) {
+            return false;
+        }
+
+        $exType = strtolower(trim((string) ($exception['target_type'] ?? '')));
+        $exId = trim((string) ($exception['target_id'] ?? ''));
+        if ($exType !== '' && $exId !== '') {
+            $itemType = strtolower(trim((string) ($targetType ?? '')));
+            $itemId = trim((string) ($targetId ?? ''));
+            if ($itemType === '' || $itemId === '') {
+                return false;
+            }
+            if ($exType === 'site' && $itemType === 'site') {
+                return strtolower($exId) === strtolower($itemId);
+            }
+
+            return $exType === $itemType && $exId === $itemId;
+        }
+
         $exTarget = strtolower(trim((string) ($exception['target'] ?? '')));
         if ($exTarget === '') {
             return false;
         }
 
-        return strtolower(trim($exCat)) === strtolower(trim($category))
-            && $exTarget === strtolower(trim($target));
+        return $exTarget === strtolower(trim($target));
     }
 
     /**
@@ -397,6 +434,8 @@ final class DocumentationScoreStore
                     $raw[] = [
                         'id' => (string) $r->id,
                         'target' => (string) $r->target,
+                        'target_type' => property_exists($r, 'target_type') ? ($r->target_type !== null ? (string) $r->target_type : null) : null,
+                        'target_id' => property_exists($r, 'target_id') ? ($r->target_id !== null ? (string) $r->target_id : null) : null,
                         'category' => (string) $r->category,
                         'reason' => (string) $r->reason,
                         'owner' => (string) $r->owner,

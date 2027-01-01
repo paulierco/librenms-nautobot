@@ -6365,12 +6365,16 @@ GQL;
         }
 
         $matchedCount = 0;
+        $matchedSiteByDeviceId = [];
         foreach ($grouped['unique'] as $devId => $entry) {
             $nb = $entry['nb'];
             $ld = $entry['device'];
             $matchedLnmsIds[$devId] = true;
             $nbKey = $nb['id'] !== '' ? $nb['id'] : strtolower($nb['name']);
             $matchedNbIds[$nbKey] = true;
+            if ((int) $devId > 0 && trim((string) ($nb['location'] ?? '')) !== '') {
+                $matchedSiteByDeviceId[(int) $devId] = trim((string) $nb['location']);
+            }
             $matchedCount++;
 
             $drifts = DeviceMatcher::detectDrift($nb, $ld, null, $dupSerials);
@@ -6379,6 +6383,8 @@ GQL;
                 $issueTypes = array_values(array_unique(array_map(static fn (array $d): string => (string) ($d['category'] ?? 'drift'), $drifts)));
                 $driftDevices[] = [
                     'device_id' => $devId,
+                    'nautobot_id' => (string) ($nb['id'] ?? ''),
+                    'virtual_chassis_id' => (string) ($nb['virtual_chassis_id'] ?? ''),
                     'hostname' => (string) ($ld->hostname ?? ''),
                     'nautobot_name' => $nb['name'],
                     'ui_url' => $nb['ui_url'],
@@ -6454,25 +6460,31 @@ GQL;
             'vendors' => [], 'models' => [], 'responsibles' => [], 'domains' => [], 'environments' => [],
         ];
 
-        // Pre-load accepted exceptions & stack rack ownership before per-device scoring (Points 7a & 8).
+        // Pre-load accepted exceptions & stack rack/IP ownership before per-device scoring (Points 1, 3c, 5, 7a, 8).
         $exceptionsData = isset($context['exceptions']) && is_array($context['exceptions'])
             ? $context['exceptions']
             : DocumentationScoreStore::listExceptions();
         $excAllList = is_array($exceptionsData['all'] ?? null) ? $exceptionsData['all'] : [];
         $vcHasRack = [];
+        $vcHasIp = [];
         foreach ($nbAll as $nb) {
             $vcId = (string) ($nb['virtual_chassis_id'] ?? '');
-            if ($vcId !== '' && trim((string) $nb['rack']) !== '') {
-                $vcHasRack[$vcId] = true;
+            if ($vcId !== '') {
+                if (trim((string) $nb['rack']) !== '') {
+                    $vcHasRack[$vcId] = true;
+                }
+                if (trim((string) $nb['primary_ip_clean']) !== '') {
+                    $vcHasIp[$vcId] = true;
+                }
             }
         }
-        $isAccepted = static function (string $catKey, string $devName, string $siteName) use ($excAllList): bool {
+        $isAccepted = static function (string $catKey, string $devName, string $siteName, string $targetType = '', string $targetId = '') use ($excAllList): bool {
             foreach ($excAllList as $ex) {
                 if (! is_array($ex)) {
                     continue;
                 }
-                if (DocumentationScoreStore::exceptionMatchesItem($ex, $catKey, $devName)
-                    || ($siteName !== '' && in_array($catKey, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $catKey, $siteName))) {
+                if (DocumentationScoreStore::exceptionMatchesItem($ex, $catKey, $devName, $targetType !== '' ? $targetType : null, $targetId !== '' ? $targetId : null)
+                    || ($siteName !== '' && in_array($catKey, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $catKey, $siteName, 'site', strtolower($siteName)))) {
                     return true;
                 }
             }
@@ -6490,10 +6502,13 @@ GQL;
         ];
         $missingRackDevices = [];
         $missingIpDevices = [];
+        $reportedMissingRackVcIds = [];
+        $reportedMissingIpVcIds = [];
 
         foreach ($nbAll as $nb) {
             $nbKey = $nb['id'] !== '' ? $nb['id'] : strtolower($nb['name']);
             $vcId = (string) ($nb['virtual_chassis_id'] ?? '');
+            $vcName = trim((string) ($nb['virtual_chassis_name'] ?? ''));
             $isDirectlyMatched = isset($matchedNbIds[$nbKey]);
             $isAmbiguous = isset($ambiguousNbIds[$nbKey]) || ($vcId !== '' && isset($ambiguousVcIds[$vcId]));
             $isCoveredByStack = ! $isDirectlyMatched && $vcId !== '' && isset($coveredVcIds[$vcId]);
@@ -6504,17 +6519,24 @@ GQL;
 
             $isActive = strcasecmp((string) $nb['status'], 'Active') === 0;
             $isPassive = self::isPassiveRole((string) $nb['role']);
+            $isScoreEligible = $isActive && ! $isPassive;
             $devSite = $nb['location'] !== '' ? $nb['location'] : 'Unassigned';
 
             $hasSerial = trim((string) $nb['serial']) !== '';
-            $hasIp = trim((string) $nb['primary_ip_clean']) !== '';
+            $hasIp = trim((string) $nb['primary_ip_clean']) !== '' || ($vcId !== '' && isset($vcHasIp[$vcId]));
             $hasRack = trim((string) $nb['rack']) !== '' || ($vcId !== '' && isset($vcHasRack[$vcId]));
             $hasPlatSw = trim((string) $nb['platform']) !== '' || trim((string) $nb['software_version']) !== '';
             $hasLife = ! empty($nb['has_lifecycle']);
 
-            $accSerial = ! $hasSerial && $isAccepted('serial_missing_in_nautobot', (string) $nb['name'], $devSite);
-            $accIp = ! $hasIp && $isAccepted('ip_missing', (string) $nb['name'], $devSite);
-            $accRack = ! $hasRack && $isAccepted('rack_missing', (string) $nb['name'], $devSite);
+            $devTargetType = $vcId !== '' ? 'stack' : 'nautobot_device';
+            $devTargetId = $vcId !== '' ? $vcId : (string) $nb['id'];
+            $devTargetName = $vcId !== '' && $vcName !== '' ? $vcName : (string) $nb['name'];
+
+            $accSerial = ! $hasSerial && $isAccepted('serial_missing_in_nautobot', (string) $nb['name'], $devSite, 'nautobot_device', (string) $nb['id']);
+            $accIp = ! $hasIp && ($isAccepted('ip_missing', $devTargetName, $devSite, $devTargetType, $devTargetId)
+                || ($vcId !== '' && $isAccepted('ip_missing', (string) $nb['name'], $devSite, 'nautobot_device', (string) $nb['id'])));
+            $accRack = ! $hasRack && ($isAccepted('rack_missing', $devTargetName, $devSite, $devTargetType, $devTargetId)
+                || ($vcId !== '' && $isAccepted('rack_missing', (string) $nb['name'], $devSite, 'nautobot_device', (string) $nb['id'])));
 
             if ($accSerial) {
                 $acceptedByCategory['device_identity']++;
@@ -6522,41 +6544,61 @@ GQL;
                 $serialDen++;
                 if ($hasSerial) { $withSerial++; }
             }
-            if ($accIp) {
-                $acceptedByCategory['management_addressing']++;
-            } else {
-                $ipDen++;
-                if ($hasIp) { $withIp++; }
-            }
-            if ($accRack) {
-                $acceptedByCategory['rack_placement']++;
-            } else {
-                $rackDen++;
-                if ($hasRack) { $withRack++; }
+            if ($isScoreEligible) {
+                if ($accIp) {
+                    $acceptedByCategory['management_addressing']++;
+                } else {
+                    $ipDen++;
+                    if ($hasIp) { $withIp++; }
+                }
+                if ($accRack) {
+                    $acceptedByCategory['rack_placement']++;
+                } else {
+                    $rackDen++;
+                    if ($hasRack) { $withRack++; }
+                }
             }
             if ($hasPlatSw) { $withPlatformSw++; }
             if ($hasLife) { $withLifecycle++; }
 
-            if ($isActive && ! $isPassive) {
+            if ($isScoreEligible) {
                 if (! $hasRack) {
-                    $missingRackDevices[] = [
-                        'id' => (string) $nb['id'],
-                        'name' => (string) $nb['name'],
-                        'location' => (string) $nb['location'],
-                        'region' => (string) $nb['region'],
-                        'responsible' => (string) $nb['responsible'],
-                        'ui_url' => (string) $nb['ui_url'],
-                    ];
+                    if ($vcId !== '' && isset($reportedMissingRackVcIds[$vcId])) {
+                        // One problem per stack when no member has a rack.
+                    } else {
+                        if ($vcId !== '') {
+                            $reportedMissingRackVcIds[$vcId] = true;
+                        }
+                        $missingRackDevices[] = [
+                            'id' => $vcId !== '' ? $vcId : (string) $nb['id'],
+                            'name' => $vcId !== '' && $vcName !== '' ? $vcName : (string) $nb['name'],
+                            'target_type' => $vcId !== '' ? 'stack' : 'nautobot_device',
+                            'target_id' => $vcId !== '' ? $vcId : (string) $nb['id'],
+                            'location' => (string) $nb['location'],
+                            'region' => (string) $nb['region'],
+                            'responsible' => (string) $nb['responsible'],
+                            'ui_url' => (string) $nb['ui_url'],
+                        ];
+                    }
                 }
                 if (! $hasIp) {
-                    $missingIpDevices[] = [
-                        'id' => (string) $nb['id'],
-                        'name' => (string) $nb['name'],
-                        'location' => (string) $nb['location'],
-                        'region' => (string) $nb['region'],
-                        'responsible' => (string) $nb['responsible'],
-                        'ui_url' => (string) $nb['ui_url'],
-                    ];
+                    if ($vcId !== '' && isset($reportedMissingIpVcIds[$vcId])) {
+                        // One problem per stack when no member has a management IP.
+                    } else {
+                        if ($vcId !== '') {
+                            $reportedMissingIpVcIds[$vcId] = true;
+                        }
+                        $missingIpDevices[] = [
+                            'id' => $vcId !== '' ? $vcId : (string) $nb['id'],
+                            'name' => $vcId !== '' && $vcName !== '' ? $vcName : (string) $nb['name'],
+                            'target_type' => $vcId !== '' ? 'stack' : 'nautobot_device',
+                            'target_id' => $vcId !== '' ? $vcId : (string) $nb['id'],
+                            'location' => (string) $nb['location'],
+                            'region' => (string) $nb['region'],
+                            'responsible' => (string) $nb['responsible'],
+                            'ui_url' => (string) $nb['ui_url'],
+                        ];
+                    }
                 }
             }
 
@@ -6585,8 +6627,11 @@ GQL;
                     'responsible' => $nb['responsible'],
                     'total' => 0,
                     'serial' => 0,
+                    'serial_den' => 0,
                     'ip' => 0,
+                    'ip_den' => 0,
                     'rack' => 0,
+                    'rack_den' => 0,
                     'monitored' => 0,
                     'covered_stack_members' => 0,
                     'lifecycle' => 0,
@@ -6595,9 +6640,20 @@ GQL;
                 ];
             }
             $siteAgg[$siteName]['total']++;
-            if ($hasSerial) { $siteAgg[$siteName]['serial']++; }
-            if ($hasIp) { $siteAgg[$siteName]['ip']++; }
-            if ($hasRack) { $siteAgg[$siteName]['rack']++; }
+            if (! $accSerial) {
+                $siteAgg[$siteName]['serial_den']++;
+                if ($hasSerial) { $siteAgg[$siteName]['serial']++; }
+            }
+            if ($isScoreEligible) {
+                if (! $accIp) {
+                    $siteAgg[$siteName]['ip_den']++;
+                    if ($hasIp) { $siteAgg[$siteName]['ip']++; }
+                }
+                if (! $accRack) {
+                    $siteAgg[$siteName]['rack_den']++;
+                    if ($hasRack) { $siteAgg[$siteName]['rack']++; }
+                }
+            }
             if ($isMonitored) { $siteAgg[$siteName]['monitored']++; }
             if ($isCoveredByStack) { $siteAgg[$siteName]['covered_stack_members']++; }
             if ($hasLife) { $siteAgg[$siteName]['lifecycle']++; }
@@ -6649,9 +6705,9 @@ GQL;
         $siteScores = [];
         foreach ($siteAgg as $sa) {
             $t = $sa['total'];
-            $serP = $pct($sa['serial'], $t);
-            $ipP = $pct($sa['ip'], $t);
-            $rackP = $pct($sa['rack'], $t);
+            $serP = $pct($sa['serial'], $sa['serial_den']);
+            $ipP = $pct($sa['ip'], $sa['ip_den']);
+            $rackP = $pct($sa['rack'], $sa['rack_den']);
             $monP = $pct($sa['monitored'], $t);
             $lifeP = $pct($sa['lifecycle'], $t);
             $swSum = 0.0;
@@ -6786,6 +6842,7 @@ GQL;
 
         $result = [
             'matchedCount' => $matchedCount,
+            'matchedSiteByDeviceId' => $matchedSiteByDeviceId,
             'coveredStackMembers' => $coveredStackMembers,
             'ambiguousDevices' => $ambiguousDevices,
             'shadowDevices' => $shadowDevices,
@@ -7095,12 +7152,14 @@ GQL;
             if ($key !== 'expiring_exception' && $excList !== []) {
                 $targetDev = trim((string) ($item['device'] ?? ''));
                 $targetSite = trim((string) ($item['site'] ?? ''));
+                $targetType = trim((string) ($item['target_type'] ?? ''));
+                $targetId = trim((string) ($item['target_id'] ?? ''));
                 foreach ($excList as $ex) {
                     if (! is_array($ex)) {
                         continue;
                     }
-                    if (DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetDev)
-                        || ($targetSite !== '' && in_array($key, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetSite))) {
+                    if (DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetDev, $targetType !== '' ? $targetType : null, $targetId !== '' ? $targetId : null)
+                        || ($targetSite !== '' && in_array($key, ['rack_missing', 'ip_missing'], true) && DocumentationScoreStore::exceptionMatchesItem($ex, $key, $targetSite, 'site', strtolower($targetSite)))) {
                         $suppressedCount++;
                         $acceptedItems[] = $item;
                         return;
@@ -7162,9 +7221,14 @@ GQL;
                         $matchingParts[] = $label;
                     }
                 }
+                $nbId = trim((string) ($d['nautobot_id'] ?? ''));
+                $dTargetType = $nbId !== '' ? 'nautobot_device' : ($devId > 0 ? 'librenms_device' : '');
+                $dTargetId = $nbId !== '' ? $nbId : ($devId > 0 ? (string) $devId : '');
                 $push($bucketKey, [
                     'issue_key' => $t.':'.$stableId,
-                    'device_key' => $devId > 0 ? 'lnms:'.$devId : ($deviceName !== '' ? 'name:'.strtolower($deviceName) : ''),
+                    'device_key' => $nbId !== '' ? 'nb:'.$nbId : ($devId > 0 ? 'lnms:'.$devId : ($deviceName !== '' ? 'name:'.strtolower($deviceName) : '')),
+                    'target_type' => $dTargetType,
+                    'target_id' => $dTargetId,
                     'device_id' => $devId > 0 ? $devId : null,
                     'device' => $deviceName,
                     'site' => (string) ($d['location'] ?? ''),
@@ -7183,12 +7247,15 @@ GQL;
                 continue;
             }
             $gapUuid = trim((string) ($g['id'] ?? ''));
+            $gapVcId = trim((string) ($g['virtual_chassis_id'] ?? ''));
             $gapName = (string) ($g['name'] ?? '');
             $gapKey = $gapUuid !== '' ? $gapUuid : strtolower($gapName);
             $gapIp = trim((string) ($g['primary_ip'] ?? ''));
             $push('monitoring_gap', [
                 'issue_key' => 'monitoring_gap:'.$gapKey,
                 'device_key' => $gapKey !== '' ? 'nb:'.$gapKey : '',
+                'target_type' => $gapVcId !== '' ? 'stack' : ($gapUuid !== '' ? 'nautobot_device' : ''),
+                'target_id' => $gapVcId !== '' ? $gapVcId : $gapUuid,
                 'device_id' => null,
                 'device' => $gapName,
                 'site' => (string) ($g['location'] ?? ''),
@@ -7211,6 +7278,8 @@ GQL;
             $push('missing_in_nautobot', [
                 'issue_key' => 'missing_in_nautobot:'.$stableS,
                 'device_key' => $sId > 0 ? 'lnms:'.$sId : ($sHost !== '' ? 'name:'.strtolower($sHost) : ''),
+                'target_type' => $sId > 0 ? 'librenms_device' : '',
+                'target_id' => $sId > 0 ? (string) $sId : '',
                 'device_id' => $sId > 0 ? $sId : null,
                 'device' => $sHost,
                 'site' => '',
@@ -7233,6 +7302,8 @@ GQL;
             $push('ambiguous_match', [
                 'issue_key' => 'ambiguous_match:'.$stableA,
                 'device_key' => $aId > 0 ? 'lnms:'.$aId : ($aHost !== '' ? 'name:'.strtolower($aHost) : ''),
+                'target_type' => $aId > 0 ? 'librenms_device' : '',
+                'target_id' => $aId > 0 ? (string) $aId : '',
                 'device_id' => $aId > 0 ? $aId : null,
                 'device' => $aHost,
                 'site' => (string) ($am['locations'] ?? ''),
@@ -7252,10 +7323,14 @@ GQL;
                 }
                 $mId = trim((string) ($mr['id'] ?? ''));
                 $mName = (string) ($mr['name'] ?? '');
+                $mTargetType = trim((string) ($mr['target_type'] ?? 'nautobot_device'));
+                $mTargetId = trim((string) ($mr['target_id'] ?? $mId));
                 $stableM = $mId !== '' ? $mId : strtolower($mName);
                 $push('rack_missing', [
                     'issue_key' => 'rack_missing:'.$stableM,
                     'device_key' => $stableM !== '' ? 'nb:'.$stableM : '',
+                    'target_type' => $mTargetId !== '' ? $mTargetType : '',
+                    'target_id' => $mTargetId,
                     'device_id' => null,
                     'device' => $mName,
                     'site' => (string) ($mr['location'] ?? ''),
@@ -7274,10 +7349,14 @@ GQL;
                 }
                 $mId = trim((string) ($mi['id'] ?? ''));
                 $mName = (string) ($mi['name'] ?? '');
+                $mTargetType = trim((string) ($mi['target_type'] ?? 'nautobot_device'));
+                $mTargetId = trim((string) ($mi['target_id'] ?? $mId));
                 $stableM = $mId !== '' ? $mId : strtolower($mName);
                 $push('ip_missing', [
                     'issue_key' => 'ip_missing:'.$stableM,
                     'device_key' => $stableM !== '' ? 'nb:'.$stableM : '',
+                    'target_type' => $mTargetId !== '' ? $mTargetType : '',
+                    'target_id' => $mTargetId,
                     'device_id' => null,
                     'device' => $mName,
                     'site' => (string) ($mi['location'] ?? ''),
@@ -7680,6 +7759,7 @@ GQL;
                 $sitesWithCircuits[strtolower($loc)] = true;
             }
         }
+        $matchedSiteByDevId = is_array($audit['matchedSiteByDeviceId'] ?? null) ? $audit['matchedSiteByDeviceId'] : [];
         $siteSignals = [];
         foreach ($audit['siteScores'] ?? [] as $ss) {
             $site = (string) ($ss['site'] ?? '');
@@ -7688,7 +7768,14 @@ GQL;
             if (isset($sitesWithCircuits[$siteLow]) && $circuitsRes['available'] && empty($circuitsRes['truncated'])) {
                 $hasSpof = false;
                 foreach ($allResFindings as $rf) {
-                    if (strcasecmp(trim((string) ($rf['target'] ?? '')), $site) === 0) {
+                    $rfDevId = (int) ($rf['device_id'] ?? 0);
+                    if ($rfDevId > 0) {
+                        $rfSite = trim((string) ($matchedSiteByDevId[$rfDevId] ?? ''));
+                        if ($rfSite !== '' && strcasecmp($rfSite, $site) === 0) {
+                            $hasSpof = true;
+                            break;
+                        }
+                    } elseif (strcasecmp(trim((string) ($rf['target'] ?? '')), $site) === 0) {
                         $hasSpof = true;
                         break;
                     }
