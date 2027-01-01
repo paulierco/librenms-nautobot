@@ -4,15 +4,19 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\Nautobot\Services;
 
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Zero-migration persistence (`storage/app/nautobot-metrics/doc-score.json`) for:
- * - Monthly fleet documentation completeness progress (`YYYY-MM` -> score %).
- * - Accepted documentation exceptions with owner and expiration date (flagging expiring <= 30d).
+ * Persistence for monthly documentation progress (`nautobot_doc_monthly`) and
+ * accepted documentation exceptions (`nautobot_doc_exceptions`), with legacy
+ * JSON fallback only when the database tables have not been migrated yet.
  */
 final class DocumentationScoreStore
 {
+    public const EXCEPTIONS_TABLE = 'nautobot_doc_exceptions';
+    public const MONTHLY_TABLE = 'nautobot_doc_monthly';
     /** Default 7-category documentation completeness weights (sum = 100). */
     public const DEFAULT_WEIGHTS = [
         'device_identity' => ['label' => 'Device identity', 'weight' => 20],
@@ -79,6 +83,31 @@ final class DocumentationScoreStore
     public static function recordMonthlyProgress(?int $score, ?string $month = null, ?string $pathOverride = null): array
     {
         $m = $month ?? gmdate('Y-m');
+        if ($pathOverride === null && self::useDatabase(self::MONTHLY_TABLE)) {
+            try {
+                if ($score !== null) {
+                    DB::table(self::MONTHLY_TABLE)->updateOrInsert(
+                        ['month' => $m],
+                        ['score' => max(0, min(100, $score)), 'updated_at' => gmdate('Y-m-d H:i:s')]
+                    );
+                }
+                $rows = DB::table(self::MONTHLY_TABLE)->orderBy('month')->get(['month', 'score']);
+                $out = [];
+                foreach ($rows as $r) {
+                    $out[] = ['month' => (string) $r->month, 'score' => (int) $r->score];
+                }
+                if (count($out) > 12) {
+                    $out = array_slice($out, -12);
+                }
+
+                return $out;
+            } catch (Throwable $e) {
+                self::logError('recordMonthlyProgress', $e->getMessage());
+
+                return [];
+            }
+        }
+
         $state = self::load($pathOverride);
         $monthly = is_array($state['monthly'] ?? null) ? $state['monthly'] : [];
         if ($score !== null) {
@@ -107,8 +136,6 @@ final class DocumentationScoreStore
      */
     public static function addException(array $input, ?string $pathOverride = null): array
     {
-        $state = self::load($pathOverride);
-        $list = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
         $id = 'exc-'.substr(md5(uniqid('', true)), 0, 8);
         $entry = [
             'id' => $id,
@@ -119,6 +146,23 @@ final class DocumentationScoreStore
             'expires_at' => trim((string) ($input['expires_at'] ?? '')),
             'created_at' => gmdate('Y-m-d'),
         ];
+
+        if ($pathOverride === null && self::useDatabase(self::EXCEPTIONS_TABLE)) {
+            DB::table(self::EXCEPTIONS_TABLE)->insert([
+                'id' => $entry['id'],
+                'target' => mb_substr($entry['target'], 0, 255, 'UTF-8'),
+                'category' => mb_substr($entry['category'], 0, 128, 'UTF-8'),
+                'reason' => $entry['reason'],
+                'owner' => mb_substr($entry['owner'], 0, 128, 'UTF-8'),
+                'expires_at' => $entry['expires_at'] !== '' ? mb_substr($entry['expires_at'], 0, 32, 'UTF-8') : null,
+                'created_at' => $entry['created_at'],
+            ]);
+
+            return $entry;
+        }
+
+        $state = self::load($pathOverride);
+        $list = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
         $list[] = $entry;
         $state['exceptions'] = $list;
         self::save($state, $pathOverride);
@@ -128,6 +172,10 @@ final class DocumentationScoreStore
 
     public static function removeException(string $id, ?string $pathOverride = null): bool
     {
+        if ($pathOverride === null && self::useDatabase(self::EXCEPTIONS_TABLE)) {
+            return DB::table(self::EXCEPTIONS_TABLE)->where('id', $id)->delete() > 0;
+        }
+
         $state = self::load($pathOverride);
         $list = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
         $next = array_values(array_filter($list, static fn (array $e): bool => (string) ($e['id'] ?? '') !== $id));
@@ -223,8 +271,27 @@ final class DocumentationScoreStore
      */
     public static function listExceptions(?string $todayYmd = null, ?string $pathOverride = null): array
     {
-        $state = self::load($pathOverride);
-        $raw = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
+        $raw = [];
+        if ($pathOverride === null && self::useDatabase(self::EXCEPTIONS_TABLE)) {
+            try {
+                foreach (DB::table(self::EXCEPTIONS_TABLE)->orderBy('created_at')->get() as $r) {
+                    $raw[] = [
+                        'id' => (string) $r->id,
+                        'target' => (string) $r->target,
+                        'category' => (string) $r->category,
+                        'reason' => (string) $r->reason,
+                        'owner' => (string) $r->owner,
+                        'expires_at' => (string) ($r->expires_at ?? ''),
+                        'created_at' => (string) ($r->created_at ?? ''),
+                    ];
+                }
+            } catch (Throwable $e) {
+                self::logError('listExceptions', $e->getMessage());
+            }
+        } else {
+            $state = self::load($pathOverride);
+            $raw = is_array($state['exceptions'] ?? null) ? $state['exceptions'] : [];
+        }
         $nowTs = $todayYmd !== null ? (strtotime($todayYmd.' 12:00:00') ?: time()) : time();
 
         $all = [];
@@ -292,6 +359,100 @@ final class DocumentationScoreStore
                 @file_put_contents($path, $json, LOCK_EX);
             }
         } catch (Throwable) {
+        }
+    }
+
+    /**
+     * Import legacy `doc-score.json` into `nautobot_doc_exceptions` and `nautobot_doc_monthly`
+     * inside a DB transaction. Renames to `.migrated` only after commit succeeds.
+     * Damaged or unreadable files are NEVER overwritten or deleted.
+     */
+    public static function importLegacyJson(?string $pathOverride = null): bool
+    {
+        $path = $pathOverride ?? self::defaultPath();
+        if ($path === '' || ! is_file($path)) {
+            return true;
+        }
+        if (! self::useDatabase(self::EXCEPTIONS_TABLE) || ! self::useDatabase(self::MONTHLY_TABLE)) {
+            return false;
+        }
+        $raw = @file_get_contents($path);
+        if (! is_string($raw) || trim($raw) === '') {
+            self::logError('importLegacyJson', "Unreadable or empty legacy file (kept in place): {$path}");
+
+            return false;
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            self::logError('importLegacyJson', "Invalid JSON in legacy file (kept in place): {$path}");
+
+            return false;
+        }
+        try {
+            DB::transaction(static function () use ($decoded): void {
+                foreach (is_array($decoded['exceptions'] ?? null) ? $decoded['exceptions'] : [] as $ex) {
+                    if (! is_array($ex) || empty($ex['id'])) {
+                        continue;
+                    }
+                    DB::table(self::EXCEPTIONS_TABLE)->updateOrInsert(
+                        ['id' => (string) $ex['id']],
+                        [
+                            'target' => mb_substr(trim((string) ($ex['target'] ?? '')), 0, 255, 'UTF-8'),
+                            'category' => mb_substr(trim((string) ($ex['category'] ?? 'General')), 0, 128, 'UTF-8'),
+                            'reason' => trim((string) ($ex['reason'] ?? '')),
+                            'owner' => mb_substr(trim((string) ($ex['owner'] ?? '')), 0, 128, 'UTF-8'),
+                            'expires_at' => trim((string) ($ex['expires_at'] ?? '')) !== '' ? mb_substr(trim((string) $ex['expires_at']), 0, 32, 'UTF-8') : null,
+                            'created_at' => trim((string) ($ex['created_at'] ?? '')),
+                        ]
+                    );
+                }
+                foreach (is_array($decoded['monthly'] ?? null) ? $decoded['monthly'] : [] as $ym => $val) {
+                    if (! is_string($ym) || ! preg_match('/\A\d{4}-\d{2}\z/', $ym) || ! is_numeric($val)) {
+                        continue;
+                    }
+                    DB::table(self::MONTHLY_TABLE)->updateOrInsert(
+                        ['month' => $ym],
+                        ['score' => max(0, min(100, (int) $val)), 'updated_at' => gmdate('Y-m-d H:i:s')]
+                    );
+                }
+            });
+            @rename($path, $path.'.migrated');
+
+            return true;
+        } catch (Throwable $e) {
+            self::logError('importLegacyJson', "Failed importing {$path}: ".$e->getMessage());
+
+            return false;
+        }
+    }
+
+    /** Check whether the legacy JSON file exists and is damaged/unreadable. */
+    public static function hasDamagedLegacyFile(?string $pathOverride = null): ?string
+    {
+        $path = $pathOverride ?? self::defaultPath();
+        if ($path === '' || ! is_file($path)) {
+            return null;
+        }
+        $raw = @file_get_contents($path);
+        if (! is_string($raw) || trim($raw) === '' || ! is_array(json_decode($raw, true))) {
+            return $path;
+        }
+
+        return null;
+    }
+
+    private static function useDatabase(string $table): bool
+    {
+        return class_exists(DB::class) && StateTableHelper::hasTable($table);
+    }
+
+    private static function logError(string $op, string $msg): void
+    {
+        if (class_exists(Log::class)) {
+            try {
+                Log::warning('DocumentationScoreStore '.$op.': '.$msg);
+            } catch (Throwable) {
+            }
         }
     }
 

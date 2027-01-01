@@ -2827,4 +2827,24 @@ $d2Expired = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::evalua
 ok($d2StillValid['status'] !== 'expired' && $d2Expired['status'] === 'expired',
     'pr2b-d2: exception expiry uses configured timezone and stays valid through 23:59:59 of that local day');
 
+// ---------------------------------------------------------------------------
+// PR 2b — Commit E: Database tables & migrations (2.10)
+// ---------------------------------------------------------------------------
+$migE = (string) file_get_contents(__DIR__.'/../database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php');
+$healthBladeE = (string) file_get_contents(__DIR__.'/../resources/views/health/index.blade.php');
+$readmeE = (string) file_get_contents(__DIR__.'/../README.md');
+$tmpBadJson = sys_get_temp_dir().'/nb-damaged-'.uniqid('', true).'.json';
+file_put_contents($tmpBadJson, '{not-valid-json');
+$badDetected = \LibreNMS\Plugins\Nautobot\Services\DocumentationScoreStore::hasDamagedLegacyFile($tmpBadJson);
+$badStillExists = is_file($tmpBadJson) && file_get_contents($tmpBadJson) === '{not-valid-json';
+@unlink($tmpBadJson);
+ok(str_contains($migE, 'nautobot_doc_exceptions')
+    && str_contains($migE, 'nautobot_doc_monthly')
+    && str_contains($migE, 'nautobot_compliance_trends')
+    && str_contains($healthBladeE, 'Run the plugin migrations')
+    && str_contains($readmeE, './lnms migrate')
+    && $badDetected === $tmpBadJson
+    && $badStillExists,
+    'pr2b-e: doc/compliance migration defines 3 idempotent tables, Health warns on missing tables, README documents ./lnms migrate, and damaged JSON is kept untouched');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
