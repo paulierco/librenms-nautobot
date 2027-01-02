@@ -6702,7 +6702,7 @@ try {
     $uc4PortOk = $uc4Svc->forPort($d1, $pr3PortObj, false);
     $setPluginSettings();
     $check(
-        ($uc4Hook['summary'] ?? 'not-null') === null
+        array_key_exists('summary', $uc4Hook) && $uc4Hook['summary'] === null
         && empty($uc4FleetFail['connected']) && ($uc4FleetFail['baseUrl'] ?? '') === $uc4NewUrl
         && empty($uc4DevFail['found']) && ($uc4DevFail['baseUrl'] ?? '') === $uc4NewUrl
         && empty($uc4AlertFail['found'])
@@ -6713,7 +6713,7 @@ try {
         && str_starts_with((string) ($uc4PortOk['device']['ui_url'] ?? ''), $uc4NewUrl.'/'),
         'url-change-4: direct URL change without bumping host_ver ignores old-server fresh & .stale caches across all views',
         json_encode([
-            'hookNull' => ($uc4Hook['summary'] ?? 'not-null') === null,
+            'hookNull' => array_key_exists('summary', $uc4Hook) && $uc4Hook['summary'] === null,
             'fleetFailUrl' => $uc4FleetFail['baseUrl'] ?? null,
             'fleetFailConn' => $uc4FleetFail['connected'] ?? null,
             'devFailUrl' => $uc4DevFail['baseUrl'] ?? null,
