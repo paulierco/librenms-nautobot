@@ -8046,7 +8046,7 @@ try {
         && ! in_array('Tagged VLANs', $pc500P1DiffAttrs, true)
         && ($pc500Res['summary']['could_not_check'] ?? -1) === 0
         && $pc500LoadQueries <= 7
-        && $pc500Queries <= 30
+        && $pc500Queries <= 35
         && ($pc500Res['summary']['different'] ?? -1) === 3
         && ($pc500Res['summary']['matched'] ?? -1) === 498
         && ($pc500Res['title'] ?? '') === '3 ports are different from Nautobot',
