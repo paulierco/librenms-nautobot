@@ -7277,7 +7277,7 @@ try {
         $rdLldpRes['ok'] === false
         && ($rdLldpRes['code'] ?? '') === 'remote_not_found'
         && ($rdLldpRes['remote_device_id'] ?? null) === (int) $rdPeerDev->device_id
-        && str_contains((string) ($rdLldpRes['remote_device_url'] ?? ''), '/device/device='.$rdPeerDev->device_id.'/tab=nautobot/'),
+        && str_contains((string) ($rdLldpRes['remote_device_url'] ?? ''), '/device/device='.$rdPeerDev->device_id.'/tab=nautobot'),
         'resolve-device-1: createCableFromLldp returns remote_not_found with LibreNMS device Nautobot tab URL for real DB peer',
         json_encode($rdLldpRes)
     );

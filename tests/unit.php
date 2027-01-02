@@ -3339,7 +3339,7 @@ $propSvc = new NautobotDataService($propClient, new DeviceMatcher($propClient));
 $propRes = $propSvc->buildDeviceProposal((object) [
     'device_id' => 0,
     'hostname' => '10.20.30.40',
-    'sysName' => 'edge-mystery-01',
+    'sysName' => 'mystery-box-01',
     'hardware' => 'WS-C2960X-48LPS-L Stack',
     'os' => 'customos',
     'serial' => 'SN-PROP',
@@ -3353,7 +3353,7 @@ $propIpOnly = $propSvc->buildDeviceProposal((object) [
     'os' => 'unknown',
     'serial' => '',
 ]);
-ok(($propRes['proposal']['name'] ?? '') === 'edge-mystery-01'
+ok(($propRes['proposal']['name'] ?? '') === 'mystery-box-01'
     && ($propRes['proposal']['name_is_ip'] ?? true) === false
     && ($propRes['proposal']['inferred_role'] ?? 'bad') === ''
     && ($propRes['proposal']['role_id'] ?? 'bad') === ''

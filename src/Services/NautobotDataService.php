@@ -3844,7 +3844,7 @@ GQL;
         if (preg_match('/\b(pdu|ups)\b/', $hay)) {
             return 'PDU';
         }
-        if (preg_match('/\b(sw|switch|aos|ios|nxos|aruba|omniswitch|catalyst)\b/', $hay)) {
+        if (preg_match('/\b(sw|switch\d*|aos\d*|ios(?:xe)?|nxos|aruba|omniswitch|catalyst)\b/', $hay)) {
             return 'Switch';
         }
         if (preg_match('/\b(srv|server|esxi|linux|proxmox)\b/', $hay)) {
