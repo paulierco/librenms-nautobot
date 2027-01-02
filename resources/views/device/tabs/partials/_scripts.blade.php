@@ -423,7 +423,41 @@
         span.textContent = String(message || '');
         msg.appendChild(span);
     }
-    function showLldpRowFeedback(btn, tone, message) {
+    function safeActionUrl(raw, allowRelative) {
+        if (typeof raw !== 'string') return '';
+        const s = raw.trim();
+        if (!s || s.includes('\\') || /[\x00-\x1f\x7f]/.test(s) || s.startsWith('//')) return '';
+        if (!allowRelative && !/^https?:\/\//i.test(s)) {
+            return '';
+        }
+        try {
+            const parsed = new URL(s, window.location.origin);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                return '';
+            }
+            if (allowRelative) {
+                if (parsed.origin !== window.location.origin) {
+                    return '';
+                }
+                return s.startsWith('/') ? (parsed.pathname + parsed.search + parsed.hash) : parsed.href;
+            }
+            return parsed.href;
+        } catch (_) {}
+        return '';
+    }
+    function appendSafeLink(container, href, label, external) {
+        if (!container || !href) return;
+        const a = document.createElement('a');
+        a.className = 'nb-lldp-action-link';
+        a.href = href;
+        a.textContent = String(label || '');
+        if (external) {
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+        }
+        container.appendChild(a);
+    }
+    function showLldpRowFeedback(btn, tone, message, data) {
         const row = btn.closest ? btn.closest('tr') : null;
         if (!row || !row.parentNode) return;
         let fbRow = row.nextElementSibling;
@@ -446,6 +480,17 @@
         const span = document.createElement('span');
         span.textContent = String(message || '');
         td.appendChild(span);
+        if (tone === 'err' && data && data.code === 'remote_not_found') {
+            const devHref = safeActionUrl(data.remote_device_url, true);
+            if (devHref) {
+                appendSafeLink(td, devHref, 'Resolve device…', false);
+            } else if (data.remote_device_id === null || data.remote_device_id === undefined) {
+                const searchHref = safeActionUrl(data.nautobot_search_url, false);
+                const addHref = safeActionUrl(data.nautobot_add_url, false);
+                appendSafeLink(td, searchHref, 'Search in Nautobot ↗', true);
+                appendSafeLink(td, addHref, 'Open Nautobot add form ↗', true);
+            }
+        }
     }
 
     document.getElementById('nb-lldp-bulk-btn')?.addEventListener('click', async (e) => {
@@ -506,7 +551,28 @@
 
     // 3.2 Create Nautobot Device Proposal workflow
     const proposePanel = document.getElementById('nb-propose-panel');
+    const prNameEl = document.getElementById('nb-pr-name');
+    const prIpWarnEl = document.getElementById('nb-pr-ip-warn');
+    const prStackWarnEl = document.getElementById('nb-pr-stack-warn');
     let proposeLoaded = false;
+    function looksLikeIp(val) {
+        const s = String(val || '').trim();
+        if (!s) return false;
+        if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)) {
+            return s.split('.').every((p) => Number(p) >= 0 && Number(p) <= 255);
+        }
+        return s.includes(':') && /^[0-9a-fA-F:]+$/.test(s);
+    }
+    function syncIpNameWarning(forceIpFlag) {
+        if (!prIpWarnEl || !prNameEl) return;
+        const isIp = !!forceIpFlag || looksLikeIp(prNameEl.value);
+        prIpWarnEl.hidden = !isIp;
+        if (!isIp) {
+            const cb = document.getElementById('nb-pr-confirm-ip');
+            if (cb) cb.checked = false;
+        }
+    }
+    prNameEl?.addEventListener('input', () => syncIpNameWarning(false));
     document.getElementById('nb-propose-close')?.addEventListener('click', () => { if (proposePanel) proposePanel.hidden = true; });
     document.getElementById('nb-open-propose')?.addEventListener('click', async () => {
         if (!proposePanel) return;
@@ -516,27 +582,70 @@
         const formEl = document.getElementById('nb-propose-form');
         try {
             const resp = await fetch(proposeEndpoint, { headers: { 'Accept': 'application/json' } });
-            const d = await resp.json();
+            const d = await parseJsonSafe(resp);
             if (!resp.ok || !d.ok) throw new Error(d.message || 'Unable to build proposal');
             proposeLoaded = true;
             const p = d.proposal || {};
             const pr = d.prereqs || {};
             const opts = d.options || {};
-            const pill = (ok, lbl) => `<span class="label ${ok ? 'label-success' : 'label-warning'}" style="margin-right:6px">${esc(lbl)}: ${ok ? 'Matched' : 'Select manually'}</span>`;
+            const addPill = (matchState, fallbackOk, lbl) => {
+                if (!preEl) return;
+                const state = matchState || (fallbackOk ? 'exact' : 'none');
+                const pill = document.createElement('span');
+                pill.className = 'label ' + (state === 'exact' ? 'label-success' : 'label-warning');
+                pill.style.marginRight = '6px';
+                const statusTxt = state === 'exact' ? 'Matched' : (state === 'guess' ? 'Suggested guess — verify' : 'Select manually');
+                pill.textContent = lbl + ': ' + statusTxt;
+                preEl.appendChild(pill);
+            };
             if (preEl) {
-                preEl.innerHTML = '<strong>Nautobot Prerequisites:</strong> '
-                    + pill(pr.device_type_exists, 'Device Type (' + (p.hardware || '—') + ')')
-                    + pill(pr.platform_exists, 'Platform (' + (p.os || '—') + ')')
-                    + pill(pr.location_exists, 'Location (' + (p.location_name || '—') + ')')
-                    + (p.management_ip ? ' <span class="label label-default">Mgmt IP: ' + esc(p.management_ip) + '</span>' : '');
+                preEl.textContent = '';
+                const strong = document.createElement('strong');
+                strong.textContent = 'Nautobot Prerequisites: ';
+                preEl.appendChild(strong);
+                addPill(pr.device_type_match, pr.device_type_exists, 'Device Type (' + (p.hardware || '—') + ')');
+                addPill(pr.platform_match, pr.platform_exists, 'Platform (' + (p.os || '—') + ')');
+                addPill(pr.location_match, pr.location_exists, 'Location (' + (p.location_name || '—') + ')');
+                if (p.management_ip) {
+                    const ipPill = document.createElement('span');
+                    ipPill.className = 'label label-default';
+                    ipPill.textContent = 'Mgmt IP: ' + String(p.management_ip);
+                    preEl.appendChild(ipPill);
+                }
             }
-            document.getElementById('nb-pr-name').value = p.name || '';
+            if (prStackWarnEl) {
+                if (p.suspected_stack) {
+                    prStackWarnEl.hidden = false;
+                    prStackWarnEl.textContent = '';
+                    const stStrong = document.createElement('strong');
+                    stStrong.textContent = 'Suspected stack / virtual chassis: ';
+                    prStackWarnEl.appendChild(stStrong);
+                    const reasonList = Array.isArray(p.stack_reasons) && p.stack_reasons.length ? ' (' + p.stack_reasons.join(' ') + ')' : '';
+                    prStackWarnEl.appendChild(document.createTextNode('Create stacks as separate members in a Virtual Chassis in Nautobot instead of a single device.' + reasonList));
+                } else {
+                    prStackWarnEl.hidden = true;
+                    prStackWarnEl.textContent = '';
+                }
+            }
+            if (prNameEl) prNameEl.value = p.name || '';
+            syncIpNameWarning(!!p.name_is_ip);
             document.getElementById('nb-pr-serial').value = p.serial || '';
             document.getElementById('nb-pr-meta-counts').textContent = (p.interfaces_count || 0) + ' ports, ' + (p.neighbors_count || 0) + ' LLDP neighbors';
             const fill = (id, list, selVal, lblKey, emptyTxt) => {
                 const el = document.getElementById(id);
                 if (!el) return;
-                el.innerHTML = '<option value="">' + esc(emptyTxt) + '</option>' + (list || []).map((x) => `<option value="${esc(x.id)}"${x.id === selVal ? ' selected' : ''}>${esc(x[lblKey])}</option>`).join('');
+                el.textContent = '';
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = emptyTxt;
+                el.appendChild(emptyOpt);
+                (list || []).forEach((x) => {
+                    const opt = document.createElement('option');
+                    opt.value = String(x.id || '');
+                    opt.textContent = String(x[lblKey] || '');
+                    if (x.id === selVal && selVal) opt.selected = true;
+                    el.appendChild(opt);
+                });
             };
             fill('nb-pr-role', opts.roles, p.role_id || '', 'name', 'Select Role…');
             fill('nb-pr-dt', opts.device_types, p.device_type_id || '', 'label', 'Select Device Type…');
@@ -545,14 +654,23 @@
             fill('nb-pr-rack', opts.racks, '', 'label', '— None —');
             if (formEl) formEl.hidden = false;
         } catch (err) {
-            if (preEl) preEl.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>';
+            if (preEl) {
+                preEl.textContent = '';
+                const span = document.createElement('span');
+                span.className = 'text-danger';
+                span.textContent = (err && err.message) ? err.message : 'Error';
+                preEl.appendChild(span);
+            }
         }
     });
     document.getElementById('nb-pr-submit')?.addEventListener('click', async () => {
         const msg = document.getElementById('nb-propose-msg');
         const btn = document.getElementById('nb-pr-submit');
         if (btn) btn.disabled = true;
-        if (msg) { msg.hidden = false; msg.innerHTML = '<span>Creating device in Nautobot…</span>'; }
+        if (msg) {
+            msg.hidden = false;
+            msg.textContent = 'Creating device in Nautobot…';
+        }
         try {
             const resp = await fetch(createDevEndpoint, {
                 method: 'POST',
@@ -568,13 +686,36 @@
                     serial: document.getElementById('nb-pr-serial').value,
                     status: document.getElementById('nb-pr-status').value,
                     import_interfaces: !!document.getElementById('nb-pr-import-ifs')?.checked,
+                    confirm_ip_name: !!document.getElementById('nb-pr-confirm-ip')?.checked,
                 }),
             });
-            const data = await resp.json();
-            if (!resp.ok || !data.ok) throw new Error(data.message || 'Creation failed');
+            const data = await parseJsonSafe(resp);
+            if (!resp.ok || !data.ok) {
+                if (msg) {
+                    msg.hidden = false;
+                    msg.textContent = '';
+                    const span = document.createElement('span');
+                    span.className = 'text-danger';
+                    span.textContent = String(data.message || 'Creation failed');
+                    msg.appendChild(span);
+                    const existUrl = data.existing_device ? safeActionUrl(data.existing_device.url, false) : '';
+                    if (existUrl) {
+                        appendSafeLink(msg, existUrl, 'Open ' + String(data.existing_device.name || 'existing device') + ' in Nautobot ↗', true);
+                    }
+                }
+                if (btn) btn.disabled = false;
+                return;
+            }
             window.location.reload();
         } catch (err) {
-            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
+            if (msg) {
+                msg.hidden = false;
+                msg.textContent = '';
+                const span = document.createElement('span');
+                span.className = 'text-danger';
+                span.textContent = (err && err.message) ? err.message : 'Error';
+                msg.appendChild(span);
+            }
             if (btn) btn.disabled = false;
         }
     });
@@ -665,7 +806,11 @@
                 });
                 const data = await parseJsonSafe(resp);
                 if (!resp.ok || !data.ok) {
-                    throw new Error(data.message || ('Failed to document cable (HTTP ' + resp.status + ').'));
+                    const errText = data.message || ('Failed to document cable (HTTP ' + resp.status + ').');
+                    showLldpRowFeedback(docBtn, 'err', errText, data);
+                    showLldpTopMessage('err', errText);
+                    setLldpButtonState(docBtn, 'fa-plus', 'Document in Nautobot', false);
+                    return;
                 }
                 const okText = data.message || 'Cable created in Nautobot.';
                 showLldpRowFeedback(docBtn, 'ok', okText);

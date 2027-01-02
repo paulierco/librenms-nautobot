@@ -158,6 +158,7 @@ a.nb-action-card:hover { background:var(--nb-hover); color:var(--nb-ink); text-d
 .nb-lldp-feedback-row.is-ok > td .fa { color:var(--nb-ok); }
 .nb-lldp-feedback-row.is-err > td .fa { color:var(--nb-err); }
 .nb-lldp-feedback-row > td .fa-spinner { color:var(--nb-info); }
+.nb-lldp-action-link { margin-left:8px; font-weight:600; white-space:nowrap; text-decoration:underline; }
 .nb-hop { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border-radius:var(--nb-radius-sm); background:var(--nb-stripe); border:1px solid var(--nb-border); margin:3px 2px; }
 .nb-cable-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; border:1px solid rgba(0,0,0,.2); }
 
