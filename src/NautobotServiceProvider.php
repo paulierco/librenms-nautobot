@@ -26,7 +26,7 @@ use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
 final class NautobotServiceProvider extends ServiceProvider
 {
     public const NAME = 'nautobot';
-    public const VERSION = '1.30.1';
+    public const VERSION = '1.31.0';
 
     public function register(): void
     {
