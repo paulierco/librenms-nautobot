@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.31.0 (2027-01-02)
+
+### Added
+- **Lazy Read-Only Port Check Tab (`#nb-ports`):** Added `PortCheckService`, `GET /device/{device}/nautobot/port-check`, faceplate visualization, honest summary titles, formula-safe CSV export (returning HTTP `502` JSON when a check fails instead of a header-only CSV), and fixed-query bulk LibreNMS loading (`load_queries=7` / `total_queries=32` across 500 ports with VLANs, LAGs, and LLDP links) (PR #20).
+- **Safe LLDP Cable Updates:** Added **Update in Nautobot** for mismatched LLDP cables with pinned-hostname peer resolution, Nautobot 3.2+ flat `depth=1` termination wrapping, and automatic `<3.2` version gating (PR #19).
+- **Guided Resolve Device MVP:** Added guided next steps for LLDP not-found peers alongside Create Device hardening (Nautobot 2.x IPAM address lookup, paginated case-insensitive duplicate checks, numbered switch/AOS role inference, and hardened `safeActionUrl()`) (PR #18).
+- **Settings Menu Entry:** Added a direct **Settings** entry to the plugin menu (PR #17).
+
+### Fixed
+- **Port Comparison Accuracy & Honest Checks:** Fixed interface matching (same-type only, numeric-only exact, fail closed on ambiguity), optical sensor boundary/direction matching and `-18`/`-25` RX-only defaults, strict non-substring peer matching, `ports_vlans` tagged/untagged split and `mode`, `"Not seen"` display for documented cables without LLDP on up ports, and empty `ifName` fallback to `ifDescr` (PR #20).
+- **Real LAG Columns, `depth=1` Peers & Query Flags:** Queried LibreNMS `ports_stack` using real `low_port_id`/`high_port_id` columns in both directions (requiring parent `ifType = ieee8023adLag`), bulk-resolved `depth=1` peer names with repeated `id=` query params before `reconcilePort()`, shared `NautobotDataService::resolveLldpPeerAlias()` across LLDP audit, port page, and Port check (with bulk O(1) `remoteDevice`/`LOWER(sysName)` preloads), guarded one-sided VLAN/LAG/Mode comparisons when LibreNMS has no `ports_vlans` or LAG data for the device (including `tagged`/`tagged-all`), and marked matched ports unchecked whenever `vlans_ok`, `lag_ok`, or `links_ok` fails so titles never falsely claim `"All ... match"` (PR #20).
+- **Embedded URL Query Strings:** Fixed `NautobotClient::get()` to omit the second argument when `$query === []` so Laravel/Guzzle preserves embedded query strings in `$url` (PR #20).
+- **LLDP Feedback & IP Peers:** Added inline LLDP cable document feedback and safe IP neighbor alias resolution (PR #16, PR #19).
+- **Hook Authorization:** Resolved the authenticated user via `?Authenticatable` in plugin hook `authorize()` (PR #17).
+
+### Changed
+- **API Token Documentation:** Clarified that the **Read-Only API Token** is mandatory for all reads and Test Connection in the Settings UI and docs (PR #15).
+
+### Upgrade
+- No new database migrations (same schema as `v1.30.1`).
+- Run `./lnms plugin:add community/librenms-nautobot 1.31.0` and `php artisan config:clear && php artisan view:clear && php artisan route:clear`.
+
 ## v1.30.1 (2027-01-02)
 
 ### Fixed
