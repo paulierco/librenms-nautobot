@@ -3029,4 +3029,18 @@ $t9Reordered = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::diffSna
 ok(count($t9Reordered['events']) === count($t9Base['events']),
     'pr3-9: TopologyHistoryStore ignores duplicate LLDP+CDP and neighbor ordering without false Peer changed');
 
+// PR 4 unit tests
+ok(defined(NautobotDataService::class.'::DYNAMIC_GROUPS_COMPLETE_TTL')
+    && NautobotDataService::DYNAMIC_GROUPS_COMPLETE_TTL === 86400
+    && defined(NautobotDataService::class.'::DYNAMIC_GROUPS_INCOMPLETE_TTL')
+    && NautobotDataService::DYNAMIC_GROUPS_INCOMPLETE_TTL === 300,
+    'pr4-2: dynamic-group cache TTL constants are 86400s (24h) complete and 300s (5m) incomplete');
+
+$pr4CommandsDoc = (string) file_get_contents(__DIR__.'/../docs/commands.md');
+ok(str_contains($pr4CommandsDoc, '--fleet-only')
+    && str_contains($pr4CommandsDoc, '--device')
+    && stripos($pr4CommandsDoc, 'dynamic-group map') !== false
+    && str_contains($pr4CommandsDoc, 'php artisan nautobot:sync-cache'),
+    'pr4-3: docs/commands.md documents that --fleet-only and --device do not rebuild the dynamic-group map');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
