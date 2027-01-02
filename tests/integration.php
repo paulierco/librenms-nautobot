@@ -6900,6 +6900,132 @@ try {
         json_encode(['ok' => $uc8Ok])
     );
 
+    // url-change-9: Two-save token bypass guard when .env NAUTOBOT_URL is empty.
+    $uc9OrigEnvUrl = config('nautobot.url');
+    $uc9OrigEnvTok = config('nautobot.token');
+    try {
+        config(['nautobot.url' => '', 'nautobot.token' => 'env-tok-uc9']);
+        $setPluginSettings(['write_token_encrypted' => Crypt::encryptString('old-write-uc9')]);
+        $uc9OldHash = sha1($nbUrl);
+        Cache::put('nautobot.host_ver', 1, 300);
+        Cache::put('nautobot.fleet.overview', ['old' => 1, 'baseUrl' => $nbUrl], 300);
+        Cache::put('nautobot.version.'.$uc9OldHash, '2.4.0', 300);
+
+        // Save 1a: Blanking configured URL with no .env URL and no token/clear_token is rejected.
+        $uc9S1BlockRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => '',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S1BlockErr = (string) $app->make('session')->driver()->get('nb_err', '');
+        $uc9S1BlockAfter = SettingsStore::all(true);
+
+        // Save 1b: Blanking configured URL WITH clear_token=1 succeeds, clears DB read & write tokens, and clears caches.
+        $uc9S1ClearRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => '',
+            'token' => '',
+            'write_token' => '',
+            'clear_token' => '1',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S1ClearOk = (string) $app->make('session')->driver()->get('nb_ok', '');
+        $uc9S1ClearAfter = SettingsStore::all(true);
+        $uc9S1Hv = (int) Cache::get('nautobot.host_ver', 1);
+        $uc9S1CachesCleared = Cache::get('nautobot.fleet.overview') === null && Cache::get('nautobot.version.'.$uc9OldHash) === null;
+
+        // Save 2a: From already-blank URL with stale DB read & write tokens, entering https://other-host without token/clear_token is rejected.
+        $setPluginSettings(['url' => '', 'write_token_encrypted' => Crypt::encryptString('stale-write-uc9')]);
+        $uc9S2BlockRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://other-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S2BlockErr = (string) $app->make('session')->driver()->get('nb_err', '');
+        $uc9S2BlockAfter = SettingsStore::all(true);
+
+        // Save 2b: Same blank-URL state WITH clear_token=1 saves URL and clears both stale DB read & write tokens.
+        $uc9S2ClearRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://other-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'clear_token' => '1',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S2ClearAfter = SettingsStore::all(true);
+
+        // Save 2c: Blank-URL state with ONLY stale DB write_token (no DB read token) saves URL and clears stale write_token.
+        $uc9Plugin = Plugin::query()->where('plugin_name', 'nautobot')->first();
+        $uc9Plugin->settings = [
+            'url' => '',
+            'write_token_encrypted' => Crypt::encryptString('stale-write-only-uc9'),
+        ];
+        $uc9Plugin->save();
+        SettingsStore::all(true);
+        $uc9S2WriteOnlyRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://other-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S2WriteOnlyAfter = SettingsStore::all(true);
+
+        // Save 2d: True first-time setup (blank URL, no DB tokens, .env token only) succeeds cleanly.
+        $uc9Plugin->settings = ['url' => ''];
+        $uc9Plugin->save();
+        SettingsStore::all(true);
+        $uc9FirstRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://first-time-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9FirstAfter = SettingsStore::all(true);
+    } finally {
+        config(['nautobot.url' => $uc9OrigEnvUrl, 'nautobot.token' => $uc9OrigEnvTok]);
+        Cache::put('nautobot.host_ver', 1, 300);
+        $setPluginSettings();
+    }
+    $check(
+        $uc9S1BlockRes->getStatusCode() === 302
+        && str_contains($uc9S1BlockErr, 'Settings were not saved.')
+        && ! str_contains($uc9S1BlockErr, 'new host')
+        && ($uc9S1BlockAfter['url'] ?? '') === $nbUrl
+        && ($uc9S1BlockAfter['has_db_token'] ?? false) === true
+        && ($uc9S1BlockAfter['has_db_write_token'] ?? false) === true
+        && $uc9S1ClearRes->getStatusCode() === 302
+        && ! str_contains($uc9S1ClearOk, 'new host')
+        && ($uc9S1ClearAfter['url'] ?? 'x') === ''
+        && ($uc9S1ClearAfter['has_db_token'] ?? true) === false
+        && ($uc9S1ClearAfter['has_db_write_token'] ?? true) === false
+        && $uc9S1Hv >= 2
+        && $uc9S1CachesCleared
+        && $uc9S2BlockRes->getStatusCode() === 302
+        && str_contains($uc9S2BlockErr, 'Settings were not saved.')
+        && ($uc9S2BlockAfter['url'] ?? 'x') === ''
+        && ($uc9S2BlockAfter['has_db_token'] ?? false) === true
+        && ($uc9S2BlockAfter['has_db_write_token'] ?? false) === true
+        && $uc9S2ClearRes->getStatusCode() === 302
+        && ($uc9S2ClearAfter['url'] ?? '') === 'https://other-host.example.com'
+        && ($uc9S2ClearAfter['has_db_token'] ?? true) === false
+        && ($uc9S2ClearAfter['has_db_write_token'] ?? true) === false
+        && $uc9S2WriteOnlyRes->getStatusCode() === 302
+        && ($uc9S2WriteOnlyAfter['url'] ?? '') === 'https://other-host.example.com'
+        && ($uc9S2WriteOnlyAfter['has_db_write_token'] ?? true) === false
+        && $uc9FirstRes->getStatusCode() === 302
+        && ($uc9FirstAfter['url'] ?? '') === 'https://first-time-host.example.com',
+        'url-change-9: empty .env URL blocks two-save token reuse, clears stale DB read/write tokens, avoids new-host copy when blank, and keeps .env-only first-time setup working',
+        json_encode([
+            's1Block' => ['url' => $uc9S1BlockAfter['url'] ?? null, 'tok' => $uc9S1BlockAfter['has_db_token'] ?? null, 'w' => $uc9S1BlockAfter['has_db_write_token'] ?? null, 'err' => $uc9S1BlockErr],
+            's1Clear' => ['url' => $uc9S1ClearAfter['url'] ?? null, 'tok' => $uc9S1ClearAfter['has_db_token'] ?? null, 'w' => $uc9S1ClearAfter['has_db_write_token'] ?? null, 'ok' => $uc9S1ClearOk, 'hv' => $uc9S1Hv, 'clr' => $uc9S1CachesCleared],
+            's2Block' => ['url' => $uc9S2BlockAfter['url'] ?? null, 'tok' => $uc9S2BlockAfter['has_db_token'] ?? null, 'w' => $uc9S2BlockAfter['has_db_write_token'] ?? null],
+            's2Clear' => ['url' => $uc9S2ClearAfter['url'] ?? null, 'tok' => $uc9S2ClearAfter['has_db_token'] ?? null, 'w' => $uc9S2ClearAfter['has_db_write_token'] ?? null],
+            's2WriteOnly' => ['url' => $uc9S2WriteOnlyAfter['url'] ?? null, 'w' => $uc9S2WriteOnlyAfter['has_db_write_token'] ?? null],
+            'first' => ['url' => $uc9FirstAfter['url'] ?? null],
+        ])
+    );
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();
