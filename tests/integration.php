@@ -6516,6 +6516,516 @@ try {
         ])
     );
 
+    // === URL-change regression tests ===
+    // url-change-1: Origin change without token or clear_token is rejected with explicit "Settings were not saved." flash message
+    // (both when a DB token exists and when no DB token exists).
+    $setPluginSettings();
+    $uc1DbRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => 'https://blocked-db-host.example.com',
+        'token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $uc1DbErr = (string) $app->make('session')->driver()->get('nb_err', '');
+    $uc1DbUrlAfter = (string) SettingsStore::all(true)['url'];
+
+    $uc1Plugin = Plugin::query()->where('plugin_name', 'nautobot')->first();
+    $uc1RawSettings = is_array($uc1Plugin?->settings) ? $uc1Plugin->settings : [];
+    unset($uc1RawSettings['token_encrypted']);
+    $uc1Plugin->settings = $uc1RawSettings;
+    $uc1Plugin->save();
+    SettingsStore::all(true);
+    $uc1EnvRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => 'https://blocked-env-host.example.com',
+        'token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $uc1EnvErr = (string) $app->make('session')->driver()->get('nb_err', '');
+    $uc1EnvUrlAfter = (string) SettingsStore::all(true)['url'];
+    $setPluginSettings();
+    $check(
+        $uc1DbRes->getStatusCode() === 302 && $uc1DbUrlAfter === $nbUrl
+        && str_contains($uc1DbErr, 'Settings were not saved.') && str_contains($uc1DbErr, 'Clear saved DB token')
+        && $uc1EnvRes->getStatusCode() === 302 && $uc1EnvUrlAfter === $nbUrl
+        && str_contains($uc1EnvErr, 'Settings were not saved.') && str_contains($uc1EnvErr, '.env'),
+        'url-change-1: origin change without token or clear_token is rejected with explicit not-saved guidance for DB and .env tokens',
+        json_encode(['dbUrl' => $uc1DbUrlAfter, 'dbErr' => $uc1DbErr, 'envUrl' => $uc1EnvUrlAfter, 'envErr' => $uc1EnvErr])
+    );
+
+    // url-change-2: Origin change WITH clear_token=1 succeeds, clears DB read/write tokens, invalidates old caches, and bumps host_ver.
+    $setPluginSettings(['write_token_encrypted' => Crypt::encryptString('old-write-uc2')]);
+    $uc2OldHash = sha1($nbUrl);
+    Cache::put('nautobot.host_ver', 1, 300);
+    Cache::put('nautobot.fleet.overview', ['old' => 1, 'baseUrl' => $nbUrl], 300);
+    Cache::put('nautobot.fleet.overview.stale', ['old' => 1, 'baseUrl' => $nbUrl], 300);
+    Cache::put('nautobot.device.'.$d1->device_id, ['old' => 1, 'baseUrl' => $nbUrl], 300);
+    Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old' => 1, 'baseUrl' => $nbUrl], 300);
+    Cache::put('nautobot.cached_device_ids', [$d1->device_id], 300);
+    Cache::put('nautobot.version.'.$uc2OldHash, '2.4.0', 300);
+    Cache::put('nautobot.apps.'.$uc2OldHash, ['app1'], 300);
+    Cache::put('nautobot.dynamic_groups.members.'.$uc2OldHash, ['groups' => []], 300);
+    $uc2Res = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => 'https://cleared-new-host.example.com',
+        'token' => '',
+        'clear_token' => '1',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $uc2Settings = SettingsStore::all(true);
+    $uc2HvAfter = (int) Cache::get('nautobot.host_ver', 1);
+    $uc2Cleared = Cache::get('nautobot.fleet.overview') === null
+        && Cache::get('nautobot.fleet.overview.stale') === null
+        && Cache::get('nautobot.device.'.$d1->device_id) === null
+        && Cache::get('nautobot.device.'.$d1->device_id.'.stale') === null
+        && Cache::get('nautobot.version.'.$uc2OldHash) === null
+        && Cache::get('nautobot.apps.'.$uc2OldHash) === null
+        && Cache::get('nautobot.dynamic_groups.members.'.$uc2OldHash) === null;
+    $setPluginSettings();
+    Cache::put('nautobot.host_ver', 1, 300);
+    $check(
+        $uc2Res->getStatusCode() === 302
+        && ($uc2Settings['url'] ?? '') === 'https://cleared-new-host.example.com'
+        && ($uc2Settings['has_db_token'] ?? true) === false
+        && ($uc2Settings['has_db_write_token'] ?? true) === false
+        && $uc2HvAfter >= 2
+        && $uc2Cleared,
+        'url-change-2: origin change with clear_token=1 saves URL, clears DB read/write tokens, clears old caches, and bumps host_ver',
+        json_encode(['url' => $uc2Settings['url'] ?? null, 'hasTok' => $uc2Settings['has_db_token'] ?? null, 'hasWrite' => $uc2Settings['has_db_write_token'] ?? null, 'hv' => $uc2HvAfter, 'cleared' => $uc2Cleared])
+    );
+
+    // url-change-3: Same-origin path change (/old -> /new) clears old caches and bumps host_ver.
+    $uc3OldUrl = 'https://same-host.example.com/old';
+    $uc3NewUrl = 'https://same-host.example.com/new';
+    $uc3OldHash = sha1($uc3OldUrl);
+    $setPluginSettings(['url' => $uc3OldUrl]);
+    Cache::put('nautobot.host_ver', 1, 300);
+    Cache::put('nautobot.fleet.overview', ['old' => 1, 'baseUrl' => $uc3OldUrl], 300);
+    Cache::put('nautobot.device.'.$d1->device_id, ['old' => 1, 'baseUrl' => $uc3OldUrl], 300);
+    Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old' => 1, 'baseUrl' => $uc3OldUrl], 300);
+    Cache::put('nautobot.cached_device_ids', [$d1->device_id], 300);
+    Cache::put('nautobot.version.'.$uc3OldHash, '3.0.0', 300);
+    $uc3Res = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => $uc3NewUrl,
+        'token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $uc3Settings = SettingsStore::all(true);
+    $uc3HvAfter = (int) Cache::get('nautobot.host_ver', 1);
+    $uc3Cleared = Cache::get('nautobot.fleet.overview') === null
+        && Cache::get('nautobot.device.'.$d1->device_id) === null
+        && Cache::get('nautobot.device.'.$d1->device_id.'.stale') === null
+        && Cache::get('nautobot.version.'.$uc3OldHash) === null;
+    $setPluginSettings();
+    Cache::put('nautobot.host_ver', 1, 300);
+    $check(
+        $uc3Res->getStatusCode() === 302
+        && ($uc3Settings['url'] ?? '') === $uc3NewUrl
+        && $uc3HvAfter >= 2
+        && $uc3Cleared,
+        'url-change-3: same-origin path change invalidates device/fleet/version caches and bumps host_ver',
+        json_encode(['url' => $uc3Settings['url'] ?? null, 'hv' => $uc3HvAfter, 'cleared' => $uc3Cleared])
+    );
+
+    // url-change-4: Direct URL change without bumping host_ver never serves old-server fresh or .stale caches.
+    $uc4OldUrl = 'https://old-server.example.com';
+    $uc4NewUrl = 'https://new-server.example.com';
+    $setPluginSettings(['url' => $uc4NewUrl, 'cache_ttl' => 120]);
+    Cache::put('nautobot.host_ver', 1, 300);
+    Cache::forget('nautobot.circuit_breaker');
+    $uc4DevKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::deviceCacheKey($d1->device_id);
+    $uc4FleetKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::fleetCacheKey();
+    $uc4PortKey = 'nautobot.port.'.$d1->device_id.'.h1.v'.max(1, (int) Cache::get('nautobot.port_ver.'.$d1->device_id, 1)).'.'.$pr3PortObj->port_id;
+    $uc4OldDev = [
+        'configured' => true,
+        'found' => true,
+        'baseUrl' => $uc4OldUrl,
+        'device' => ['id' => $d1Uuid, 'name' => 'sw-old', 'location' => 'OLD-DC', 'rack' => 'R1', 'role' => 'Switch', 'status' => 'Active', 'ui_url' => $uc4OldUrl.'/dcim/devices/'.$d1Uuid.'/'],
+    ];
+    $uc4OldFleet = [
+        'configured' => true,
+        'connected' => true,
+        'baseUrl' => $uc4OldUrl,
+        'version' => '2.4.0',
+        'devices' => [['id' => $d1Uuid, 'name' => 'sw-old', 'ui_url' => $uc4OldUrl.'/dcim/devices/'.$d1Uuid.'/']],
+    ];
+    $uc4OldPort = [
+        'configured' => true,
+        'found_device' => true,
+        'found_interface' => true,
+        'baseUrl' => $uc4OldUrl,
+        'device' => ['id' => $d1Uuid, 'name' => 'sw-old', 'ui_url' => $uc4OldUrl.'/dcim/devices/'.$d1Uuid.'/'],
+        'cable' => null,
+        'error' => null,
+    ];
+    Cache::put($uc4DevKey, $uc4OldDev, 300);
+    Cache::put($uc4DevKey.'.stale', $uc4OldDev, 300);
+    Cache::put($uc4FleetKey, $uc4OldFleet, 300);
+    Cache::put($uc4FleetKey.'.stale', $uc4OldFleet, 300);
+    Cache::put($uc4PortKey, $uc4OldPort, 300);
+
+    // 4a: Device overview hook ignores mismatched baseUrl cache.
+    $uc4Hook = (new \LibreNMS\Plugins\Nautobot\Hooks\NautobotDeviceOverview())->data($d1);
+
+    // 4b: New server fails 500 -> fleetOverview(true) and forDevice() MUST NOT fall back to old server .stale!
+    $uc4Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($uc4NewUrl, 'tok', true, 5, 2);
+    $uc4Svc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($uc4Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($uc4Client));
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(fn () => Http::response(['detail' => 'new server error'], 500));
+    $uc4FleetFail = $uc4Svc->fleetOverview(true);
+    Cache::forget('nautobot.circuit_breaker');
+    $uc4DevFail = $uc4Svc->forDevice($d1, false);
+    Cache::forget('nautobot.circuit_breaker');
+    $uc4AlertFail = $uc4Svc->buildAlertContext($d1);
+    Cache::forget('nautobot.circuit_breaker');
+    $uc4OvFail = $uc4Svc->overviewWidgetData($d1);
+    Cache::forget('nautobot.circuit_breaker');
+
+    // 4c: New server succeeds -> forDevice(), fleetOverview(), and forPort() bypass old cache & return new baseUrl!
+    Cache::put($uc4DevKey, $uc4OldDev, 300);
+    Cache::put($uc4FleetKey, $uc4OldFleet, 300);
+    Cache::put($uc4PortKey, $uc4OldPort, 300);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid, $pr3PortObj) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.2.0'], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-uc4', 'name' => (string) ($pr3PortObj->ifName ?? '1/1/1'), 'type' => ['value' => '1000base-t', 'label' => '1GE'], 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $uc4FleetOk = $uc4Svc->fleetOverview(false);
+    $uc4DevOk = $uc4Svc->forDevice($d1, false);
+    $uc4PortOk = $uc4Svc->forPort($d1, $pr3PortObj, false);
+    $setPluginSettings();
+    $check(
+        array_key_exists('summary', $uc4Hook) && $uc4Hook['summary'] === null
+        && empty($uc4FleetFail['connected']) && ($uc4FleetFail['baseUrl'] ?? '') === $uc4NewUrl
+        && empty($uc4DevFail['found']) && ($uc4DevFail['baseUrl'] ?? '') === $uc4NewUrl
+        && empty($uc4AlertFail['found'])
+        && empty($uc4OvFail['found'])
+        && ($uc4FleetOk['baseUrl'] ?? '') === $uc4NewUrl
+        && ($uc4DevOk['baseUrl'] ?? '') === $uc4NewUrl
+        && ($uc4PortOk['baseUrl'] ?? '') === $uc4NewUrl
+        && str_starts_with((string) ($uc4PortOk['device']['ui_url'] ?? ''), $uc4NewUrl.'/'),
+        'url-change-4: direct URL change without bumping host_ver ignores old-server fresh & .stale caches across all views',
+        json_encode([
+            'hookNull' => array_key_exists('summary', $uc4Hook) && $uc4Hook['summary'] === null,
+            'fleetFailUrl' => $uc4FleetFail['baseUrl'] ?? null,
+            'fleetFailConn' => $uc4FleetFail['connected'] ?? null,
+            'devFailUrl' => $uc4DevFail['baseUrl'] ?? null,
+            'devFailFound' => $uc4DevFail['found'] ?? null,
+            'alertFound' => $uc4AlertFail['found'] ?? null,
+            'ovFound' => $uc4OvFail['found'] ?? null,
+            'fleetOkUrl' => $uc4FleetOk['baseUrl'] ?? null,
+            'devOkUrl' => $uc4DevOk['baseUrl'] ?? null,
+            'portOkUrl' => $uc4PortOk['baseUrl'] ?? null,
+            'portUiUrl' => $uc4PortOk['device']['ui_url'] ?? null,
+        ])
+    );
+
+    // url-change-5: Blank url falling back to a different .env NAUTOBOT_URL origin guards saved DB read & write tokens.
+    $uc5OrigEnvUrl = config('nautobot.url');
+    $uc5OrigEnvTok = config('nautobot.token');
+    try {
+        config(['nautobot.url' => 'https://env-other-origin.example.com', 'nautobot.token' => 'env-other-tok']);
+        $setPluginSettings(['write_token_encrypted' => Crypt::encryptString('old-write-uc5')]);
+        $uc5OldHash = sha1($nbUrl);
+        Cache::put('nautobot.host_ver', 1, 300);
+        Cache::put('nautobot.fleet.overview', ['old' => 1, 'baseUrl' => $nbUrl], 300);
+        Cache::put('nautobot.version.'.$uc5OldHash, '2.4.0', 300);
+
+        // 5a: Rejected without clear_token — DB url, read token, and write token remain intact.
+        $uc5BlockRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => '',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc5BlockErr = (string) $app->make('session')->driver()->get('nb_err', '');
+        $uc5AfterBlock = SettingsStore::all(true);
+
+        // 5b: Allowed with clear_token=1 — DB read & write tokens cleared, effective URL becomes .env origin, caches cleared.
+        $uc5ClearRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => '',
+            'token' => '',
+            'write_token' => '',
+            'clear_token' => '1',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc5ClearOk = (string) $app->make('session')->driver()->get('nb_ok', '');
+        $uc5AfterClear = SettingsStore::all(true);
+        $uc5HvAfter = (int) Cache::get('nautobot.host_ver', 1);
+        $uc5CachesCleared = Cache::get('nautobot.fleet.overview') === null && Cache::get('nautobot.version.'.$uc5OldHash) === null;
+    } finally {
+        config(['nautobot.url' => $uc5OrigEnvUrl, 'nautobot.token' => $uc5OrigEnvTok]);
+        Cache::put('nautobot.host_ver', 1, 300);
+        $setPluginSettings();
+    }
+    $check(
+        $uc5BlockRes->getStatusCode() === 302
+        && str_contains($uc5BlockErr, 'Settings were not saved.')
+        && ($uc5AfterBlock['url'] ?? '') === $nbUrl
+        && ($uc5AfterBlock['has_db_token'] ?? false) === true
+        && ($uc5AfterBlock['has_db_write_token'] ?? false) === true
+        && $uc5ClearRes->getStatusCode() === 302
+        && str_contains($uc5ClearOk, 'NAUTOBOT_TOKEN from .env will be sent to the new host')
+        && ($uc5AfterClear['url'] ?? '') === 'https://env-other-origin.example.com'
+        && ($uc5AfterClear['has_db_token'] ?? true) === false
+        && ($uc5AfterClear['has_db_write_token'] ?? true) === false
+        && $uc5HvAfter >= 2
+        && $uc5CachesCleared,
+        'url-change-5: blank url falling back to a different .env origin guards DB read & write tokens until clear_token=1',
+        json_encode([
+            'blockUrl' => $uc5AfterBlock['url'] ?? null,
+            'blockHasTok' => $uc5AfterBlock['has_db_token'] ?? null,
+            'blockHasWrite' => $uc5AfterBlock['has_db_write_token'] ?? null,
+            'blockErr' => $uc5BlockErr,
+            'clearUrl' => $uc5AfterClear['url'] ?? null,
+            'clearHasTok' => $uc5AfterClear['has_db_token'] ?? null,
+            'clearHasWrite' => $uc5AfterClear['has_db_write_token'] ?? null,
+            'clearOk' => $uc5ClearOk,
+            'hv' => $uc5HvAfter,
+            'cleared' => $uc5CachesCleared,
+        ])
+    );
+
+    // url-change-6: Non-empty token / write_token wins when clear_token / clear_write_token is also checked.
+    $setPluginSettings();
+    SettingsStore::save([
+        'url' => $nbUrl,
+        'token' => 'keep-new-read-uc6',
+        'clear_token' => '1',
+        'write_token' => 'keep-new-write-uc6',
+        'clear_write_token' => '1',
+        'verify_ssl' => '1',
+    ]);
+    $uc6After = SettingsStore::all(true);
+    $setPluginSettings();
+    $check(
+        ($uc6After['has_db_token'] ?? false) === true
+        && ($uc6After['token'] ?? '') === 'keep-new-read-uc6'
+        && ($uc6After['has_db_write_token'] ?? false) === true
+        && ($uc6After['write_token'] ?? '') === 'keep-new-write-uc6',
+        'url-change-6: non-empty new token and write_token take precedence over clear_token and clear_write_token',
+        json_encode(['hasTok' => $uc6After['has_db_token'] ?? null, 'hasWrite' => $uc6After['has_db_write_token'] ?? null])
+    );
+
+    // url-change-7: Non-success forPort() results stamp baseUrl and are bypassed on URL change without bumping host_ver.
+    $uc7OldUrl = 'https://old-port-err.example.com';
+    $uc7NewUrl = 'https://new-port-ok.example.com';
+    $setPluginSettings(['url' => $uc7OldUrl, 'cache_ttl' => 120]);
+    Cache::put('nautobot.host_ver', 1, 300);
+    Cache::forget('nautobot.circuit_breaker');
+    $uc7OldClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($uc7OldUrl, 'tok', true, 5, 2);
+    $uc7OldSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($uc7OldClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($uc7OldClient));
+    // 7a: device not found
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(fn () => Http::response(['count' => 0, 'next' => null, 'results' => []], 200));
+    $uc7NotFoundDev = $uc7OldSvc->forPort($d1, $pr3PortObj, true);
+    $uc7PortKey = 'nautobot.port.'.$d1->device_id.'.h1.v'.max(1, (int) Cache::get('nautobot.port_ver.'.$d1->device_id, 1)).'.'.$pr3PortObj->port_id;
+    $uc7CachedDev = Cache::get($uc7PortKey);
+    // 7b: interface not found
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $uc7NotFoundIf = $uc7OldSvc->forPort($d1, $pr3PortObj, true);
+    $uc7CachedIf = Cache::get($uc7PortKey);
+    // 7c: new server client without bumping host_ver ignores cached interface-not-found result.
+    $uc7NewClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($uc7NewUrl, 'tok', true, 5, 2);
+    $uc7NewSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($uc7NewClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($uc7NewClient));
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid, $pr3PortObj) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-uc7', 'name' => (string) ($pr3PortObj->ifName ?? '1/1/1'), 'type' => ['value' => '1000base-t', 'label' => '1GE'], 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $uc7NewOk = $uc7NewSvc->forPort($d1, $pr3PortObj, false);
+    $setPluginSettings();
+    $check(
+        ($uc7NotFoundDev['baseUrl'] ?? '') === $uc7OldUrl
+        && ($uc7CachedDev['baseUrl'] ?? '') === $uc7OldUrl
+        && ($uc7NotFoundIf['baseUrl'] ?? '') === $uc7OldUrl
+        && ($uc7CachedIf['baseUrl'] ?? '') === $uc7OldUrl
+        && ($uc7NewOk['baseUrl'] ?? '') === $uc7NewUrl
+        && ! empty($uc7NewOk['found_interface']),
+        'url-change-7: non-success forPort results stamp baseUrl and are bypassed on URL change without bumping host_ver',
+        json_encode([
+            'devUrl' => $uc7NotFoundDev['baseUrl'] ?? null,
+            'cachedDevUrl' => $uc7CachedDev['baseUrl'] ?? null,
+            'ifUrl' => $uc7NotFoundIf['baseUrl'] ?? null,
+            'cachedIfUrl' => $uc7CachedIf['baseUrl'] ?? null,
+            'newUrl' => $uc7NewOk['baseUrl'] ?? null,
+            'newFoundIf' => $uc7NewOk['found_interface'] ?? null,
+        ])
+    );
+
+    // url-change-8: clear_token=1 on origin change reports accurate message when NAUTOBOT_TOKEN is unset in .env.
+    $uc8OrigEnvTok = config('nautobot.token');
+    try {
+        config(['nautobot.token' => '']);
+        $setPluginSettings();
+        $uc8Res = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://no-env-tok-host.example.com',
+            'token' => '',
+            'clear_token' => '1',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc8Ok = (string) $app->make('session')->driver()->get('nb_ok', '');
+    } finally {
+        config(['nautobot.token' => $uc8OrigEnvTok]);
+        Cache::put('nautobot.host_ver', 1, 300);
+        $setPluginSettings();
+    }
+    $check(
+        $uc8Res->getStatusCode() === 302
+        && str_contains($uc8Ok, 'no NAUTOBOT_TOKEN is set in .env')
+        && ! str_contains($uc8Ok, 'will be sent'),
+        'url-change-8: clear_token=1 on origin change does not claim NAUTOBOT_TOKEN fallback when unset in .env',
+        json_encode(['ok' => $uc8Ok])
+    );
+
+    // url-change-9: Two-save token bypass guard when .env NAUTOBOT_URL is empty.
+    $uc9OrigEnvUrl = config('nautobot.url');
+    $uc9OrigEnvTok = config('nautobot.token');
+    try {
+        config(['nautobot.url' => '', 'nautobot.token' => 'env-tok-uc9']);
+        $setPluginSettings(['write_token_encrypted' => Crypt::encryptString('old-write-uc9')]);
+        $uc9OldHash = sha1($nbUrl);
+        Cache::put('nautobot.host_ver', 1, 300);
+        Cache::put('nautobot.fleet.overview', ['old' => 1, 'baseUrl' => $nbUrl], 300);
+        Cache::put('nautobot.version.'.$uc9OldHash, '2.4.0', 300);
+
+        // Save 1a: Blanking configured URL with no .env URL and no token/clear_token is rejected.
+        $uc9S1BlockRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => '',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S1BlockErr = (string) $app->make('session')->driver()->get('nb_err', '');
+        $uc9S1BlockAfter = SettingsStore::all(true);
+
+        // Save 1b: Blanking configured URL WITH clear_token=1 succeeds, clears DB read & write tokens, and clears caches.
+        $uc9S1ClearRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => '',
+            'token' => '',
+            'write_token' => '',
+            'clear_token' => '1',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S1ClearOk = (string) $app->make('session')->driver()->get('nb_ok', '');
+        $uc9S1ClearAfter = SettingsStore::all(true);
+        $uc9S1Hv = (int) Cache::get('nautobot.host_ver', 1);
+        $uc9S1CachesCleared = Cache::get('nautobot.fleet.overview') === null && Cache::get('nautobot.version.'.$uc9OldHash) === null;
+
+        // Save 2a: From already-blank URL with stale DB read & write tokens, entering https://other-host without token/clear_token is rejected.
+        $setPluginSettings(['url' => '', 'write_token_encrypted' => Crypt::encryptString('stale-write-uc9')]);
+        $uc9S2BlockRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://other-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S2BlockErr = (string) $app->make('session')->driver()->get('nb_err', '');
+        $uc9S2BlockAfter = SettingsStore::all(true);
+
+        // Save 2b: Same blank-URL state WITH clear_token=1 saves URL and clears both stale DB read & write tokens.
+        $uc9S2ClearRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://other-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'clear_token' => '1',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S2ClearAfter = SettingsStore::all(true);
+
+        // Save 2c: Blank-URL state with ONLY stale DB write_token (no DB read token) saves URL and clears stale write_token.
+        $uc9Plugin = Plugin::query()->where('plugin_name', 'nautobot')->first();
+        $uc9Plugin->settings = [
+            'url' => '',
+            'write_token_encrypted' => Crypt::encryptString('stale-write-only-uc9'),
+        ];
+        $uc9Plugin->save();
+        SettingsStore::all(true);
+        $uc9S2WriteOnlyRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://other-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9S2WriteOnlyAfter = SettingsStore::all(true);
+
+        // Save 2d: True first-time setup (blank URL, no DB tokens, .env token only) succeeds cleanly.
+        $uc9Plugin->settings = ['url' => ''];
+        $uc9Plugin->save();
+        SettingsStore::all(true);
+        $uc9FirstRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+            'url' => 'https://first-time-host.example.com',
+            'token' => '',
+            'write_token' => '',
+            'verify_ssl' => '1',
+        ]), $admin);
+        $uc9FirstAfter = SettingsStore::all(true);
+    } finally {
+        config(['nautobot.url' => $uc9OrigEnvUrl, 'nautobot.token' => $uc9OrigEnvTok]);
+        Cache::put('nautobot.host_ver', 1, 300);
+        $setPluginSettings();
+    }
+    $check(
+        $uc9S1BlockRes->getStatusCode() === 302
+        && str_contains($uc9S1BlockErr, 'Settings were not saved.')
+        && ! str_contains($uc9S1BlockErr, 'new host')
+        && ($uc9S1BlockAfter['url'] ?? '') === $nbUrl
+        && ($uc9S1BlockAfter['has_db_token'] ?? false) === true
+        && ($uc9S1BlockAfter['has_db_write_token'] ?? false) === true
+        && $uc9S1ClearRes->getStatusCode() === 302
+        && ! str_contains($uc9S1ClearOk, 'new host')
+        && ($uc9S1ClearAfter['url'] ?? 'x') === ''
+        && ($uc9S1ClearAfter['has_db_token'] ?? true) === false
+        && ($uc9S1ClearAfter['has_db_write_token'] ?? true) === false
+        && $uc9S1Hv >= 2
+        && $uc9S1CachesCleared
+        && $uc9S2BlockRes->getStatusCode() === 302
+        && str_contains($uc9S2BlockErr, 'Settings were not saved.')
+        && ($uc9S2BlockAfter['url'] ?? 'x') === ''
+        && ($uc9S2BlockAfter['has_db_token'] ?? false) === true
+        && ($uc9S2BlockAfter['has_db_write_token'] ?? false) === true
+        && $uc9S2ClearRes->getStatusCode() === 302
+        && ($uc9S2ClearAfter['url'] ?? '') === 'https://other-host.example.com'
+        && ($uc9S2ClearAfter['has_db_token'] ?? true) === false
+        && ($uc9S2ClearAfter['has_db_write_token'] ?? true) === false
+        && $uc9S2WriteOnlyRes->getStatusCode() === 302
+        && ($uc9S2WriteOnlyAfter['url'] ?? '') === 'https://other-host.example.com'
+        && ($uc9S2WriteOnlyAfter['has_db_write_token'] ?? true) === false
+        && $uc9FirstRes->getStatusCode() === 302
+        && ($uc9FirstAfter['url'] ?? '') === 'https://first-time-host.example.com',
+        'url-change-9: empty .env URL blocks two-save token reuse, clears stale DB read/write tokens, avoids new-host copy when blank, and keeps .env-only first-time setup working',
+        json_encode([
+            's1Block' => ['url' => $uc9S1BlockAfter['url'] ?? null, 'tok' => $uc9S1BlockAfter['has_db_token'] ?? null, 'w' => $uc9S1BlockAfter['has_db_write_token'] ?? null, 'err' => $uc9S1BlockErr],
+            's1Clear' => ['url' => $uc9S1ClearAfter['url'] ?? null, 'tok' => $uc9S1ClearAfter['has_db_token'] ?? null, 'w' => $uc9S1ClearAfter['has_db_write_token'] ?? null, 'ok' => $uc9S1ClearOk, 'hv' => $uc9S1Hv, 'clr' => $uc9S1CachesCleared],
+            's2Block' => ['url' => $uc9S2BlockAfter['url'] ?? null, 'tok' => $uc9S2BlockAfter['has_db_token'] ?? null, 'w' => $uc9S2BlockAfter['has_db_write_token'] ?? null],
+            's2Clear' => ['url' => $uc9S2ClearAfter['url'] ?? null, 'tok' => $uc9S2ClearAfter['has_db_token'] ?? null, 'w' => $uc9S2ClearAfter['has_db_write_token'] ?? null],
+            's2WriteOnly' => ['url' => $uc9S2WriteOnlyAfter['url'] ?? null, 'w' => $uc9S2WriteOnlyAfter['has_db_write_token'] ?? null],
+            'first' => ['url' => $uc9FirstAfter['url'] ?? null],
+        ])
+    );
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();

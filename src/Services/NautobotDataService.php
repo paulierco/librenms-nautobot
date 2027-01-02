@@ -52,7 +52,7 @@ final class NautobotDataService
         if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
-                if (is_array($cached)) {
+                if (is_array($cached) && self::cachedMatchesBaseUrl($cached, $this->client->baseUrl())) {
                     ApiMetricsStore::recordCache(true);
                     $cached['write_audit'] = WriteAuditStore::recentForDevice($deviceId, 20);
 
@@ -75,7 +75,7 @@ final class NautobotDataService
         if (! empty($data['error']) && class_exists(Cache::class)) {
             try {
                 $stale = Cache::get($staleKey);
-                if (is_array($stale) && ! empty($stale['found'])) {
+                if (is_array($stale) && ! empty($stale['found']) && self::cachedMatchesBaseUrl($stale, $this->client->baseUrl())) {
                     $stale['stale'] = true;
                     $stale['stale_reason'] = (string) ($data['error_label'] ?? 'API unavailable').': '.$data['error'];
                     $stale['write_safe'] = false;
@@ -146,7 +146,7 @@ final class NautobotDataService
         if ($deviceId > 0) {
             try {
                 $cached = Cache::get(self::deviceCacheKey($deviceId));
-                if (is_array($cached)) {
+                if (is_array($cached) && self::cachedMatchesBaseUrl($cached, $this->client->baseUrl())) {
                     return self::summarizeForOverviewWidget($cached);
                 }
             } catch (Throwable) {
@@ -271,11 +271,11 @@ final class NautobotDataService
         if ($deviceId > 0 && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
-                if (is_array($cached) && isset($cached['device']) && is_array($cached['device'])) {
+                if (is_array($cached) && isset($cached['device']) && is_array($cached['device']) && self::cachedMatchesBaseUrl($cached, $this->client->baseUrl())) {
                     $ctx = $cached;
                 } else {
                     $stale = Cache::get($cacheKey.'.stale');
-                    if (is_array($stale) && ! empty($stale['found']) && isset($stale['device']) && is_array($stale['device'])) {
+                    if (is_array($stale) && ! empty($stale['found']) && isset($stale['device']) && is_array($stale['device']) && self::cachedMatchesBaseUrl($stale, $this->client->baseUrl())) {
                         $stale['stale'] = true;
                         $ctx = $stale;
                     }
@@ -1127,6 +1127,22 @@ final class NautobotDataService
         return '';
     }
 
+    /**
+     * Check whether a cached payload belongs to the current Nautobot base URL.
+     * Legacy/fixture entries without a stored `baseUrl` are treated as matching.
+     *
+     * @param array<string, mixed> $cached
+     */
+    public static function cachedMatchesBaseUrl(array $cached, string $baseUrl): bool
+    {
+        $cachedUrl = rtrim(trim((string) ($cached['baseUrl'] ?? '')), '/');
+        if ($cachedUrl === '') {
+            return true;
+        }
+
+        return $cachedUrl === rtrim(trim($baseUrl), '/');
+    }
+
     public static function deviceCacheKey(int $deviceId): string
     {
         $hv = 1;
@@ -1183,7 +1199,7 @@ final class NautobotDataService
         if ($ttl > 0 && ! $refresh && $portId > 0 && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
-                if (is_array($cached)) {
+                if (is_array($cached) && self::cachedMatchesBaseUrl($cached, $this->client->baseUrl())) {
                     return $cached;
                 }
             } catch (Throwable) {
@@ -1198,6 +1214,7 @@ final class NautobotDataService
         } finally {
             $this->client->setDeadline($prevDeadline);
         }
+        $result['baseUrl'] = $this->client->baseUrl();
 
         if ($ttl > 0 && $portId > 0 && class_exists(Cache::class)) {
             try {
@@ -1643,7 +1660,7 @@ final class NautobotDataService
         if ($ttl > 0 && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
-                if (is_array($cached)) {
+                if (is_array($cached) && self::cachedMatchesBaseUrl($cached, $this->client->baseUrl())) {
                     $existingCached = $cached;
                     if (! $refresh) {
                         return $cached;
@@ -1668,7 +1685,7 @@ final class NautobotDataService
         if (empty($data['connected']) && class_exists(Cache::class)) {
             try {
                 $stale = Cache::get($staleKey);
-                if (is_array($stale) && ! empty($stale['connected'])) {
+                if (is_array($stale) && ! empty($stale['connected']) && self::cachedMatchesBaseUrl($stale, $this->client->baseUrl())) {
                     $stale['stale'] = true;
                     $stale['stale_reason'] = (string) ($data['error_label'] ?? 'API unavailable').': '.($data['error'] ?? 'Connection failed');
 

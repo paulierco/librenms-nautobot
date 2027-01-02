@@ -273,16 +273,16 @@ final class SettingsStore
                 unset($next['api_token']);
             }
 
-            if (! empty($input['clear_token'])) {
-                unset($next['token_encrypted']);
-            } elseif (isset($input['token']) && trim((string) $input['token']) !== '') {
+            if (isset($input['token']) && trim((string) $input['token']) !== '') {
                 $next['token_encrypted'] = self::encryptToken(trim((string) $input['token']));
+            } elseif (! empty($input['clear_token'])) {
+                unset($next['token_encrypted']);
             }
 
-            if (! empty($input['clear_write_token'])) {
-                unset($next['write_token_encrypted']);
-            } elseif (isset($input['write_token']) && trim((string) $input['write_token']) !== '') {
+            if (isset($input['write_token']) && trim((string) $input['write_token']) !== '') {
                 $next['write_token_encrypted'] = self::encryptToken(trim((string) $input['write_token']));
+            } elseif (! empty($input['clear_write_token'])) {
+                unset($next['write_token_encrypted']);
             }
 
             $plugin->settings = $next;

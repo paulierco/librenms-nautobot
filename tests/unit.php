@@ -3055,4 +3055,19 @@ ok(str_contains($pr5OverviewBlade, "\$fleet['truncatedDatasets']")
     && str_contains($pr5OverviewBlade, 'live refresh incomplete'),
     'pr5-ui: overview/index.blade.php renders distinct notices for pagination caps, time limits, dataset errors, and stale partial refreshes');
 
+// URL-change cache guard & settings UI guidance tests.
+ok(NautobotDataService::cachedMatchesBaseUrl(['baseUrl' => 'https://10.0.0.1/'], 'https://10.0.0.1') === true
+    && NautobotDataService::cachedMatchesBaseUrl(['baseUrl' => 'http://10.0.0.1'], 'http://10.0.0.2') === false
+    && NautobotDataService::cachedMatchesBaseUrl(['baseUrl' => 'https://10.0.0.1/old'], 'https://10.0.0.1/new') === false
+    && NautobotDataService::cachedMatchesBaseUrl(['found' => true], 'https://10.0.0.2') === true
+    && NautobotDataService::cachedMatchesBaseUrl(['baseUrl' => ''], 'https://10.0.0.2') === true,
+    'url-change: cachedMatchesBaseUrl rejects mismatched IP/path and allows matching or legacy entries without baseUrl');
+
+ok(str_contains($settingsBlade, "session('nb_err')")
+    && str_contains($settingsBlade, "session('nb_ok')")
+    && str_contains($settingsBlade, 'Changing host/scheme/port requires entering an API token')
+    && str_contains($settingsBlade, 'override')
+    && preg_match('/id="nb-url"[^>]*\brequired\b/', $settingsBlade) !== 1,
+    'url-change: settings/index.blade.php renders flash alerts, documents URL-change token requirement & .env override, and allows blank URL for .env fallback');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
