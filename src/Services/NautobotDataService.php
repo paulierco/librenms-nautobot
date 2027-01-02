@@ -1214,6 +1214,7 @@ final class NautobotDataService
         } finally {
             $this->client->setDeadline($prevDeadline);
         }
+        $result['baseUrl'] = $this->client->baseUrl();
 
         if ($ttl > 0 && $portId > 0 && class_exists(Cache::class)) {
             try {
@@ -1494,7 +1495,6 @@ final class NautobotDataService
                 'found_device' => true,
                 'found_interface' => true,
                 'write_safe' => (bool) ($match['write_safe'] ?? false),
-                'baseUrl' => $baseUrl,
                 'device' => $nbDev,
                 'interface' => $iface,
                 'cable' => null,
@@ -1565,7 +1565,6 @@ final class NautobotDataService
             'found_device' => true,
             'found_interface' => true,
             'write_safe' => (bool) ($match['write_safe'] ?? false),
-            'baseUrl' => $baseUrl,
             'device' => $nbDev,
             'interface' => $iface,
             'cable' => $detail,

@@ -31,15 +31,23 @@ final class NautobotSettingsController
 
         $current = SettingsStore::all(true);
         $oldUrl = rtrim(trim((string) ($current['url'] ?? '')), '/');
-        $newUrl = rtrim(trim((string) $request->input('url', '')), '/');
+        $submittedUrl = rtrim(trim((string) $request->input('url', '')), '/');
+        $envUrl = rtrim(trim((string) config('nautobot.url', '')), '/');
+        $envToken = trim((string) config('nautobot.token', ''));
+        $envWriteToken = trim((string) config('nautobot.write_token', ''));
+        $newUrl = $submittedUrl !== '' ? $submittedUrl : $envUrl;
         $newToken = trim((string) $request->input('token', ''));
         $clearToken = filter_var($request->input('clear_token'), FILTER_VALIDATE_BOOL);
         $originChanged = $oldUrl !== '' && $newUrl !== '' && ! NautobotClient::matchesOrigin($oldUrl, $newUrl);
 
         if ($originChanged && $newToken === '' && ! $clearToken) {
-            $msg = ! empty($current['has_db_token'])
-                ? 'Settings were not saved. Enter an API token when changing the Nautobot URL (the saved token is never reused for a different host, scheme, or port), or check "Clear saved DB token" to fall back to NAUTOBOT_TOKEN from .env.'
-                : 'Settings were not saved. Enter an API token when changing the Nautobot URL (a token from .env is never automatically sent to a different host, scheme, or port). To use .env only, update NAUTOBOT_URL in .env and clear the URL in Settings.';
+            if (! empty($current['has_db_token'])) {
+                $msg = $envToken !== ''
+                    ? 'Settings were not saved. Enter an API token when changing the Nautobot URL (the saved token is never reused for a different host, scheme, or port), or check "Clear saved DB token" to clear it and send NAUTOBOT_TOKEN from .env to the new host.'
+                    : 'Settings were not saved. Enter an API token when changing the Nautobot URL (the saved token is never reused for a different host, scheme, or port), or check "Clear saved DB token" to clear it and leave the token unset.';
+            } else {
+                $msg = 'Settings were not saved. Enter an API token when changing the Nautobot URL (saved DB tokens are never reused for a different host, scheme, or port). If NAUTOBOT_WRITE_TOKEN is set in .env it may still apply for writes.';
+            }
 
             return redirect()
                 ->route('nautobot.settings')
@@ -91,9 +99,16 @@ final class NautobotSettingsController
             }
         }
 
-        $okMsg = ($originChanged && $newToken === '' && $clearToken)
-            ? 'Nautobot settings saved. Saved DB token cleared; falling back to NAUTOBOT_TOKEN from .env.'
-            : 'Nautobot settings saved.';
+        if ($originChanged && $newToken === '' && $clearToken) {
+            $okMsg = $envToken !== ''
+                ? 'Nautobot settings saved. Saved DB token cleared; NAUTOBOT_TOKEN from .env will be sent to the new host.'
+                : 'Nautobot settings saved. Saved DB token cleared; no NAUTOBOT_TOKEN is set in .env.';
+            if ($envWriteToken !== '' && trim((string) ($payload['write_token'] ?? '')) === '') {
+                $okMsg .= ' Note: NAUTOBOT_WRITE_TOKEN from .env will still apply for writes.';
+            }
+        } else {
+            $okMsg = 'Nautobot settings saved.';
+        }
 
         return redirect()
             ->route('nautobot.settings')

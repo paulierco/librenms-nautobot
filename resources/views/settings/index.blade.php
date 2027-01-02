@@ -25,8 +25,8 @@
                     <div class="col-md-4">
                         <div class="form-group">
                             <label for="nb-url">Nautobot Base URL</label>
-                            <input type="url" class="form-control" id="nb-url" name="url" value="{{ $settings['url'] ?? '' }}" placeholder="https://nautobot.example.com" required>
-                            <small class="text-muted">Changing host/scheme/port requires entering an API token (or clearing the saved DB token). Saved DB values override <code>.env</code>.</small>
+                            <input type="url" class="form-control" id="nb-url" name="url" value="{{ $settings['url'] ?? '' }}" placeholder="https://nautobot.example.com">
+                            <small class="text-muted">Leave blank to use <code>NAUTOBOT_URL</code> from <code>.env</code>. Changing host/scheme/port requires entering an API token (or clearing the saved DB token). Saved DB values override <code>.env</code>.</small>
                         </div>
                     </div>
                     <div class="col-md-4">

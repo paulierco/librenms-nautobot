@@ -3066,7 +3066,8 @@ ok(NautobotDataService::cachedMatchesBaseUrl(['baseUrl' => 'https://10.0.0.1/'],
 ok(str_contains($settingsBlade, "session('nb_err')")
     && str_contains($settingsBlade, "session('nb_ok')")
     && str_contains($settingsBlade, 'Changing host/scheme/port requires entering an API token')
-    && str_contains($settingsBlade, 'override'),
-    'url-change: settings/index.blade.php renders flash alerts and documents URL-change token requirement & .env override');
+    && str_contains($settingsBlade, 'override')
+    && preg_match('/id="nb-url"[^>]*\brequired\b/', $settingsBlade) !== 1,
+    'url-change: settings/index.blade.php renders flash alerts, documents URL-change token requirement & .env override, and allows blank URL for .env fallback');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";
