@@ -7861,7 +7861,7 @@ try {
     });
     $pcPrevAlias = (string) (DB::table('ports')->where('port_id', $p1->port_id)->value('ifAlias') ?? '');
     DB::table('ports')->where('port_id', $p1->port_id)->update(['ifAlias' => 'live-desc']);
-    $pcUnauthRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check", ['Accept' => 'application/json'], null, $restricted);
+    $pcUnauthRes = $send('GET', "/device/{$d2->device_id}/nautobot/port-check", ['Accept' => 'application/json'], null, $restricted);
     $pcOkRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?refresh=1", ['Accept' => 'application/json'], null, $admin);
     $pcOkJson = json_decode((string) $pcOkRes->getContent(), true) ?: [];
     $pcCsvRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?format=csv&include_matching=1", [], null, $admin);

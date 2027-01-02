@@ -113,13 +113,16 @@ final class PortCheckService
         }
 
         $nbAt = gmdate('Y-m-d H:i:s').' UTC';
-        if ($nbError !== null || $ifRes === null) {
+        if ($nbError === null && $ifRes === null) {
+            $nbError = 'Nautobot is unavailable.';
+        }
+        if ($nbError !== null) {
             if ($deviceId > 0 && class_exists(Cache::class)) {
                 try {
                     $stale = Cache::get($staleKey);
                     if (is_array($stale) && ! empty($stale['ok']) && NautobotDataService::cachedMatchesBaseUrl($stale, $currentBaseUrl)) {
                         $stale['stale'] = true;
-                        $stale['stale_reason'] = $nbError ?? 'Nautobot is unavailable.';
+                        $stale['stale_reason'] = $nbError;
 
                         return $stale;
                     }
@@ -131,7 +134,7 @@ final class PortCheckService
                 'ok' => false,
                 'configured' => true,
                 'baseUrl' => $currentBaseUrl,
-                'error' => $nbError ?? 'Nautobot is unavailable.',
+                'error' => $nbError,
                 'stale' => false,
                 'stale_reason' => '',
                 'title' => 'Could not run port check',
