@@ -970,7 +970,7 @@ final class NautobotDataService
         }
 
         $maxB = max($expectedLanes, count($bBySlot) > 0 ? max(array_keys($bBySlot)) : 1);
-        $isBreakout = $maxB > 1 || str_contains(strtolower($cableKind), 'breakout');
+        $isBreakout = $maxB > 1 || count($aBySlot) > 1 || str_contains(strtolower($cableKind), 'breakout');
         $sideB = [];
         for ($i = 1; $i <= max(1, $maxB); $i++) {
             $sideB[] = $bBySlot[$i] ?? self::emptyTerminationSlot('B', $i);
@@ -1973,7 +1973,7 @@ query ($id: ID!) {
       description
       cable { id label type color length length_unit _custom_field_data }
       connected_endpoint {
-        ... on InterfaceType { name device { name } }
+        ... on InterfaceType { name device { id name } }
         ... on CircuitTerminationType { term_side circuit { cid } }
       }
     }
@@ -2009,9 +2009,9 @@ query ($id: ID!) {
       description
       cable { id label type color length length_unit _custom_field_data }
       connected_endpoint {
-        ... on InterfaceType { name device { name } }
-        ... on FrontPortType { name device { name } }
-        ... on RearPortType { name device { name } }
+        ... on InterfaceType { name device { id name } }
+        ... on FrontPortType { name device { id name } }
+        ... on RearPortType { name device { id name } }
         ... on CircuitTerminationType { term_side circuit { cid } }
       }
     }
@@ -2076,8 +2076,10 @@ GQL;
             $cab = $if['cable'];
             $ep = is_array($if['connected_endpoint'] ?? null) ? $if['connected_endpoint'] : null;
             $remote = '';
+            $remoteDeviceId = '';
             if ($ep !== null) {
                 $rDev = (string) ($ep['device']['name'] ?? $ep['circuit']['cid'] ?? '');
+                $remoteDeviceId = (string) ($ep['device']['id'] ?? '');
                 $rPort = (string) ($ep['name'] ?? (isset($ep['term_side']) ? 'Side '.$ep['term_side'] : ''));
                 $remote = trim($rDev !== '' ? $rDev.' : '.$rPort : $rPort);
             }
@@ -2103,6 +2105,7 @@ GQL;
                 'cable_length' => $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '',
                 'cable_url' => $baseUrl !== '' && $cabId !== '' ? $baseUrl.'/dcim/cables/'.$cabId.'/' : '',
                 'remote' => $remote,
+                'remote_device_id' => $remoteDeviceId,
             ];
         }
 
@@ -2389,10 +2392,12 @@ GQL;
             $ep = is_array($iface['connected_endpoint'] ?? null) ? $iface['connected_endpoint'] : null;
             $epType = (string) ($iface['connected_endpoint_type'] ?? '');
             $remote = '';
+            $remoteDeviceId = '';
             if ($ep !== null) {
                 $rDev = (string) ($ep['device']['name'] ?? $ep['device']['display'] ?? $ep['circuit']['cid'] ?? '');
-                if ($rDev === '' && ! empty($ep['device']['id'])) {
-                    $rDev = $this->resolveDeviceNameById((string) $ep['device']['id']);
+                $remoteDeviceId = (string) ($ep['device']['id'] ?? '');
+                if ($rDev === '' && $remoteDeviceId !== '') {
+                    $rDev = $this->resolveDeviceNameById($remoteDeviceId);
                 }
                 $rPort = (string) ($ep['name'] ?? $ep['display'] ?? '');
                 $remote = $rDev !== '' && $rPort !== '' && $rDev !== $rPort
@@ -2432,6 +2437,7 @@ GQL;
                 'cable_length' => $len !== null && $len !== '' ? trim($len.' '.$lenUnit) : '',
                 'cable_status' => (string) ($cable['status']['name'] ?? $cable['status']['label'] ?? ''),
                 'remote' => $remote,
+                'remote_device_id' => $remoteDeviceId,
                 'remote_type' => $remoteType,
                 'cable_url' => $baseUrl !== '' && ! empty($cable['id']) ? $baseUrl.'/dcim/cables/'.$cable['id'].'/' : '',
             ];
@@ -4591,15 +4597,16 @@ GQL;
 
     /**
      * Compare LibreNMS's active LLDP/CDP neighbor table against documented Nautobot cables on this device.
+     * Resolves IP/alias neighbors strictly from local DB + pinned bindings/device_map (memoized, zero Nautobot API calls).
      *
      * @param list<array<string, mixed>> $nbCables
-     * @return array{enabled:bool,matched:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>}
+     * @return array{enabled:bool,matched:int,matched_via_alias:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>,history?:list<array<string,string>>}
      */
     public function buildLldpCableAudit(object $lnmsDevice, array $nbCables): array
     {
         $deviceId = (int) ($lnmsDevice->device_id ?? 0);
         if ($deviceId <= 0 || ! class_exists(\App\Models\Link::class)) {
-            return ['enabled' => true, 'matched' => 0, 'undocumented' => [], 'mismatches' => []];
+            return ['enabled' => true, 'matched' => 0, 'matched_via_alias' => 0, 'undocumented' => [], 'mismatches' => []];
         }
 
         try {
@@ -4613,8 +4620,82 @@ GQL;
                 ])
                 ->get();
         } catch (Throwable) {
-            return ['enabled' => true, 'matched' => 0, 'undocumented' => [], 'mismatches' => []];
+            return ['enabled' => true, 'matched' => 0, 'matched_via_alias' => 0, 'undocumented' => [], 'mismatches' => []];
         }
+
+        $bindings = SettingsStore::allDeviceBindings();
+        $deviceMap = DeviceMatcher::parseMap((string) SettingsStore::get('device_map', '{}'));
+        /** @var array<string, ?object> $localByRemoteStr */
+        $localByRemoteStr = [];
+        /** @var array<int, array{uuid:string,name:string,explicit:string,via:string}> $aliasByDevId */
+        $aliasByDevId = [];
+        /** @var array<string, bool> $sysNameUniqueMemo */
+        $sysNameUniqueMemo = [];
+
+        $resolveAlias = function (?object $remoteObj, string $rawRemote) use (
+            $bindings,
+            $deviceMap,
+            &$localByRemoteStr,
+            &$aliasByDevId,
+            &$sysNameUniqueMemo
+        ): array {
+            $empty = ['uuid' => '', 'name' => '', 'explicit' => '', 'via' => ''];
+            if ($remoteObj === null) {
+                $memoKey = strtolower($rawRemote);
+                if (! array_key_exists($memoKey, $localByRemoteStr)) {
+                    $localByRemoteStr[$memoKey] = $this->resolveLocalDeviceByIpOrHost($rawRemote);
+                }
+                $remoteObj = $localByRemoteStr[$memoKey];
+            }
+            if ($remoteObj === null) {
+                return $empty;
+            }
+            $rId = (int) ($remoteObj->device_id ?? 0);
+            if ($rId > 0 && isset($aliasByDevId[$rId])) {
+                return $aliasByDevId[$rId];
+            }
+
+            $rHost = trim((string) ($remoteObj->hostname ?? ''));
+            $rSys = trim((string) ($remoteObj->sysName ?? ''));
+            $out = $empty;
+
+            // 1. Pinned UUID binding (authoritative).
+            $pinned = ($rId > 0 && isset($bindings[(string) $rId])) ? trim((string) $bindings[(string) $rId]) : '';
+            if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
+                $out = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => '1', 'via' => 'pinned binding'];
+            } else {
+                // 2. Explicit device_map entry (by device_id or hostname).
+                $override = ($rId > 0 && isset($deviceMap[(string) $rId]))
+                    ? $deviceMap[(string) $rId]
+                    : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
+                if (is_string($override) && trim($override) !== '') {
+                    $ov = trim($override);
+                    if (DeviceMatcher::isUuid($ov)) {
+                        $out = ['uuid' => strtolower($ov), 'name' => '', 'explicit' => '1', 'via' => 'device map'];
+                    } else {
+                        $out = ['uuid' => '', 'name' => $ov, 'explicit' => '1', 'via' => 'device map'];
+                    }
+                } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
+                    // 3. Unambiguous non-IP hostname from local LibreNMS device (e.g. Link.remote_hostname was an IP).
+                    $out = ['uuid' => '', 'name' => $rHost, 'explicit' => '', 'via' => 'LibreNMS hostname'];
+                } elseif ($rSys !== '' && filter_var($rSys, FILTER_VALIDATE_IP) === false) {
+                    // 4. Non-IP sysName only when unique across LibreNMS devices (fail closed on duplicates).
+                    $sysKey = strtolower($rSys);
+                    if (! array_key_exists($sysKey, $sysNameUniqueMemo)) {
+                        $sysNameUniqueMemo[$sysKey] = self::isUniqueLocalSysName($rSys);
+                    }
+                    if ($sysNameUniqueMemo[$sysKey]) {
+                        $out = ['uuid' => '', 'name' => $rSys, 'explicit' => '', 'via' => 'LibreNMS sysName'];
+                    }
+                }
+            }
+
+            if ($rId > 0) {
+                $aliasByDevId[$rId] = $out;
+            }
+
+            return $out;
+        };
 
         $lldpRows = [];
         $seen = [];
@@ -4634,6 +4715,7 @@ GQL;
             $localPortId = (int) ($lnk->local_port_id ?? 0);
             $remoteDevId = (int) ($lnk->remote_device_id ?? 0);
             $remotePortId = (int) ($lnk->remote_port_id ?? 0);
+            $alias = $resolveAlias($lnk->remoteDevice, $remoteDev);
             $lldpRows[] = [
                 'local_port' => $localPort,
                 'local_port_url' => $localPortId > 0 ? '/device/device='.$deviceId.'/tab=port/port='.$localPortId.'/' : '',
@@ -4642,6 +4724,10 @@ GQL;
                 'remote_port' => $remotePort,
                 'remote_port_url' => ($remoteDevId > 0 && $remotePortId > 0) ? '/device/device='.$remoteDevId.'/tab=port/port='.$remotePortId.'/' : '',
                 'protocol' => strtoupper(trim((string) ($lnk->protocol ?: 'LLDP'))),
+                'remote_nautobot_uuid' => $alias['uuid'],
+                'remote_nautobot_name' => $alias['name'],
+                'remote_explicit_binding' => $alias['explicit'],
+                'remote_resolved_via' => $alias['via'],
             ];
         }
 
@@ -4653,11 +4739,97 @@ GQL;
     }
 
     /**
+     * Resolve an IP or hostname string to a single unambiguous local LibreNMS Device row.
+     * Fails closed (returns null) when 0 or >1 devices match across hostname and binary IP.
+     */
+    private function resolveLocalDeviceByIpOrHost(string $remoteStr): ?object
+    {
+        $needle = trim($remoteStr);
+        if ($needle === '' || ! class_exists(\App\Models\Device::class)) {
+            return null;
+        }
+        $cols = ['device_id', 'hostname', 'sysName'];
+        $ids = [];
+        try {
+            $hostIds = \App\Models\Device::query()
+                ->where('hostname', $needle)
+                ->limit(2)
+                ->pluck('device_id')
+                ->all();
+            foreach ($hostIds as $id) {
+                $idInt = (int) $id;
+                if ($idInt > 0) {
+                    $ids[$idInt] = true;
+                }
+            }
+        } catch (Throwable) {
+            return null;
+        }
+
+        $packed = filter_var($needle, FILTER_VALIDATE_IP) !== false ? @inet_pton($needle) : false;
+        if ($packed !== false && class_exists(\Illuminate\Support\Facades\DB::class)) {
+            try {
+                $ipIds = \Illuminate\Support\Facades\DB::table('devices')
+                    ->where('ip', $packed)
+                    ->limit(2)
+                    ->pluck('device_id')
+                    ->all();
+                foreach ($ipIds as $id) {
+                    $idInt = (int) $id;
+                    if ($idInt > 0) {
+                        $ids[$idInt] = true;
+                    }
+                }
+            } catch (Throwable) {
+                return null;
+            }
+        }
+
+        if (count($ids) !== 1) {
+            return null;
+        }
+
+        $onlyId = (int) array_key_first($ids);
+        try {
+            return \App\Models\Device::query()->where('device_id', $onlyId)->first($cols);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /** Return true only when exactly one LibreNMS device row has the given SNMP sysName. */
+    private static function isUniqueLocalSysName(string $sysName): bool
+    {
+        if ($sysName === '' || ! class_exists(\App\Models\Device::class)) {
+            return false;
+        }
+        try {
+            return \App\Models\Device::query()->where('sysName', $sysName)->limit(2)->count() === 1;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /** Return lowercase short device name, preserving full IPv4/IPv6 strings instead of truncating at the first dot. */
+    private static function deviceShortName(string $name): string
+    {
+        $clean = strtolower(trim($name));
+        if ($clean === '') {
+            return '';
+        }
+        if (filter_var($clean, FILTER_VALIDATE_IP) !== false) {
+            return $clean;
+        }
+
+        return explode('.', $clean, 2)[0];
+    }
+
+    /**
      * Pure comparison of LLDP/CDP neighbor rows against documented Nautobot cables.
      *
      * @param list<array<string, string>> $lldpRows
      * @param list<array<string, mixed>>  $nbCables
-     * @return array{matched:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>}
+     * @return array{matched:int,matched_via_alias:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>}
      */
     public static function compareLldpToCables(array $lldpRows, array $nbCables): array
     {
@@ -4671,6 +4843,7 @@ GQL;
         }
 
         $matched = 0;
+        $matchedViaAlias = 0;
         $undocumented = [];
         $mismatches = [];
 
@@ -4691,21 +4864,65 @@ GQL;
                 $nbDev = $nbRemote;
             }
 
-            $lldpDevShort = strtolower(explode('.', $row['remote_device'])[0]);
-            $nbDevShort = strtolower(explode('.', $nbDev)[0]);
-            $devMatches = $nbDevShort !== '' && ($nbDevShort === $lldpDevShort || str_contains($nbDevShort, $lldpDevShort) || str_contains($lldpDevShort, $nbDevShort));
+            $lldpRawIsIp = filter_var($row['remote_device'], FILTER_VALIDATE_IP) !== false;
+            $nbDevIsIp = filter_var($nbDev, FILTER_VALIDATE_IP) !== false;
+            $lldpDevShort = self::deviceShortName($row['remote_device']);
+            $nbDevShort = self::deviceShortName($nbDev);
+            $rawDevMatches = $nbDevShort !== '' && (
+                $nbDevShort === $lldpDevShort
+                || (! $lldpRawIsIp && ! $nbDevIsIp && (str_contains($nbDevShort, $lldpDevShort) || str_contains($lldpDevShort, $nbDevShort)))
+            );
+
+            $rowNbUuid = strtolower(trim($row['remote_nautobot_uuid'] ?? ''));
+            $nbRemoteUuid = strtolower(trim((string) ($nb['remote_device_id'] ?? '')));
+            $rowNbName = trim($row['remote_nautobot_name'] ?? '');
+            $hasExplicit = ($row['remote_explicit_binding'] ?? '') === '1';
+
+            $devMatches = false;
+            $viaAlias = false;
+
+            if ($hasExplicit) {
+                if ($rowNbUuid !== '' && $nbRemoteUuid !== '') {
+                    // Authoritative UUID comparison: never fall back to name if bindings disagree.
+                    $devMatches = ($rowNbUuid === $nbRemoteUuid);
+                    $viaAlias = $devMatches && ! $rawDevMatches;
+                } elseif ($rowNbName !== '' && $nbDev !== '') {
+                    $mapShort = self::deviceShortName($rowNbName);
+                    $devMatches = strcasecmp($rowNbName, $nbDev) === 0
+                        || ($mapShort !== '' && $mapShort === $nbDevShort);
+                    $viaAlias = $devMatches && ! $rawDevMatches;
+                } else {
+                    $devMatches = $rawDevMatches;
+                }
+            } else {
+                $devMatches = $rawDevMatches;
+                if (! $devMatches && $rowNbName !== '' && $nbDev !== '') {
+                    $aliasShort = self::deviceShortName($rowNbName);
+                    if (strcasecmp($rowNbName, $nbDev) === 0 || ($aliasShort !== '' && $aliasShort === $nbDevShort)) {
+                        $devMatches = true;
+                        $viaAlias = true;
+                    }
+                }
+            }
+
             $portMatches = $nbPort === '' || self::normalizeIfName($nbPort) === self::normalizeIfName($row['remote_port']);
 
             if ($devMatches && $portMatches) {
                 $matched++;
+                if ($viaAlias) {
+                    $matchedViaAlias++;
+                }
             } else {
                 $row['nautobot_remote'] = $nbRemote !== '' ? $nbRemote : 'Documented (unknown peer)';
+                $row['cable_id'] = trim((string) ($nb['cable_id'] ?? ''));
+                $row['nautobot_remote_device_id'] = $nbRemoteUuid;
                 $mismatches[] = $row;
             }
         }
 
         return [
             'matched' => $matched,
+            'matched_via_alias' => $matchedViaAlias,
             'undocumented' => $undocumented,
             'mismatches' => $mismatches,
         ];
@@ -4965,6 +5182,272 @@ GQL;
     }
 
     /**
+     * Reconcile an existing Nautobot cable on `$localIfName` to match the live LLDP/CDP neighbor.
+     * Updates the remote termination in place via PATCH (preserving cable UUID, label, type, color,
+     * length, status, comments, and tags). Never deletes the existing cable.
+     *
+     * @return array<string, mixed>
+     */
+    public function reconcileCableFromLldp(
+        object $lnmsDevice,
+        string $localIfName,
+        string $remoteDeviceName,
+        string $remotePortName,
+        string $protocol = 'LLDP',
+        string $expectedCableId = ''
+    ): array {
+        $localIfName = trim($localIfName);
+        $remoteDeviceName = trim($remoteDeviceName);
+        $remotePortName = trim($remotePortName);
+        $expectedCableId = trim($expectedCableId);
+        if ($localIfName === '' || $remoteDeviceName === '' || $remotePortName === '') {
+            return ['ok' => false, 'message' => 'Missing local interface, remote device, or remote port.'];
+        }
+        if ($expectedCableId !== '' && ! DeviceMatcher::isUuid($expectedCableId)) {
+            return ['ok' => false, 'message' => 'Invalid cable ID.'];
+        }
+
+        $localMatch = $this->matcher->find($lnmsDevice);
+        $localLabel = trim((string) ($localMatch['device']['name'] ?? $lnmsDevice->hostname ?? 'local device'));
+        if ($localMatch['device'] === null) {
+            return ['ok' => false, 'message' => self::formatUnmatchedDeviceMessage('Local', $localLabel, $localMatch, 'update cable')];
+        }
+        if (empty($localMatch['write_safe'])) {
+            return ['ok' => false, 'message' => "Refusing to update cable: local device '{$localLabel}' match is not write-safe (".($localMatch['confidence_reason'] ?? 'uncertain match').').'];
+        }
+        $localDevUuid = (string) ($localMatch['device']['id'] ?? '');
+        $localDevName = (string) ($localMatch['device']['name'] ?? $lnmsDevice->hostname ?? '');
+
+        $localIfs = $this->listInterfaces($localDevUuid, 300);
+        if (empty($localIfs['available']) || ! empty($localIfs['truncated'])) {
+            $why = ! empty($localIfs['truncated']) ? 'interface list was truncated' : ($localIfs['error'] ?? 'API request failed');
+
+            return ['ok' => false, 'message' => "Refusing to update cable: could not load complete interface list for local device '{$localDevName}' ({$why})."];
+        }
+        $localIf = self::matchInterface($localIfs['items'], $localIfName, '');
+        if ($localIf === null || empty($localIf['id'])) {
+            return ['ok' => false, 'message' => "Local interface '{$localIfName}' not found on {$localDevName} in Nautobot."];
+        }
+        if (strcasecmp(trim((string) ($localIf['name'] ?? '')), $localIfName) !== 0) {
+            return ['ok' => false, 'message' => "Refusing to update cable: local interface '{$localIfName}' did not match an exact interface name on '{$localDevName}' (matched '{$localIf['name']}')."];
+        }
+        $localIfId = (string) $localIf['id'];
+        if (empty($localIf['cable'])) {
+            return ['ok' => false, 'conflict' => true, 'message' => "Local interface '{$localIfName}' no longer has a cable in Nautobot. Refresh and use Document in Nautobot instead."];
+        }
+        $cableId = is_array($localIf['cable']) ? trim((string) ($localIf['cable']['id'] ?? '')) : trim((string) $localIf['cable']);
+        if ($cableId === '' || ! DeviceMatcher::isUuid($cableId)) {
+            return ['ok' => false, 'message' => "Could not determine valid cable UUID for local interface '{$localIfName}'."];
+        }
+        if ($expectedCableId !== '' && strcasecmp($cableId, $expectedCableId) !== 0) {
+            return ['ok' => false, 'conflict' => true, 'message' => "Cable on '{$localIfName}' changed since the page loaded. Refresh and try again."];
+        }
+
+        $detail = $this->loadCableWithTerminations($cableId);
+        if ($detail === null) {
+            return ['ok' => false, 'message' => "Could not load existing cable '{$cableId}' from Nautobot. Nothing was changed."];
+        }
+        if (! self::cableDetailBelongsToDevice($detail, $localDevUuid)) {
+            return ['ok' => false, 'forbidden' => true, 'message' => 'Cable does not terminate on this device.'];
+        }
+        $sideBList = is_array($detail['side_b'] ?? null) ? $detail['side_b'] : [];
+        if (! empty($detail['is_breakout']) || count($sideBList) > 1) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => 'Refusing to update cable: breakout or multi-termination cables cannot be reassigned automatically.'];
+        }
+        $sideA = is_array($detail['side_a'] ?? null) ? $detail['side_a'] : [];
+        $sideB = is_array($sideBList[0] ?? null) ? $sideBList[0] : [];
+        $onSideA = strcasecmp((string) ($sideA['termination_id'] ?? ''), $localIfId) === 0;
+        $onSideB = strcasecmp((string) ($sideB['termination_id'] ?? ''), $localIfId) === 0;
+        if ($onSideA === $onSideB) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => "Refusing to update cable: could not unambiguously identify which cable side connects to '{$localIfName}'."];
+        }
+        $localSlot = $onSideA ? $sideA : $sideB;
+        $peerSlot = $onSideA ? $sideB : $sideA;
+        $peerSide = $onSideA ? 'b' : 'a';
+
+        $localTermType = strtolower(trim((string) ($localSlot['termination_type'] ?? '')));
+        $peerTermType = strtolower(trim((string) ($peerSlot['termination_type'] ?? '')));
+        if ($localTermType !== 'dcim.interface' || $peerTermType !== 'dcim.interface') {
+            $shownType = $peerTermType !== '' ? $peerTermType : ($localTermType !== '' ? $localTermType : 'unknown');
+
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => "Refusing to update cable: only direct interface-to-interface cables can be updated automatically (termination type is '{$shownType}')."];
+        }
+
+        $before = [
+            'cable_id' => $cableId,
+            'local_interface' => $localIfName,
+            'remote_device' => (string) ($peerSlot['device'] ?? ''),
+            'remote_device_id' => (string) ($peerSlot['device_id'] ?? ''),
+            'remote_port' => (string) ($peerSlot['port'] ?? ''),
+            'termination_side' => strtoupper($peerSide),
+            'label' => (string) ($detail['label'] ?? ''),
+            'type' => (string) ($detail['type'] ?? ''),
+            'color' => (string) ($detail['color'] ?? ''),
+            'length' => (string) ($detail['length'] ?? ''),
+            'length_unit' => (string) ($detail['length_unit'] ?? ''),
+            'status' => (string) ($detail['status'] ?? ''),
+        ];
+
+        $remoteIsIp = filter_var($remoteDeviceName, FILTER_VALIDATE_IP) !== false;
+        $resolvedRemoteLnms = null;
+        $remoteStub = (object) [
+            'hostname' => $remoteDeviceName,
+            'sysName' => $remoteDeviceName,
+            'ip' => $remoteIsIp ? $remoteDeviceName : '',
+            'serial' => '',
+        ];
+        if ($remoteIsIp) {
+            $peerLookup = $this->resolveRemoteLldpPeerByIp($lnmsDevice, $localIfName, $remoteDeviceName, $remotePortName);
+            if ($peerLookup['error'] !== null) {
+                return ['ok' => false, 'cable_id' => $cableId, 'message' => str_replace('Refusing to create cable:', 'Refusing to update cable:', $peerLookup['error'])];
+            }
+            if ($peerLookup['device'] !== null) {
+                $remoteStub = $peerLookup['device'];
+                $resolvedRemoteLnms = $peerLookup['device'];
+            }
+        }
+        $remoteMatch = $this->matcher->find($remoteStub);
+        $remoteLabel = trim((string) ($remoteMatch['device']['name'] ?? $remoteDeviceName));
+        if ($remoteMatch['device'] === null) {
+            $isPlainNotFound = trim((string) ($remoteMatch['error'] ?? '')) === ''
+                && empty($remoteMatch['ambiguous'])
+                && empty($remoteMatch['broken_binding'])
+                && (($remoteMatch['error_type'] ?? 'not_found') === 'not_found');
+            if (! $isPlainNotFound) {
+                return ['ok' => false, 'cable_id' => $cableId, 'message' => self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch, 'update cable')];
+            }
+            $remoteLnms = $resolvedRemoteLnms ?? $this->lookupRemoteLnmsPeer($lnmsDevice, $localIfName, $remoteDeviceName, $remotePortName);
+            $remoteDeviceId = ($remoteLnms !== null && (int) ($remoteLnms->device_id ?? 0) > 0)
+                ? (int) $remoteLnms->device_id
+                : null;
+
+            return self::buildRemoteNotFoundResult(
+                self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch, 'update cable'),
+                $remoteDeviceId,
+                $remoteDeviceName,
+                $this->client->baseUrl()
+            ) + ['cable_id' => $cableId];
+        }
+        if (empty($remoteMatch['write_safe'])) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => "Refusing to update cable: remote device '{$remoteLabel}' match is not write-safe (".($remoteMatch['confidence_reason'] ?? 'uncertain match').').'];
+        }
+        $remoteDevUuid = (string) ($remoteMatch['device']['id'] ?? '');
+        $remoteNbName = (string) ($remoteMatch['device']['name'] ?? $remoteDeviceName);
+
+        $remoteIfs = $this->listInterfaces($remoteDevUuid, 300);
+        if (empty($remoteIfs['available']) || ! empty($remoteIfs['truncated'])) {
+            $why = ! empty($remoteIfs['truncated']) ? 'interface list was truncated' : ($remoteIfs['error'] ?? 'API request failed');
+
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => "Refusing to update cable: could not load complete interface list for remote device '{$remoteNbName}' ({$why})."];
+        }
+        $remoteIf = self::matchInterface($remoteIfs['items'], $remotePortName, '');
+        if ($remoteIf === null || empty($remoteIf['id'])) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => "Remote interface '{$remotePortName}' not found on {$remoteNbName} in Nautobot."];
+        }
+        if (strcasecmp(trim((string) ($remoteIf['name'] ?? '')), $remotePortName) !== 0) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => "Refusing to update cable: remote interface '{$remotePortName}' did not match an exact interface name on '{$remoteNbName}' (matched '{$remoteIf['name']}')."];
+        }
+        $remoteIfId = (string) $remoteIf['id'];
+        if (strcasecmp($localIfId, $remoteIfId) === 0) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => 'Refusing to update cable: cannot cable an interface to itself.'];
+        }
+        if (strcasecmp((string) ($peerSlot['termination_id'] ?? ''), $remoteIfId) === 0) {
+            return [
+                'ok' => true,
+                'noop' => true,
+                'cable_id' => $cableId,
+                'message' => "Cable on '{$localIfName}' already connects to {$remoteNbName} : {$remotePortName} in Nautobot.",
+                'before' => $before,
+                'after' => $before,
+            ];
+        }
+        if (! empty($remoteIf['cable'])) {
+            $occCab = is_array($remoteIf['cable']) ? $remoteIf['cable'] : [];
+            $occCabLabel = trim((string) ($occCab['label'] ?? $occCab['display'] ?? ''));
+            $occCabId = trim((string) ($occCab['id'] ?? (is_string($remoteIf['cable']) ? $remoteIf['cable'] : '')));
+            $occEp = is_array($remoteIf['connected_endpoint'] ?? null) ? $remoteIf['connected_endpoint'] : null;
+            $occPeer = '';
+            if ($occEp !== null) {
+                $epDev = trim((string) ($occEp['device']['name'] ?? $occEp['device']['display'] ?? $occEp['circuit']['cid'] ?? ''));
+                $epPort = trim((string) ($occEp['name'] ?? $occEp['display'] ?? ''));
+                $occPeer = ($epDev !== '' && $epPort !== '') ? "{$epDev} : {$epPort}" : ($epDev !== '' ? $epDev : $epPort);
+            }
+            $occDetails = [];
+            if ($occCabLabel !== '') {
+                $occDetails[] = "cable '{$occCabLabel}'";
+            } elseif ($occCabId !== '') {
+                $occDetails[] = "cable {$occCabId}";
+            }
+            if ($occPeer !== '') {
+                $occDetails[] = "to {$occPeer}";
+            }
+            $occSuffix = $occDetails !== [] ? ' ('.implode(' ', $occDetails).')' : '';
+
+            return [
+                'ok' => false,
+                'conflict' => true,
+                'cable_id' => $cableId,
+                'message' => "Refusing to update cable: target interface '{$remotePortName}' on {$remoteNbName} is already cabled{$occSuffix}.",
+                'before' => $before,
+            ];
+        }
+
+        // Update the remote termination in place via adapter PATCH (preserves cable UUID & all metadata).
+        $adapter = $this->client->adapter();
+        $patchPayload = $adapter->cableTerminationPatch($peerSide, 1, 'dcim.interface', $remoteIfId);
+        $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $patchPayload);
+        if (! $res['ok'] && $adapter->supportsStructuredBreakout()) {
+            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
+                'termination_'.$peerSide.'_type' => 'dcim.interface',
+                'termination_'.$peerSide.'_id' => $remoteIfId,
+            ]);
+        }
+        $peerLinkId = trim((string) ($peerSlot['link_id'] ?? ''));
+        if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $peerLinkId !== '') {
+            $linkCheck = $this->assertLinkBelongsToCable($peerLinkId, $cableId);
+            if ($linkCheck['ok']) {
+                $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode($peerLinkId).'/', [
+                    'termination_type' => 'dcim.interface',
+                    'termination_id' => $remoteIfId,
+                ]);
+            }
+        }
+        if (! $res['ok']) {
+            return [
+                'ok' => false,
+                'conflict' => ((int) ($res['status'] ?? 0) === 409),
+                'cable_id' => $cableId,
+                'message' => 'Failed to update cable termination in Nautobot: '.($res['error'] ?? 'unknown error').'. Existing cable was left unchanged.',
+                'before' => $before,
+            ];
+        }
+
+        $after = [
+            'cable_id' => $cableId,
+            'local_interface' => $localIfName,
+            'remote_device' => $remoteNbName,
+            'remote_device_id' => $remoteDevUuid,
+            'remote_port' => $remotePortName,
+            'termination_side' => strtoupper($peerSide),
+            'label' => (string) ($detail['label'] ?? ''),
+            'type' => (string) ($detail['type'] ?? ''),
+            'color' => (string) ($detail['color'] ?? ''),
+            'length' => (string) ($detail['length'] ?? ''),
+            'length_unit' => (string) ($detail['length_unit'] ?? ''),
+            'status' => (string) ($detail['status'] ?? ''),
+        ];
+        $this->forgetDeviceCache((int) ($lnmsDevice->device_id ?? 0));
+
+        return [
+            'ok' => true,
+            'cable_id' => $cableId,
+            'message' => "Updated cable on '{$localIfName}' to {$remoteNbName} : {$remotePortName} in Nautobot.",
+            'before' => $before,
+            'after' => $after,
+        ];
+    }
+
+    /**
      * Batch-document multiple undocumented LLDP/CDP neighbor links as Nautobot cables (default 'Planned' / observed).
      *
      * @param list<array{local_interface:string,remote_device:string,remote_port:string,protocol?:string}> $links
@@ -5008,22 +5491,22 @@ GQL;
      *
      * @param array<string, mixed> $match
      */
-    private static function formatUnmatchedDeviceMessage(string $side, string $label, array $match): string
+    private static function formatUnmatchedDeviceMessage(string $side, string $label, array $match, string $action = 'create cable'): string
     {
         $lowerSide = strtolower($side);
         $error = trim((string) ($match['error'] ?? ''));
         if ($error !== '') {
-            return "Refusing to create cable: {$lowerSide} device '{$label}' lookup failed ({$error}).";
+            return "Refusing to {$action}: {$lowerSide} device '{$label}' lookup failed ({$error}).";
         }
         if (! empty($match['ambiguous'])) {
             $reason = trim((string) ($match['confidence_reason'] ?? 'multiple matches'));
 
-            return "Refusing to create cable: {$lowerSide} device '{$label}' match is ambiguous ({$reason}).";
+            return "Refusing to {$action}: {$lowerSide} device '{$label}' match is ambiguous ({$reason}).";
         }
         if (! empty($match['broken_binding'])) {
             $reason = trim((string) ($match['confidence_reason'] ?? 'pinned binding missing'));
 
-            return "Refusing to create cable: {$lowerSide} device '{$label}' has a broken pinned binding ({$reason}).";
+            return "Refusing to {$action}: {$lowerSide} device '{$label}' has a broken pinned binding ({$reason}).";
         }
 
         return "{$side} device '{$label}' not found in Nautobot.";

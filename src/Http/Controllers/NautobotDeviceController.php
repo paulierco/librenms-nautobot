@@ -234,6 +234,28 @@ final class NautobotDeviceController
         return response()->json($res, $res['ok'] ? 200 : 422);
     }
 
+    /** Reconcile a mismatched Nautobot cable termination to match the live LLDP/CDP neighbor. */
+    public function updateLldpCable(Device $device, Request $request, NautobotDataService $service): JsonResponse
+    {
+        $this->authorizeWrite($device, $request, 'cables', $service);
+
+        $res = $service->reconcileCableFromLldp(
+            $device,
+            (string) $request->input('local_interface', ''),
+            (string) $request->input('remote_device', ''),
+            (string) $request->input('remote_port', ''),
+            (string) $request->input('protocol', 'lldp'),
+            (string) $request->input('cable_id', '')
+        );
+        $before = is_array($res['before'] ?? null) ? $res['before'] : [];
+        $after = is_array($res['after'] ?? null) ? $res['after'] : $request->only(['local_interface', 'remote_device', 'remote_port', 'cable_id']);
+        $this->audit($request, $device, 'update_lldp_cable', (string) ($res['cable_id'] ?? $request->input('cable_id', '')), $before, $after, $res);
+
+        $code = $res['ok'] ? 200 : (! empty($res['forbidden']) ? 403 : (! empty($res['conflict']) ? 409 : 422));
+
+        return response()->json($res, $code);
+    }
+
     /** Reconcile a detected hardware replacement (approve RMA update or open investigation) and preserve history. */
     public function applyRmaUpdate(Device $device, Request $request, NautobotDataService $service): JsonResponse
     {

@@ -268,6 +268,7 @@
     const peerPortsEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/peer-ports'));
     const lldpCableEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable'));
     const lldpBulkEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable/bulk'));
+    const lldpUpdateEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/lldp-cable/update'));
     const rmaUpdateEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/rma-update'));
     const syncDriftEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/sync-drift'));
 
@@ -822,6 +823,54 @@
                 showLldpRowFeedback(docBtn, 'err', errText);
                 showLldpTopMessage('err', errText);
                 setLldpButtonState(docBtn, 'fa-plus', 'Document in Nautobot', false);
+            }
+            return;
+        }
+        const updBtn = e.target.closest ? e.target.closest('[data-nb-lldp-update]') : null;
+        if (updBtn) {
+            const localIf = updBtn.dataset.nbLocalIf || '';
+            const nbRemote = updBtn.dataset.nbNbRemote || '—';
+            const cableId = updBtn.dataset.nbCableId || '';
+            const remoteDev = updBtn.dataset.nbRemoteDev || '';
+            const remotePort = updBtn.dataset.nbRemotePort || '';
+            const proto = updBtn.dataset.nbProto || 'LLDP';
+            if (!confirm('Update cable on ' + localIf + ' from "' + nbRemote + '" to "' + remoteDev + ' : ' + remotePort + '"?')) {
+                return;
+            }
+            clearLldpFeedback();
+            setLldpButtonState(updBtn, 'fa-spinner fa-spin', 'Updating…', true);
+            showLldpRowFeedback(updBtn, 'info', 'Updating cable in Nautobot…');
+            showLldpTopMessage('info', 'Updating cable in Nautobot…');
+            try {
+                const resp = await fetch(lldpUpdateEndpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({
+                        local_interface: localIf,
+                        cable_id: cableId,
+                        remote_device: remoteDev,
+                        remote_port: remotePort,
+                        protocol: proto,
+                    }),
+                });
+                const data = await parseJsonSafe(resp);
+                if (!resp.ok || !data.ok) {
+                    const errText = data.message || ('Failed to update cable (HTTP ' + resp.status + ').');
+                    showLldpRowFeedback(updBtn, 'err', errText, data);
+                    showLldpTopMessage('err', errText);
+                    setLldpButtonState(updBtn, 'fa-refresh', 'Update in Nautobot', false);
+                    return;
+                }
+                const okText = data.message || 'Cable updated in Nautobot.';
+                showLldpRowFeedback(updBtn, 'ok', okText);
+                showLldpTopMessage('ok', okText);
+                setLldpButtonState(updBtn, 'fa-check', 'Updated', true);
+                window.location.reload();
+            } catch (err) {
+                const errText = (err && err.message) ? err.message : 'Error updating cable.';
+                showLldpRowFeedback(updBtn, 'err', errText);
+                showLldpTopMessage('err', errText);
+                setLldpButtonState(updBtn, 'fa-refresh', 'Update in Nautobot', false);
             }
             return;
         }

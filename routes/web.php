@@ -98,6 +98,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot.lldp_cable.bulk');
 
+    Route::post('/device/{device}/nautobot/lldp-cable/update', [NautobotDeviceController::class, 'updateLldpCable'])
+        ->whereNumber('device')
+        ->name('device.nautobot.lldp_cable.update');
+
     Route::post('/device/{device}/nautobot/rma-update', [NautobotDeviceController::class, 'applyRmaUpdate'])
         ->whereNumber('device')
         ->name('device.nautobot.rma_update');
