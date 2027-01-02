@@ -9,8 +9,8 @@ Most settings are at **Nautobot — Overview → Settings**. You can also set th
 | Variable | Default | Purpose |
 |---|---|---|
 | `NAUTOBOT_URL` | | Address of your Nautobot server |
-| `NAUTOBOT_TOKEN` | | Read-only API token |
-| `NAUTOBOT_WRITE_TOKEN` | | Separate token for edits. If empty, the read token is used |
+| `NAUTOBOT_TOKEN` | | **Required.** Primary/read-only API token for all reads and Test Connection. If you only have one read-write token, put it here (writes fall back to it when `NAUTOBOT_WRITE_TOKEN` is blank). Leaving this empty leaves the plugin unconfigured even if `NAUTOBOT_WRITE_TOKEN` is set |
+| `NAUTOBOT_WRITE_TOKEN` | | **Optional.** Separate token used only for `POST`/`PATCH`/`DELETE` writes. Does not replace `NAUTOBOT_TOKEN`; if empty, writes fall back to `NAUTOBOT_TOKEN` |
 | `NAUTOBOT_VERIFY_SSL` | `true` | Check the TLS certificate. Turn off only in a lab |
 | `NAUTOBOT_CA_BUNDLE` | | Path to your internal CA certificate (PEM) |
 | `NAUTOBOT_TIMEOUT` | `8` | Request timeout in seconds (2–30) |
@@ -100,7 +100,7 @@ These are optional.
 | `NAUTOBOT_SERVICENOW_URL` | ServiceNow link on each device |
 | `NAUTOBOT_AI_URL` | Link to your AI or investigation tool |
 | `NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD` | Name of a boolean custom field on Nautobot CVE objects marking known exploited CVEs (optional) |
-| `NAUTOBOT_CONFIG_TEXT_ACCESS` | Who can view raw config context and Golden Config diff text: `admin` (default) or `all_viewers` |
+| `NAUTOBOT_CONFIG_TEXT_ACCESS` | Who can view raw config context and Golden Config diff text: `admin` (default), `global_read`, or `all_viewers` |
 | `NAUTOBOT_API_ALLOW_CONFIG_TEXT` | Allow Bearer API tokens without a user to read raw config text (`false` by default) |
 | `NAUTOBOT_CUSTOM_LINKS` | Your own links, as JSON |
 | `NAUTOBOT_DOC_WEIGHTS` | How much each category counts in the documentation score, as JSON |

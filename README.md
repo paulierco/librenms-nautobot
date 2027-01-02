@@ -23,7 +23,7 @@ It is **read-only by default**. Editing Nautobot from LibreNMS is optional and m
 - LibreNMS 26.9 or newer (tested on 26.9.0 and `master`)
 - PHP 8.2 or newer
 - Nautobot 2.x or 3.x (tested live on 3.2)
-- A Nautobot API token with read access
+- A Nautobot API token with read access (if you only have one read-write token, use it as the Read-Only API Token / `NAUTOBOT_TOKEN`)
 
 These Nautobot apps are optional. The plugin detects them and hides what is not installed:
 Golden Config, Device Lifecycle Management, Circuit Maintenance.
@@ -43,7 +43,7 @@ Then, in LibreNMS:
 
 1. Enable **nautobot** in **Plugins → Plugin Admin**.
 2. Open **Nautobot — Overview** from the plugins menu and click **Settings**.
-3. Enter your Nautobot URL and read-only token, then click **Test Connection**.
+3. Enter your Nautobot URL and **Read-Only API Token** (required for all reads and Test Connection; if you only have one read-write token, paste it here), then click **Test Connection**.
 4. Open any device and select the **Nautobot** tab.
 
 To upgrade, run the same commands with the new version number (including `./lnms migrate` to apply any new database tables):
@@ -73,7 +73,7 @@ If a match is uncertain, the plugin still shows the data but blocks editing unti
 
 To allow editing:
 
-1. Add a separate Nautobot token with write access in **Settings**.
+1. Optionally add a separate least-privilege token with write access in **Write API Token** in **Settings** (it does not replace **Read-Only API Token**; if left blank, writes fall back to the primary token).
 2. Turn on **Enable Write Actions**.
 3. Choose which areas can be edited, such as cables, racks or contacts.
 

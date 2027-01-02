@@ -3070,4 +3070,22 @@ ok(str_contains($settingsBlade, "session('nb_err')")
     && preg_match('/id="nb-url"[^>]*\brequired\b/', $settingsBlade) !== 1,
     'url-change: settings/index.blade.php renders flash alerts, documents URL-change token requirement & .env override, and allows blank URL for .env fallback');
 
+// Mandatory Read-Only API Token / optional Write API Token copy & docs checks.
+$configDoc = (string) file_get_contents(__DIR__.'/../docs/configuration.md');
+ok(str_contains($settingsBlade, 'Read-Only API Token <small class="text-muted">(required, encrypted at rest)</small>')
+    && str_contains($settingsBlade, 'Required for all reads and Test Connection')
+    && str_contains($settingsBlade, 'writes fall back to this token when Write API Token is blank')
+    && str_contains($settingsBlade, 'does not replace Read-Only API Token')
+    && preg_match('/id="nb-token"[^>]*\brequired\b/', $settingsBlade) !== 1
+    && preg_match('/name="token"[^>]*\brequired\b/', $settingsBlade) !== 1,
+    'token-docs-ui: settings/index.blade.php marks Read-Only API Token required in copy, Write API Token optional, and avoids HTML required attribute on #nb-token');
+
+ok(str_contains($configDoc, '`NAUTOBOT_TOKEN`')
+    && str_contains($configDoc, '**Required.**')
+    && str_contains($configDoc, 'Leaving this empty leaves the plugin unconfigured even if `NAUTOBOT_WRITE_TOKEN` is set')
+    && str_contains($configDoc, '**Optional.**')
+    && str_contains($configDoc, 'Does not replace `NAUTOBOT_TOKEN`')
+    && str_contains($configDoc, '`admin` (default), `global_read`, or `all_viewers`'),
+    'token-docs: docs/configuration.md documents NAUTOBOT_TOKEN required, NAUTOBOT_WRITE_TOKEN optional, and NAUTOBOT_CONFIG_TEXT_ACCESS global_read option');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
