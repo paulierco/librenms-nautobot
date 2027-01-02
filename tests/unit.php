@@ -3354,17 +3354,38 @@ ok(($propRes['proposal']['name'] ?? '') === 'mystery-box-01'
     && ($propIpOnly['proposal']['name_is_ip'] ?? false) === true,
     'create-device-hardening: buildDeviceProposal prefers sysName over IP hostname, leaves unknown role blank, labels guesses, and flags IP names & stacks');
 
-// Guided "Resolve Device" MVP: createNautobotDeviceFromProposal IP guard & expanded duplicate checks (name/case, serial, IP, fail-closed).
+// Guided "Resolve Device" MVP: createNautobotDeviceFromProposal IP guard & expanded duplicate checks (name/case/pagination/truncation, serial, IP, V2 adapter, fail-closed).
 $dupClient = new class('https://nb.example.com', 'tok') extends NautobotClient {
     public string $mode = 'none';
     public array $posts = [];
-    public function listEndpoint(string $path, array $query = []): array {
+    public array $queries = [];
+    public function listPage(string $path, array $query = []): array {
+        $this->queries[] = ['path' => $path, 'query' => $query];
         if ($path === '/api/dcim/devices/') {
             if ($this->mode === 'name_any_loc' && isset($query['name']) && ! isset($query['location']) && ! isset($query['status'])) {
                 return ['available' => true, 'items' => [['id' => 'dup-name-1', 'name' => 'sw-new', 'status' => ['name' => 'Offline'], 'location' => ['name' => 'DC2']]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
             }
             if ($this->mode === 'name_ci' && isset($query['q']) && strcasecmp((string) $query['q'], 'sw-upper') === 0) {
                 return ['available' => true, 'items' => [['id' => 'dup-ci-1', 'name' => 'SW-UPPER', 'status' => ['name' => 'Planned'], 'location' => ['name' => 'BR1']]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($this->mode === 'name_ci_page2' && ($query['q'] ?? '') === 'sw1') {
+                $offset = (int) ($query['offset'] ?? 0);
+                if ($offset === 0) {
+                    $p1 = [];
+                    for ($i = 1; $i <= 30; $i++) {
+                        $p1[] = ['id' => 'sub-'.$i, 'name' => 'asw1-'.$i];
+                    }
+                    return ['available' => true, 'items' => $p1, 'count' => 31, 'next' => 'https://nb.example.com/api/dcim/devices/?q=sw1&limit=100&offset=100', 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+                }
+                return ['available' => true, 'items' => [['id' => 'dup-ci-p2', 'name' => 'SW1', 'status' => ['name' => 'Staged']]], 'count' => 31, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($this->mode === 'name_ci_truncated' && ($query['q'] ?? '') === 'sw1') {
+                $offset = (int) ($query['offset'] ?? 0);
+                $nextOffset = $offset + 100;
+                return ['available' => true, 'items' => [['id' => 'sub-'.$offset, 'name' => 'asw1-'.$offset]], 'count' => 5000, 'next' => 'https://nb.example.com/api/dcim/devices/?q=sw1&limit=100&offset='.$nextOffset, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($this->mode === 'v2_text_q_only' && isset($query['q'])) {
+                return ['available' => true, 'items' => [['id' => 'false-hit-1', 'name' => '10.0.0.10', 'comments' => 'mentions 10.0.0.1']], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
             }
             if ($this->mode === 'serial_dup' && ($query['serial'] ?? '') === 'SN-DUP-1') {
                 return ['available' => true, 'items' => [['id' => 'dup-ser-1', 'name' => 'existing-by-sn', 'serial' => 'SN-DUP-1', 'status' => ['name' => 'Decommissioning']]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
@@ -3380,6 +3401,12 @@ $dupClient = new class('https://nb.example.com', 'tok') extends NautobotClient {
             if ($this->mode === 'ip_dup' && ($query['address'] ?? '') === '10.99.88.77') {
                 return ['available' => true, 'items' => [['id' => 'ip-dup-id', 'address' => '10.99.88.77/24']], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
             }
+            if ($this->mode === 'v2_ip_dup' && ($query['address'] ?? '') === '10.0.0.1') {
+                return ['available' => true, 'items' => [
+                    ['id' => 'ip-wrong', 'address' => '10.0.0.10/24', 'device' => ['id' => 'wrong-dev', 'name' => 'wrong-10']],
+                    ['id' => 'ip-real', 'address' => '10.0.0.1/24', 'device' => ['id' => 'v2-dup-dev', 'name' => 'v2-sw-real']],
+                ], 'count' => 2, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
         }
         if ($path === '/api/dcim/interfaces/' && $this->mode === 'ip_dup' && ($query['ip_addresses'] ?? '') === 'ip-dup-id') {
             return ['available' => true, 'items' => [['id' => 'if-dup-1', 'name' => 'Vlan10', 'device' => ['id' => 'dup-ip-dev', 'name' => 'sw-has-ip']]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
@@ -3394,12 +3421,17 @@ $dupClient = new class('https://nb.example.com', 'tok') extends NautobotClient {
 $dupSvc = new NautobotDataService($dupClient, new DeviceMatcher($dupClient));
 $lnmsNoIp = (object) ['device_id' => 0, 'hostname' => 'sw-new', 'ip' => ''];
 $lnmsWithIp = (object) ['device_id' => 0, 'hostname' => 'sw-ip-new', 'ip' => '10.99.88.77'];
+$lnmsV2Ip = (object) ['device_id' => 0, 'hostname' => 'sw-v2-new', 'ip' => '10.0.0.1'];
 
 $rIpNameRefused = $dupSvc->createNautobotDeviceFromProposal($lnmsNoIp, ['name' => '10.1.2.3', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'l-1']);
 $dupClient->mode = 'name_any_loc';
 $rDupNameAny = $dupSvc->createNautobotDeviceFromProposal($lnmsNoIp, ['name' => 'sw-new', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
 $dupClient->mode = 'name_ci';
 $rDupNameCi = $dupSvc->createNautobotDeviceFromProposal($lnmsNoIp, ['name' => 'sw-upper', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
+$dupClient->mode = 'name_ci_page2';
+$rDupNameCiP2 = $dupSvc->createNautobotDeviceFromProposal($lnmsNoIp, ['name' => 'sw1', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
+$dupClient->mode = 'name_ci_truncated';
+$rDupNameCiTrunc = $dupSvc->createNautobotDeviceFromProposal($lnmsNoIp, ['name' => 'sw1', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
 $dupClient->mode = 'serial_dup';
 $rDupSerial = $dupSvc->createNautobotDeviceFromProposal($lnmsNoIp, ['name' => 'sw-clean', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ', 'serial' => 'SN-DUP-1']);
 $dupClient->mode = 'serial_err';
@@ -3411,13 +3443,40 @@ $rDupIpErr = $dupSvc->createNautobotDeviceFromProposal($lnmsWithIp, ['name' => '
 ok($rIpNameRefused['ok'] === false && str_contains(strtolower($rIpNameRefused['message']), 'ip address')
     && $rDupNameAny['ok'] === false && ! empty($rDupNameAny['conflict'])
     && $rDupNameCi['ok'] === false && ! empty($rDupNameCi['conflict'])
+    && $rDupNameCiP2['ok'] === false && ! empty($rDupNameCiP2['conflict']) && str_contains($rDupNameCiP2['message'], 'SW1')
+    && $rDupNameCiTrunc['ok'] === false && str_contains(strtolower($rDupNameCiTrunc['message']), 'truncated') && str_contains(strtolower($rDupNameCiTrunc['message']), 'duplicate')
     && $rDupSerial['ok'] === false && ! empty($rDupSerial['conflict']) && str_contains($rDupSerial['message'], 'existing-by-sn')
     && $rDupSerialErr['ok'] === false && str_contains(strtolower($rDupSerialErr['message']), 'duplicate')
     && $rDupIp['ok'] === false && ! empty($rDupIp['conflict']) && str_contains($rDupIp['message'], 'sw-has-ip')
     && ($rDupIp['existing_device']['url'] ?? '') === 'https://nb.example.com/dcim/devices/dup-ip-dev/'
     && $rDupIpErr['ok'] === false && str_contains(strtolower($rDupIpErr['message']), 'duplicate')
     && count($dupClient->posts) === 0,
-    'create-device-hardening: createNautobotDeviceFromProposal refuses IP names, catches name/case/serial/non-primary-IP duplicates, and fails closed on API errors');
+    'create-device-hardening: createNautobotDeviceFromProposal refuses IP names, catches name/case/page2/truncated/serial/non-primary-IP duplicates, and fails closed on API errors');
+
+// Nautobot 2.x adapter IP lookup tests (uses /api/ipam/ip-addresses/?address=<ip>, ignores /api/dcim/devices/?q=<ip> text hits, fails closed on error).
+$dupClient->setAdapter(new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV2Adapter());
+$dupClient->queries = [];
+$dupClient->mode = 'v2_ip_dup';
+$rV2IpDup = $dupSvc->createNautobotDeviceFromProposal($lnmsV2Ip, ['name' => 'sw-v2-new', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
+$dupClient->mode = 'ip_err';
+$rV2IpErr = $dupSvc->createNautobotDeviceFromProposal($lnmsV2Ip, ['name' => 'sw-v2-new', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
+$dupClient->mode = 'v2_text_q_only';
+$dupClient->queries = [];
+$dupClient->posts = [];
+$rV2TextNoFalseBlock = $dupSvc->createNautobotDeviceFromProposal($lnmsV2Ip, ['name' => 'sw-v2-new', 'device_type' => 'dt-1', 'role' => 'r-1', 'location' => 'HQ']);
+$v2TextCands = $dupSvc->findUnmatchedCandidates((object) ['device_id' => 0, 'hostname' => '10.0.0.1', 'sysName' => '', 'serial' => '', 'ip' => '10.0.0.1']);
+$v2UsedDevicesQForIp = false;
+foreach ($dupClient->queries as $qq) {
+    if ($qq['path'] === '/api/dcim/devices/' && ($qq['query']['q'] ?? '') === '10.0.0.1') {
+        $v2UsedDevicesQForIp = true;
+    }
+}
+ok($rV2IpDup['ok'] === false && ! empty($rV2IpDup['conflict']) && str_contains($rV2IpDup['message'], 'v2-sw-real') && ! str_contains($rV2IpDup['message'], 'wrong-10')
+    && $rV2IpErr['ok'] === false && str_contains(strtolower($rV2IpErr['message']), 'duplicate')
+    && $rV2TextNoFalseBlock['ok'] === true && count($dupClient->posts) === 1
+    && count($v2TextCands) === 0
+    && ! $v2UsedDevicesQForIp,
+    'nautobot-v2-ip-lookup: uses IPAM address lookup with exact canonical match, ignores /api/dcim/devices/?q=<ip> false hits, and fails closed on API error');
 
 // Guided "Resolve Device" MVP: unmatched device candidate matches (serial + non-primary IP, deduped, zero bloat on matched).
 $candClient = new class('https://nb.example.com', 'tok') extends NautobotClient {

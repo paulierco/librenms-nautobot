@@ -7241,13 +7241,17 @@ try {
     $rdLink->active = 1;
     $rdLink->save();
 
+    $rdCandQueries = 0;
     $rdClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($nbUrl, 'read-tok-123', true, 5, 2);
     Http::swap(new \Illuminate\Http\Client\Factory());
-    Http::fake(function (ClientRequest $req) use ($d1) {
+    Http::fake(function (ClientRequest $req) use ($d1, &$rdCandQueries) {
         $url = $req->url();
         if (str_contains($url, '/api/dcim/devices/')) {
             parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
             $name = (string) ($q['name'] ?? '');
+            if (isset($q['serial']) || isset($q['q'])) {
+                $rdCandQueries++;
+            }
             if ($name === $d1->hostname || $name === $d1->sysName) {
                 return Http::response(['count' => 1, 'next' => null, 'results' => [[
                     'id' => 'rd-local-uuid', 'name' => 'sw-alpha', 'serial' => 'SN-A1',
@@ -7267,11 +7271,18 @@ try {
             return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-rd-local', 'name' => '9/1/1', 'cable' => null]]], 200);
         }
         if (str_contains($url, '/api/ipam/ip-addresses/')) {
+            $rdCandQueries++;
             return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
         }
         return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
     });
     $rdSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($rdClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($rdClient));
+    $rdMatchedCtx = $rdSvc->forDevice($d1, true);
+    $check(
+        ! empty($rdMatchedCtx['found']) && $rdCandQueries === 0,
+        'resolve-device-0: matched device makes zero candidate lookup calls',
+        json_encode(['found' => $rdMatchedCtx['found'] ?? null, 'candQueries' => $rdCandQueries])
+    );
     $rdLldpRes = $rdSvc->createCableFromLldp($d1, '9/1/1', 'sw-rd-peer.example.com', '9/1/2');
     $check(
         $rdLldpRes['ok'] === false

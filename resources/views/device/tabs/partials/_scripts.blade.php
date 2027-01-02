@@ -426,11 +426,8 @@
     function safeActionUrl(raw, allowRelative) {
         if (typeof raw !== 'string') return '';
         const s = raw.trim();
-        if (!s || s.includes('\\') || s.startsWith('//')) return '';
-        if (allowRelative && s.startsWith('/')) {
-            return s;
-        }
-        if (!/^https?:\/\//i.test(s)) {
+        if (!s || s.includes('\\') || /[\x00-\x1f\x7f]/.test(s) || s.startsWith('//')) return '';
+        if (!allowRelative && !/^https?:\/\//i.test(s)) {
             return '';
         }
         try {
@@ -438,8 +435,11 @@
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
                 return '';
             }
-            if (allowRelative && parsed.origin !== window.location.origin) {
-                return '';
+            if (allowRelative) {
+                if (parsed.origin !== window.location.origin) {
+                    return '';
+                }
+                return s.startsWith('/') ? (parsed.pathname + parsed.search + parsed.hash) : parsed.href;
             }
             return parsed.href;
         } catch (_) {}

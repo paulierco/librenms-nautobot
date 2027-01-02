@@ -3572,61 +3572,55 @@ GQL;
             }
         }
 
-        // 3. IP address lookup (primary or non-primary interface IP).
+        // 3. IP address lookup via IPAM across Nautobot 2.x and 3.x (never use /api/dcim/devices/?q=<ip>, which matches text fields).
         if ($ip !== '' && count($out) < $limit) {
             $canonIp = DeviceMatcher::canonicalizeIp($ip);
             if ($canonIp !== '') {
-                $adapter = $this->client->adapter();
-                $spec = $adapter->ipLookupSpec($canonIp);
-                if ($adapter->majorVersion() === 2) {
-                    $devRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], ['depth' => 1, 'limit' => 10]));
-                    if (! empty($devRes['available'])) {
-                        foreach ($devRes['items'] as $item) {
-                            if (is_array($item)) {
-                                $add($item, 'IP address');
+                $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
+                    'address' => $canonIp,
+                    'depth' => 1,
+                    'limit' => 10,
+                ]);
+                if (! empty($ipRes['available'])) {
+                    foreach ($ipRes['items'] as $ipObj) {
+                        if (count($out) >= $limit || ! is_array($ipObj)) {
+                            break;
+                        }
+                        $objAddr = DeviceMatcher::canonicalizeIp((string) ($ipObj['address'] ?? ''));
+                        if ($objAddr !== $canonIp) {
+                            continue;
+                        }
+                        if (is_array($ipObj['device'] ?? null)) {
+                            $add($ipObj['device'], 'IP address');
+                        }
+                        if (is_array($ipObj['assigned_object']['device'] ?? null)) {
+                            $add($ipObj['assigned_object']['device'], 'interface IP');
+                        }
+                        if (is_array($ipObj['interfaces'] ?? null)) {
+                            foreach ($ipObj['interfaces'] as $embIf) {
+                                if (is_array($embIf['device'] ?? null)) {
+                                    $add($embIf['device'], 'interface IP');
+                                }
                             }
                         }
-                    }
-                } else {
-                    $ipRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], ['depth' => 1, 'limit' => 10]));
-                    if (! empty($ipRes['available'])) {
-                        foreach ($ipRes['items'] as $ipObj) {
-                            if (count($out) >= $limit || ! is_array($ipObj)) {
-                                break;
-                            }
-                            $objAddr = DeviceMatcher::canonicalizeIp((string) ($ipObj['address'] ?? ''));
-                            if ($objAddr !== '' && $objAddr !== $canonIp) {
-                                continue;
-                            }
-                            if (is_array($ipObj['assigned_object']['device'] ?? null)) {
-                                $add($ipObj['assigned_object']['device'], 'interface IP');
-                            }
-                            if (is_array($ipObj['interfaces'] ?? null)) {
-                                foreach ($ipObj['interfaces'] as $embIf) {
-                                    if (is_array($embIf['device'] ?? null)) {
-                                        $add($embIf['device'], 'interface IP');
-                                    }
+                        $ipId = trim((string) ($ipObj['id'] ?? ''));
+                        if ($ipId === '') {
+                            continue;
+                        }
+                        $devRes = $this->client->listEndpoint('/api/dcim/devices/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                        if (! empty($devRes['available'])) {
+                            foreach ($devRes['items'] as $dev) {
+                                if (is_array($dev)) {
+                                    $add($dev, 'IP address');
                                 }
                             }
-                            $ipId = trim((string) ($ipObj['id'] ?? ''));
-                            if ($ipId === '') {
-                                continue;
-                            }
-                            $devRes = $this->client->listEndpoint('/api/dcim/devices/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
-                            if (! empty($devRes['available'])) {
-                                foreach ($devRes['items'] as $dev) {
-                                    if (is_array($dev)) {
-                                        $add($dev, 'IP address');
-                                    }
-                                }
-                            }
-                            if (count($out) < $limit) {
-                                $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
-                                if (! empty($ifRes['available'])) {
-                                    foreach ($ifRes['items'] as $ifObj) {
-                                        if (is_array($ifObj['device'] ?? null)) {
-                                            $add($ifObj['device'], 'interface IP');
-                                        }
+                        }
+                        if (count($out) < $limit) {
+                            $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                            if (! empty($ifRes['available'])) {
+                                foreach ($ifRes['items'] as $ifObj) {
+                                    if (is_array($ifObj['device'] ?? null)) {
+                                        $add($ifObj['device'], 'interface IP');
                                     }
                                 }
                             }
@@ -3905,11 +3899,11 @@ GQL;
             ];
         }
 
-        // 2. Case-insensitive name duplicate check via Nautobot `q` filter (fail closed on API error).
-        $dupCiCheck = $this->client->listEndpoint('/api/dcim/devices/', [
+        // 2. Case-insensitive name duplicate check across ALL pages via `listAll()` (fail closed on error or truncation).
+        $dupCiCheck = $this->client->listAll('/api/dcim/devices/', [
             'q' => $name,
-            'limit' => 25,
-        ]);
+            'limit' => 100,
+        ], 10, 1000);
         if (empty($dupCiCheck['available'])) {
             return [
                 'ok' => false,
@@ -3927,6 +3921,12 @@ GQL;
                     'message' => "A device named {$existing['name']} already exists in Nautobot (case-insensitive match across all locations and statuses).",
                 ];
             }
+        }
+        if (! empty($dupCiCheck['truncated'])) {
+            return [
+                'ok' => false,
+                'message' => "Could not complete case-insensitive duplicate check for {$name} in Nautobot (search results truncated). Nothing was created.",
+            ];
         }
 
         // 3. Serial duplicate check across ANY location & ANY status (fail closed on API error).
@@ -4738,31 +4738,12 @@ GQL;
         if ($canonIp === '') {
             return null;
         }
-        $adapter = $this->client->adapter();
-        $spec = $adapter->ipLookupSpec($canonIp);
-        if ($adapter->majorVersion() === 2) {
-            $devRes = $this->client->listEndpoint($spec['endpoint'], $spec['query']);
-            if (empty($devRes['available'])) {
-                return [
-                    'ok' => false,
-                    'message' => 'Could not check for duplicate management IP in Nautobot: '.($devRes['error'] ?? 'API unavailable').'. Nothing was created.',
-                ];
-            }
-            if (count($devRes['items']) > 0) {
-                $existing = self::formatExistingDevice($devRes['items'][0], $baseUrl);
-
-                return [
-                    'ok' => false,
-                    'conflict' => true,
-                    'existing_device' => $existing,
-                    'message' => "A device using management IP {$canonIp} already exists in Nautobot ({$existing['name']}).",
-                ];
-            }
-
-            return null;
-        }
-
-        $ipRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], ['depth' => 1, 'limit' => 10]));
+        // Always query IPAM across both Nautobot 2.x and 3.x (never /api/dcim/devices/?q=<ip>, which searches text fields).
+        $ipRes = $this->client->listEndpoint('/api/ipam/ip-addresses/', [
+            'address' => $canonIp,
+            'depth' => 1,
+            'limit' => 10,
+        ]);
         if (empty($ipRes['available'])) {
             return [
                 'ok' => false,
@@ -4774,8 +4755,18 @@ GQL;
                 continue;
             }
             $objAddr = DeviceMatcher::canonicalizeIp((string) ($ipObj['address'] ?? ''));
-            if ($objAddr !== '' && $objAddr !== $canonIp) {
+            if ($objAddr !== $canonIp) {
                 continue;
+            }
+            if (is_array($ipObj['device'] ?? null) && (! empty($ipObj['device']['id']) || ! empty($ipObj['device']['name']))) {
+                $existing = self::formatExistingDevice($ipObj['device'], $baseUrl);
+
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'existing_device' => $existing,
+                    'message' => "A device with IP {$canonIp} already exists in Nautobot ({$existing['name']}).",
+                ];
             }
             if (is_array($ipObj['assigned_object']['device'] ?? null) && (! empty($ipObj['assigned_object']['device']['id']) || ! empty($ipObj['assigned_object']['device']['name']))) {
                 $existing = self::formatExistingDevice($ipObj['assigned_object']['device'], $baseUrl);
