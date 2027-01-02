@@ -88,7 +88,7 @@
                 @if(!empty($fleet['stale']))
                     <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
                         <i class="fa fa-history"></i>
-                        <strong>Showing cached Fleet Overview ({{ $fleet['fetchedAt'] ?? 'previous snapshot' }}) — live API unavailable:</strong>
+                        <strong>Showing cached Fleet Overview ({{ $fleet['fetchedAt'] ?? 'previous snapshot' }}) — {{ !empty($fleet['stale_partial']) ? 'live refresh incomplete' : 'live API unavailable' }}:</strong>
                         {{ $fleet['stale_reason'] ?? '' }}
                     </div>
                 @endif
@@ -97,6 +97,22 @@
                         <i class="fa fa-exclamation-triangle"></i>
                         <strong>Incomplete dataset (pagination cap reached):</strong>
                         {{ implode(', ', $fleet['truncatedDatasets']) }}. Fleet audit counts may be partial.
+                    </div>
+                @endif
+                @if(!empty($fleet['timedOut']) || !empty($fleet['partialReasons']))
+                    <div class="alert alert-warning" style="padding:8px 12px;margin-bottom:12px;font-size:12px">
+                        <i class="fa fa-clock-o"></i>
+                        @if(!empty($fleet['timedOut']))
+                            <strong>Incomplete fleet load (time limit reached):</strong>
+                        @else
+                            <strong>Incomplete fleet load (dataset errors):</strong>
+                        @endif
+                        @if(!empty($fleet['partialReasons']))
+                            {{ implode('; ', $fleet['partialReasons']) }}.
+                        @else
+                            Some datasets were skipped before the request finished.
+                        @endif
+                        Affected sections may be empty or incomplete.
                     </div>
                 @endif
                 {{-- Needs Action executive summary --}}

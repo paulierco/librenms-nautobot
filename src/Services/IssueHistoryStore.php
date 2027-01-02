@@ -479,13 +479,16 @@ final class IssueHistoryStore
     }
 
     /**
-     * Check whether `truncatedDatasets` indicates the Nautobot Devices dataset was truncated.
+     * Check whether `truncatedDatasets` or `partialDatasets` indicates the Nautobot Devices dataset was incomplete.
      *
      * @param array<string, mixed> $fleet
      */
     public static function isDevicesDatasetTruncated(array $fleet): bool
     {
-        foreach (($fleet['truncatedDatasets'] ?? []) as $entry) {
+        foreach (array_merge(
+            is_array($fleet['truncatedDatasets'] ?? null) ? $fleet['truncatedDatasets'] : [],
+            is_array($fleet['partialDatasets'] ?? null) ? $fleet['partialDatasets'] : []
+        ) as $entry) {
             $s = trim((string) $entry);
             if ($s === 'Devices' || str_starts_with($s, 'Devices (')) {
                 return true;

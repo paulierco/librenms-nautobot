@@ -83,8 +83,9 @@ final class SyncCacheCommand extends Command
 
             $this->info('Warming Fleet Overview reconciliation snapshot...');
             $fleet = $service->fleetOverview(true, false);
-            $fleetOk = empty($fleet['error']);
-            if (! $fleetOk) {
+            $fleetCount = count($fleet['devices'] ?? []);
+            $fleetErr = '';
+            if (empty($fleet['connected']) || ! empty($fleet['error'])) {
                 $err = 'Fleet cache warm failed: '.($fleet['error'] ?? 'unknown error');
                 ApiMetricsStore::recordSync('fleet_cache', 0, false);
                 ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
@@ -92,18 +93,35 @@ final class SyncCacheCommand extends Command
 
                 return self::FAILURE;
             }
-            $fleetCount = count($fleet['devices'] ?? []);
-            $this->info("Fleet snapshot cached ({$fleetCount} Nautobot devices).");
+            if (! empty($fleet['stale'])) {
+                $reason = trim((string) ($fleet['stale_reason'] ?? ''));
+                $fleetErr = 'Fleet cache warm fell back to stale snapshot'.($reason !== '' ? ': '.$reason : '.');
+                $this->warn($fleetErr);
+            } elseif (! empty($fleet['partial'])) {
+                $reasons = is_array($fleet['partialReasons'] ?? null)
+                    ? array_values(array_filter(array_map('strval', $fleet['partialReasons'])))
+                    : [];
+                $detail = $reasons !== []
+                    ? implode('; ', $reasons)
+                    : (! empty($fleet['timedOut']) ? 'time limit reached' : 'one or more datasets incomplete');
+                $fleetErr = 'Fleet cache warm was partial: '.$detail;
+                $this->warn($fleetErr);
+            }
+            if ($fleetErr === '') {
+                $this->info("Fleet snapshot cached ({$fleetCount} Nautobot devices).");
+            }
 
             if ((bool) $this->option('fleet-only')) {
-                ApiMetricsStore::recordSync('fleet_cache', $fleetCount, true);
+                $fleetOk = $fleetErr === '';
+                ApiMetricsStore::recordSync('fleet_cache', $fleetCount, $fleetOk);
                 ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
                     'started_at' => $startedAt,
-                    'ok' => true,
+                    'ok' => $fleetOk,
                     'counts' => ['fleet_devices' => $fleetCount],
+                    'error' => $fleetErr,
                 ]);
 
-                return self::SUCCESS;
+                return $fleetOk ? self::SUCCESS : self::FAILURE;
             }
 
             // Build shared dynamic group membership map outside the 15s per-device page budget.
@@ -137,6 +155,9 @@ final class SyncCacheCommand extends Command
             }
 
             $runErrors = [];
+            if ($fleetErr !== '') {
+                $runErrors[] = $fleetErr;
+            }
             if ($dgErr !== '') {
                 $runErrors[] = $dgErr;
             }
