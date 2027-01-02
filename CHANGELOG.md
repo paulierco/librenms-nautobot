@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.30.1 (2027-01-02)
+
+### Fixed
+- **Old-Server Cache Validation:** Validated cached `baseUrl` via `NautobotDataService::cachedMatchesBaseUrl()` on fresh and `.stale` caches across device, fleet, overview widget, alert context, API Health, and all `forPort()` return paths (including non-success results, which now store `baseUrl`) (PR #13).
+- **Same-Origin URL Cache Invalidation:** Triggered full cache invalidation (including `nautobot.version.*` / `nautobot.apps.*`) and `host_ver` bump on same-origin/path URL changes, not only origin changes (PR #13).
+- **URL-Change & Blank-URL Token Guards:** Allowed `clear_token` on origin change; gave non-empty `token`/`write_token` precedence over `clear_token`/`clear_write_token` in `SettingsStore::save()`; closed blank-URL origin-change and two-save token-reuse bypasses (including when `.env` `NAUTOBOT_URL` is empty); and removed `required` from `#nb-url` so falling back to `.env` `NAUTOBOT_URL` works in the browser (PR #13).
+
+### Changed
+- **Settings URL & Token Messaging:** Clarified `"Settings were not saved."` error and save confirmation messages for `.env` `NAUTOBOT_TOKEN` / `NAUTOBOT_WRITE_TOKEN` behavior, and added an inline helper under the **Nautobot Base URL** field explaining `.env` fallback and origin-change token rules (PR #13).
+
+### Upgrade
+- No new database migrations (same schema as `v1.30.0`).
+- Run `./lnms plugin:add community/librenms-nautobot 1.30.1` and `php artisan config:clear && php artisan view:clear && php artisan route:clear`.
+
 ## v1.30.0 (2027-01-02)
 
 ### Added
