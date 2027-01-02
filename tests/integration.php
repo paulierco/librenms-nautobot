@@ -7498,7 +7498,7 @@ try {
     });
 
     $setPluginSettings(['enable_write_actions' => true, 'write_cables' => true, 'enable_cables' => true]);
-    $lmSvc = app(NautobotDataService::class);
+    $lmSvc = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class);
     $lmHttpHits = 0;
     $lmAudit = $lmSvc->buildLldpCableAudit($d1, [
         ['name' => '2/1/11', 'remote' => 'sw-beta : 1/1/9', 'remote_device_id' => $d2Uuid, 'cable_id' => 'cab-ok-211'],
