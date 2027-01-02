@@ -106,6 +106,45 @@ final class PortCheckService
                 }
                 if (! $ifRes['available']) {
                     $nbError = (string) ($ifRes['error'] ?? 'Could not load interfaces from Nautobot.');
+                } else {
+                    // Bulk-resolve missing connected_endpoint.device.name values (Nautobot depth=1 returns only device id/url).
+                    $unknownPeerIds = [];
+                    foreach ($ifRes['items'] as $nbIf) {
+                        $ep = is_array($nbIf['connected_endpoint'] ?? null) ? $nbIf['connected_endpoint'] : null;
+                        $pId = trim((string) ($ep['device']['id'] ?? ''));
+                        $pName = trim((string) ($ep['device']['name'] ?? ''));
+                        if ($pId !== '' && $pName === '') {
+                            $unknownPeerIds[strtolower($pId)] = $pId;
+                        }
+                    }
+                    if ($unknownPeerIds !== []) {
+                        $resolvedNames = [];
+                        foreach (array_chunk(array_values($unknownPeerIds), 50) as $idChunk) {
+                            // Nautobot django-filter requires repeated id=<uuid>&id=<uuid>, not PHP's id[0]=<uuid>.
+                            $parts = array_map(static fn (string $uuid): string => 'id='.rawurlencode($uuid), $idChunk);
+                            $parts[] = 'limit='.count($idChunk);
+                            $parts[] = 'depth=0';
+                            $peerRes = $client->get('/api/dcim/devices/?'.implode('&', $parts));
+                            if ($peerRes['ok'] && is_array($peerRes['data']['results'] ?? null)) {
+                                foreach ($peerRes['data']['results'] as $pd) {
+                                    $pdId = strtolower(trim((string) ($pd['id'] ?? '')));
+                                    $pdName = trim((string) ($pd['name'] ?? ''));
+                                    if ($pdId !== '' && $pdName !== '') {
+                                        $resolvedNames[$pdId] = $pdName;
+                                    }
+                                }
+                            }
+                        }
+                        if ($resolvedNames !== []) {
+                            foreach ($ifRes['items'] as &$nbIf) {
+                                $pId = strtolower(trim((string) ($nbIf['connected_endpoint']['device']['id'] ?? '')));
+                                if ($pId !== '' && empty($nbIf['connected_endpoint']['device']['name']) && isset($resolvedNames[$pId])) {
+                                    $nbIf['connected_endpoint']['device']['name'] = $resolvedNames[$pId];
+                                }
+                            }
+                            unset($nbIf);
+                        }
+                    }
                 }
             }
         } finally {
@@ -163,6 +202,10 @@ final class PortCheckService
                 'nautobot_device' => $nbDeviceName,
                 'nb_error' => $ifRes['error'] ?? null,
                 'nb_truncated' => ! empty($ifRes['truncated']),
+                'vlans_ok' => $live['vlans_ok'],
+                'lag_ok' => $live['lag_ok'],
+                'links_ok' => $live['links_ok'],
+                'link_aliases_by_port' => $live['link_aliases_by_port'],
             ]
         );
 
@@ -183,7 +226,7 @@ final class PortCheckService
     /**
      * Load all LibreNMS port data needed for comparison using a fixed number of queries.
      *
-     * @return array{ports:list<object>,vlans_by_port:array<int,array{tagged:list<int>,untagged:list<int>}>,lag_by_port:array<int,string>,links_by_port:array<int,string>}
+     * @return array{ports:list<object>,vlans_by_port:array<int,array{tagged:list<int>,untagged:list<int>}>,lag_by_port:array<int,string>,links_by_port:array<int,string>,link_aliases_by_port:array<int,array{uuid:string,name:string,explicit:bool}>,vlans_ok:bool,lag_ok:bool,links_ok:bool}
      */
     public static function loadLibreNmsPortData(int $deviceId): array
     {
@@ -191,8 +234,13 @@ final class PortCheckService
         $vlansByPort = [];
         $lagByPort = [];
         $linksByPort = [];
+        $linkAliasesByPort = [];
+        $vlansOk = false;
+        $lagOk = false;
+        $linksOk = false;
+        $empty = ['ports' => [], 'vlans_by_port' => [], 'lag_by_port' => [], 'links_by_port' => [], 'link_aliases_by_port' => [], 'vlans_ok' => false, 'lag_ok' => false, 'links_ok' => false];
         if ($deviceId <= 0 || ! class_exists(DB::class)) {
-            return ['ports' => [], 'vlans_by_port' => [], 'lag_by_port' => [], 'links_by_port' => []];
+            return $empty;
         }
 
         try {
@@ -205,20 +253,22 @@ final class PortCheckService
                 $ports[] = $pr;
             }
         } catch (Throwable) {
-            return ['ports' => [], 'vlans_by_port' => [], 'lag_by_port' => [], 'links_by_port' => []];
+            return $empty;
         }
 
         if ($ports === []) {
-            return ['ports' => [], 'vlans_by_port' => [], 'lag_by_port' => [], 'links_by_port' => []];
+            return ['ports' => [], 'vlans_by_port' => [], 'lag_by_port' => [], 'links_by_port' => [], 'link_aliases_by_port' => [], 'vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true];
         }
 
         $portIds = [];
         $portNameById = [];
+        $portIsLagById = [];
         foreach ($ports as $pr) {
             $pid = (int) ($pr->port_id ?? 0);
             if ($pid > 0) {
                 $portIds[] = $pid;
                 $portNameById[$pid] = trim((string) ($pr->ifName ?: $pr->ifDescr ?: ''));
+                $portIsLagById[$pid] = strcasecmp(trim((string) ($pr->ifType ?? '')), 'ieee8023adLag') === 0;
             }
         }
 
@@ -249,33 +299,47 @@ final class PortCheckService
                 $vb['untagged'] = array_values(array_unique($vb['untagged']));
             }
             unset($vb);
+            $vlansOk = true;
         } catch (Throwable) {
+            $vlansOk = false;
         }
 
-        // Query 3: bulk LAG parent memberships from ports_stack.
+        // Query 3: bulk LAG parent memberships from ports_stack using real LibreNMS columns (low_port_id / high_port_id).
+        // Standard Port::stackParent() stores the parent LAG in low_port_id; 26.9.0 LAG-MIB fallback reverses it.
+        // Require the chosen parent port to have ifType = ieee8023adLag (excludes stacked VLANs/sub-interfaces).
         try {
             $stackRows = DB::table('ports_stack')
                 ->where('device_id', $deviceId)
                 ->where('ifStackStatus', 'active')
-                ->where('port_id_high', '>', 0)
-                ->get(['port_id_low', 'port_id_high']);
+                ->where('low_port_id', '>', 0)
+                ->where('high_port_id', '>', 0)
+                ->get(['low_port_id', 'high_port_id']);
             foreach ($stackRows as $sr) {
-                $low = (int) ($sr->port_id_low ?? 0);
-                $high = (int) ($sr->port_id_high ?? 0);
-                if ($low > 0 && $high > 0 && ! empty($portNameById[$high])) {
+                $low = (int) ($sr->low_port_id ?? 0);
+                $high = (int) ($sr->high_port_id ?? 0);
+                if ($low <= 0 || $high <= 0 || $low === $high) {
+                    continue;
+                }
+                if (! empty($portIsLagById[$low]) && ! empty($portNameById[$low])) {
+                    $lagByPort[$high] = $portNameById[$low];
+                } elseif (! empty($portIsLagById[$high]) && ! empty($portNameById[$high])) {
                     $lagByPort[$low] = $portNameById[$high];
                 }
             }
+            $lagOk = true;
         } catch (Throwable) {
+            $lagOk = false;
         }
 
-        // Query 4: bulk active LLDP/CDP neighbor links (with eager-loaded remote device & port).
+        // Query 4: bulk active LLDP/CDP neighbor links (with eager-loaded remote device & port + alias bindings).
         try {
             if (class_exists(\App\Models\Link::class)) {
+                $bindings = SettingsStore::allDeviceBindings();
+                $deviceMap = DeviceMatcher::parseMap((string) SettingsStore::get('device_map', '{}'));
                 $linkRows = \App\Models\Link::query()
                     ->where('local_device_id', $deviceId)
                     ->where('active', 1)
-                    ->with(['remoteDevice:device_id,hostname', 'remotePort:port_id,ifName'])
+                    ->with(['remoteDevice:device_id,hostname,sysName', 'remotePort:port_id,ifName'])
                     ->get(['local_port_id', 'remote_device_id', 'remote_port_id', 'remote_hostname', 'remote_port']);
                 foreach ($linkRows as $lnk) {
                     $pid = (int) ($lnk->local_port_id ?? 0);
@@ -285,9 +349,33 @@ final class PortCheckService
                     $rDev = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
                     $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remote_port ?: ''));
                     $linksByPort[$pid] = trim($rDev !== '' && $rPort !== '' ? $rDev.' : '.$rPort : ($rDev ?: $rPort));
+
+                    $rObj = $lnk->remoteDevice;
+                    $rId = (int) ($rObj->device_id ?? 0);
+                    if ($rId > 0) {
+                        $pinned = isset($bindings[(string) $rId]) ? trim((string) $bindings[(string) $rId]) : '';
+                        if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
+                            $linkAliasesByPort[$pid] = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => true];
+                        } else {
+                            $rHost = trim((string) ($rObj->hostname ?? ''));
+                            $override = isset($deviceMap[(string) $rId])
+                                ? $deviceMap[(string) $rId]
+                                : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
+                            if (is_string($override) && trim($override) !== '') {
+                                $ov = trim($override);
+                                $linkAliasesByPort[$pid] = DeviceMatcher::isUuid($ov)
+                                    ? ['uuid' => strtolower($ov), 'name' => '', 'explicit' => true]
+                                    : ['uuid' => '', 'name' => $ov, 'explicit' => true];
+                            } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
+                                $linkAliasesByPort[$pid] = ['uuid' => '', 'name' => $rHost, 'explicit' => false];
+                            }
+                        }
+                    }
                 }
             }
+            $linksOk = true;
         } catch (Throwable) {
+            $linksOk = false;
         }
 
         return [
@@ -295,6 +383,10 @@ final class PortCheckService
             'vlans_by_port' => $vlansByPort,
             'lag_by_port' => $lagByPort,
             'links_by_port' => $linksByPort,
+            'link_aliases_by_port' => $linkAliasesByPort,
+            'vlans_ok' => $vlansOk,
+            'lag_ok' => $lagOk,
+            'links_ok' => $linksOk,
         ];
     }
 
@@ -311,7 +403,7 @@ final class PortCheckService
         )) {
             return true;
         }
-        $name = strtolower(trim((string) ($port->ifName ?? $port->ifDescr ?? '')));
+        $name = strtolower(trim((string) ($port->ifName ?: $port->ifDescr ?: '')));
         if ($name === '') {
             return true;
         }
@@ -408,26 +500,49 @@ final class PortCheckService
                 $mode = 'access';
             }
 
+            $aliasMeta = is_array($meta['link_aliases_by_port'][$portId] ?? null) ? $meta['link_aliases_by_port'][$portId] : [];
+            $vlansOk = ! array_key_exists('vlans_ok', $meta) || ! empty($meta['vlans_ok']);
+            $lagOk = ! array_key_exists('lag_ok', $meta) || ! empty($meta['lag_ok']);
+            $linksOk = ! array_key_exists('links_ok', $meta) || ! empty($meta['links_ok']);
+
             $liveExtra = [
                 'tagged_vlans' => $vInfo['tagged'],
                 'untagged_vlans' => $vInfo['untagged'],
                 'mode' => $mode,
                 'lag' => $lagByPort[$portId] ?? '',
                 'lldp_peer' => $linksByPort[$portId] ?? '',
+                'lldp_peer_uuid' => (string) ($aliasMeta['uuid'] ?? ''),
+                'lldp_peer_name' => (string) ($aliasMeta['name'] ?? ''),
+                'lldp_explicit' => ! empty($aliasMeta['explicit']),
             ];
 
             $attrs = NautobotDataService::reconcilePort($nbIface, $port, $liveExtra);
             $portDrifts = [];
             $portMatches = [];
+            $portUncheckedReasons = [];
             foreach ($attrs as $a) {
+                $attrName = $a['attribute'];
+                if ($attrName === 'Tagged VLANs' && ! $vlansOk) {
+                    $portUncheckedReasons[] = 'Could not read VLANs from LibreNMS';
+                    continue;
+                }
+                if ($attrName === 'LAG Membership' && ! $lagOk) {
+                    $portUncheckedReasons[] = 'Could not read LAG membership from LibreNMS';
+                    continue;
+                }
+                if ($attrName === 'Cable Peer' && ! $linksOk) {
+                    $portUncheckedReasons[] = 'Could not read LLDP/CDP links from LibreNMS';
+                    continue;
+                }
+
                 if ($a['status'] === 'drift') {
                     $portDrifts[] = [
                         'port' => $ifName,
                         'port_url' => $portUrl,
-                        'checked' => $a['attribute'],
+                        'checked' => $attrName,
                         'nautobot' => $a['nautobot'],
                         'librenms' => $a['librenms'],
-                        'meaning' => self::describeDifference($a['attribute'], $a['nautobot'], $a['librenms']),
+                        'meaning' => self::describeDifference($attrName, $a['nautobot'], $a['librenms']),
                         'status' => 'different',
                         'down' => $isDown,
                     ];
@@ -435,19 +550,71 @@ final class PortCheckService
                     $portMatches[] = [
                         'port' => $ifName,
                         'port_url' => $portUrl,
-                        'checked' => $a['attribute'],
+                        'checked' => $attrName,
                         'nautobot' => $a['nautobot'],
                         'librenms' => $a['librenms'],
                         'meaning' => 'Same',
                         'status' => 'same',
                         'down' => $isDown,
                     ];
+                } elseif ($a['status'] === 'info') {
+                    // Promote real one-sided differences when the LibreNMS query succeeded.
+                    if ($attrName === 'Tagged VLANs' && $vlansOk && array_key_exists('tagged_vlans', $nbIface) && $a['nautobot'] !== 'Unknown') {
+                        $nbHas = $a['nautobot'] !== '—';
+                        $swHas = $a['librenms'] !== '—';
+                        if ($nbHas !== $swHas) {
+                            $portDrifts[] = [
+                                'port' => $ifName,
+                                'port_url' => $portUrl,
+                                'checked' => $attrName,
+                                'nautobot' => $a['nautobot'],
+                                'librenms' => $a['librenms'],
+                                'meaning' => self::describeDifference($attrName, $nbHas ? $a['nautobot'] : '', $swHas ? $a['librenms'] : ''),
+                                'status' => 'different',
+                                'down' => $isDown,
+                            ];
+                        }
+                    } elseif ($attrName === 'LAG Membership' && $lagOk) {
+                        $nbHas = $a['nautobot'] !== '—';
+                        $swHas = $a['librenms'] !== '—';
+                        if ($nbHas !== $swHas) {
+                            $portDrifts[] = [
+                                'port' => $ifName,
+                                'port_url' => $portUrl,
+                                'checked' => $attrName,
+                                'nautobot' => $a['nautobot'],
+                                'librenms' => $a['librenms'],
+                                'meaning' => $nbHas
+                                    ? "LAG {$a['nautobot']} is documented in Nautobot but not found on the switch"
+                                    : "Switch has LAG {$a['librenms']} but Nautobot has none",
+                                'status' => 'different',
+                                'down' => $isDown,
+                            ];
+                        }
+                    } elseif ($attrName === 'Native VLAN' && $vlansOk) {
+                        $nbHas = $a['nautobot'] !== '—';
+                        $swHas = $a['librenms'] !== '—';
+                        if ($nbHas && ! $swHas) {
+                            $portDrifts[] = [
+                                'port' => $ifName,
+                                'port_url' => $portUrl,
+                                'checked' => $attrName,
+                                'nautobot' => $a['nautobot'],
+                                'librenms' => $a['librenms'],
+                                'meaning' => "Native VLAN {$a['nautobot']} is missing on the switch",
+                                'status' => 'different',
+                                'down' => $isDown,
+                            ];
+                        }
+                    } elseif ($attrName === 'Cable Peer' && str_starts_with($a['nautobot'], 'Unknown peer device')) {
+                        $portUncheckedReasons[] = 'Nautobot peer device name could not be resolved';
+                    }
                 }
             }
 
             // Documented cable with no LLDP neighbor on an up port -> informational "Not seen" (not a difference).
             $ep = is_array($nbIface['connected_endpoint'] ?? null) ? $nbIface['connected_endpoint'] : null;
-            if ($ep !== null && $liveExtra['lldp_peer'] === '' && ! $isDown) {
+            if ($ep !== null && $linksOk && $liveExtra['lldp_peer'] === '' && ! $isDown) {
                 $nbPeerDev = trim((string) ($ep['device']['name'] ?? ''));
                 $nbPeerPort = trim((string) ($ep['name'] ?? ''));
                 $nbPeer = trim($nbPeerDev !== '' && $nbPeerPort !== '' ? $nbPeerDev.' : '.$nbPeerPort : ($nbPeerDev ?: $nbPeerPort));
@@ -460,6 +627,14 @@ final class PortCheckService
                     'meaning' => 'Not seen (many devices do not send LLDP)',
                     'status' => 'not_seen',
                     'down' => false,
+                ];
+            }
+
+            if ($portUncheckedReasons !== []) {
+                $couldNotCheck[] = [
+                    'port' => $ifName,
+                    'port_url' => $portUrl,
+                    'reason' => implode('; ', array_unique($portUncheckedReasons)).'.',
                 ];
             }
 
@@ -478,6 +653,14 @@ final class PortCheckService
                     'down' => $isDown,
                     'summary' => count($portDrifts).' difference'.(count($portDrifts) === 1 ? '' : 's').': '.$portDrifts[0]['meaning'],
                 ];
+            } elseif ($portUncheckedReasons !== []) {
+                $faceplateInput[] = [
+                    'name' => $ifName,
+                    'url' => $portUrl,
+                    'status' => 'not_checked',
+                    'down' => $isDown,
+                    'summary' => 'Could not be checked',
+                ];
             } elseif ($portMatches !== []) {
                 $matchedPorts++;
                 foreach ($portMatches as $m) {
@@ -494,8 +677,15 @@ final class PortCheckService
             }
         }
 
+        $uncheckedCount = count($couldNotCheck);
         if ($diffPorts > 0) {
             $title = $diffPorts === 1 ? '1 port is different from Nautobot' : "{$diffPorts} ports are different from Nautobot";
+        } elseif ($notInNautobotPorts > 0) {
+            $title = $notInNautobotPorts === 1 ? '1 port is not in Nautobot' : "{$notInNautobotPorts} ports are not in Nautobot";
+        } elseif ($uncheckedCount > 0) {
+            $title = $uncheckedCount === 1 ? '1 port could not be checked' : "{$uncheckedCount} ports could not be checked";
+        } elseif (! $nbComplete) {
+            $title = 'Port check incomplete';
         } elseif ($matchedPorts > 0) {
             $title = $matchedPorts === 1 ? 'All 1 port matches Nautobot' : "All {$matchedPorts} ports match Nautobot";
         } else {

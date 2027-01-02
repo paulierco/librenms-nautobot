@@ -44,6 +44,9 @@ final class NautobotDeviceController
 
         $payload = $portCheck->forDevice($device, $client, $matcher, $request->boolean('refresh'));
         if (strtolower((string) $request->query('format', '')) === 'csv') {
+            if (empty($payload['ok'])) {
+                return response()->json($payload, 502);
+            }
             $csv = PortCheckService::toCsv($payload, $request->boolean('include_matching'));
             $safeHost = preg_replace('/[^a-zA-Z0-9._-]+/', '-', (string) ($device->hostname ?: $device->device_id)) ?: (string) $device->device_id;
 

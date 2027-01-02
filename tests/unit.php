@@ -4221,4 +4221,62 @@ ok($pcAllMatch['title'] === 'All 1 port matches Nautobot'
     && str_contains($pcCsvAll, '1/1/2'),
     'pr4b-csv-faceplate: escapes spreadsheet formulas, respects include_matching, and hides unclear faceplate');
 
+// === PR 4 Round 2: B2, B3, B4 pure tests ===
+$pcB3 = $pcClass::comparePorts(
+    [
+        (object) ['port_id' => 10, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+        (object) ['port_id' => 11, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+        (object) ['port_id' => 12, 'ifName' => '1/1/3', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+    ],
+    [
+        ['id' => 'nb-10', 'name' => '1/1/1', 'mtu' => 1500, 'tagged_vlans' => [['vid' => 40]]],
+        ['id' => 'nb-11', 'name' => '1/1/2', 'mtu' => 1500, 'lag' => ['name' => 'Po10']],
+        ['id' => 'nb-12', 'name' => '1/1/3', 'mtu' => 1500, 'connected_endpoint' => ['device' => ['id' => 'peer-uuid-no-name'], 'name' => 'Gi1/0/1']],
+    ],
+    [],
+    [],
+    [12 => 'sw-peer : Gi1/0/1'],
+    true,
+    '2027-01-02 12:00:00 UTC',
+    '2027-01-02 12:00:05 UTC',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcB3Diffs = array_values(array_filter($pcB3['rows'], static fn (array $r): bool => $r['status'] === 'different'));
+$pcB3DiffMeanings = implode(' | ', array_column($pcB3Diffs, 'meaning'));
+ok($pcB3['summary']['different'] === 2
+    && $pcB3['summary']['matched'] === 0
+    && $pcB3['summary']['could_not_check'] === 1
+    && str_contains($pcB3DiffMeanings, 'VLAN 40 is missing on the switch')
+    && str_contains($pcB3DiffMeanings, 'LAG Po10 is documented in Nautobot but not found on the switch')
+    && ! str_contains($pcB3['title'], 'All '),
+    'pr4c-b3-b2: one-sided VLAN/LAG differences are reported, unknown depth=1 peer is unchecked (not drift)');
+
+$pcB4Missing = $pcClass::comparePorts(
+    [
+        (object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500],
+        (object) ['port_id' => 2, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500],
+    ],
+    [['id' => 'nb-1', 'name' => '1/1/1', 'mtu' => 1500]],
+    [],
+    [],
+    [],
+    true
+);
+$pcB4Unchecked = $pcClass::comparePorts(
+    [(object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500]],
+    [['id' => 'nb-1', 'name' => '1/1/1', 'mtu' => 1500, 'tagged_vlans' => [['vid' => 40]]]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => false, 'lag_ok' => true, 'links_ok' => true]
+);
+ok($pcB4Missing['title'] === '1 port is not in Nautobot'
+    && $pcB4Unchecked['summary']['matched'] === 0
+    && $pcB4Unchecked['summary']['could_not_check'] === 1
+    && $pcB4Unchecked['title'] === '1 port could not be checked',
+    'pr4c-b4: title never claims All match when ports are missing or LibreNMS query failed');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

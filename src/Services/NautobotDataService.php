@@ -1592,6 +1592,15 @@ final class NautobotDataService
         }
 
         $livePortExtra = $this->collectPortLiveContext($lnmsPort);
+        // Ensure connected_endpoint has peer device name populated BEFORE reconciling (depth=1 may only include device.id).
+        if (is_array($iface['connected_endpoint'] ?? null)
+            && empty($iface['connected_endpoint']['device']['name'])
+            && ! empty($iface['connected_endpoint']['device']['id'])) {
+            $peerDevName = $this->resolveDeviceNameById((string) $iface['connected_endpoint']['device']['id']);
+            if ($peerDevName !== '') {
+                $iface['connected_endpoint']['device']['name'] = $peerDevName;
+            }
+        }
         $portReconciliation = self::reconcilePort($iface, $lnmsPort, $livePortExtra);
         $portDrift = self::detectPortDrift($iface, $lnmsPort, $livePortExtra);
         $portCircuit = SettingsStore::get('enable_circuits', true)
@@ -1623,15 +1632,6 @@ final class NautobotDataService
         }
 
         $trace = $ifaceId !== '' ? $this->traceInterface($ifaceId) : ['ok' => false, 'hops' => []];
-        // Ensure connected_endpoint has peer device name populated (depth=1 may only include device.id).
-        if (is_array($iface['connected_endpoint'] ?? null)
-            && empty($iface['connected_endpoint']['device']['name'])
-            && ! empty($iface['connected_endpoint']['device']['id'])) {
-            $peerDevName = $this->resolveDeviceNameById((string) $iface['connected_endpoint']['device']['id']);
-            if ($peerDevName !== '') {
-                $iface['connected_endpoint']['device']['name'] = $peerDevName;
-            }
-        }
         $detail = self::normalizeCableDetail(
             $cableObj,
             $iface,
@@ -3329,19 +3329,28 @@ GQL;
         try {
             if (class_exists(\Illuminate\Support\Facades\DB::class)) {
                 $stackQ = \Illuminate\Support\Facades\DB::table('ports_stack')
-                    ->where('port_id_low', $portId)
                     ->where('ifStackStatus', 'active')
-                    ->where('port_id_high', '>', 0);
+                    ->where(function ($q) use ($portId): void {
+                        $q->where('high_port_id', $portId)
+                            ->orWhere('low_port_id', $portId);
+                    });
                 if ($deviceId > 0) {
                     $stackQ->where('device_id', $deviceId);
                 }
-                $parentPortId = (int) ($stackQ->value('port_id_high') ?? 0);
-                if ($parentPortId > 0) {
-                    $parentPort = \Illuminate\Support\Facades\DB::table('ports')
-                        ->where('port_id', $parentPortId)
-                        ->first(['ifName', 'ifDescr']);
-                    if ($parentPort !== null) {
-                        $out['lag'] = trim((string) ($parentPort->ifName ?: $parentPort->ifDescr ?: ''));
+                $stackRows = $stackQ->get(['low_port_id', 'high_port_id']);
+                foreach ($stackRows as $sr) {
+                    $lowId = (int) ($sr->low_port_id ?? 0);
+                    $highId = (int) ($sr->high_port_id ?? 0);
+                    if ($lowId <= 0 || $highId <= 0 || $lowId === $highId) {
+                        continue;
+                    }
+                    $otherId = $highId === $portId ? $lowId : $highId;
+                    $otherPort = \Illuminate\Support\Facades\DB::table('ports')
+                        ->where('port_id', $otherId)
+                        ->first(['ifName', 'ifDescr', 'ifType']);
+                    if ($otherPort !== null && strcasecmp(trim((string) ($otherPort->ifType ?? '')), 'ieee8023adLag') === 0) {
+                        $out['lag'] = trim((string) ($otherPort->ifName ?: $otherPort->ifDescr ?: ''));
+                        break;
                     }
                 }
             }
@@ -3525,22 +3534,55 @@ GQL;
 
         $ep = is_array($nbIface['connected_endpoint'] ?? null) ? $nbIface['connected_endpoint'] : null;
         $nbPeerDev = trim((string) ($ep['device']['name'] ?? ''));
+        $nbPeerDevId = strtolower(trim((string) ($ep['device']['id'] ?? '')));
         $nbPeerPort = trim((string) ($ep['name'] ?? ''));
         $nbPeer = trim($nbPeerDev !== '' && $nbPeerPort !== '' ? $nbPeerDev.' : '.$nbPeerPort : ($nbPeerDev ?: $nbPeerPort));
         $lldpPeer = trim((string) ($liveExtra['lldp_peer'] ?? ''));
+        $lldpUuid = strtolower(trim((string) ($liveExtra['lldp_peer_uuid'] ?? '')));
+        $lldpAlias = trim((string) ($liveExtra['lldp_peer_name'] ?? ''));
+        $lldpExplicit = ! empty($liveExtra['lldp_explicit']);
         if ($nbPeer !== '' || $lldpPeer !== '') {
-            $peerMatch = false;
-            if ($nbPeer !== '' && $lldpPeer !== '') {
-                $llParts = explode(' : ', $lldpPeer, 2);
-                $peerMatch = self::peerNamesMatch($nbPeerDev, trim($llParts[0]));
+            if ($ep !== null && $nbPeerDev === '' && $nbPeerDevId !== '' && $lldpPeer !== '') {
+                // Nautobot depth=1 omitted peer device name and bulk resolution could not supply it.
+                if ($lldpExplicit && $lldpUuid !== '') {
+                    $peerMatch = ($lldpUuid === $nbPeerDevId);
+                    $rows[] = [
+                        'attribute' => 'Cable Peer',
+                        'nautobot' => $nbPeerDevId.($nbPeerPort !== '' ? ' : '.$nbPeerPort : ''),
+                        'librenms' => $lldpPeer,
+                        'status' => $peerMatch ? 'match' : 'drift',
+                        'severity' => $peerMatch ? 'ok' : 'danger',
+                    ];
+                } else {
+                    $rows[] = [
+                        'attribute' => 'Cable Peer',
+                        'nautobot' => 'Unknown peer device'.($nbPeerPort !== '' ? ' : '.$nbPeerPort : ''),
+                        'librenms' => $lldpPeer,
+                        'status' => 'info',
+                        'severity' => 'info',
+                    ];
+                }
+            } else {
+                $peerMatch = false;
+                if ($nbPeer !== '' && $lldpPeer !== '') {
+                    $llParts = explode(' : ', $lldpPeer, 2);
+                    $rawDev = trim($llParts[0]);
+                    if ($lldpExplicit && $lldpUuid !== '' && $nbPeerDevId !== '') {
+                        $peerMatch = ($lldpUuid === $nbPeerDevId);
+                    } elseif ($lldpAlias !== '' && $nbPeerDev !== '') {
+                        $peerMatch = self::peerNamesMatch($nbPeerDev, $rawDev) || self::peerNamesMatch($nbPeerDev, $lldpAlias);
+                    } else {
+                        $peerMatch = self::peerNamesMatch($nbPeerDev, $rawDev);
+                    }
+                }
+                $rows[] = [
+                    'attribute' => 'Cable Peer',
+                    'nautobot' => $nbPeer !== '' ? $nbPeer : '—',
+                    'librenms' => $lldpPeer !== '' ? $lldpPeer : '—',
+                    'status' => $peerMatch ? 'match' : ($nbPeer !== '' && $lldpPeer !== '' ? 'drift' : 'info'),
+                    'severity' => $peerMatch ? 'ok' : 'danger',
+                ];
             }
-            $rows[] = [
-                'attribute' => 'Cable Peer',
-                'nautobot' => $nbPeer !== '' ? $nbPeer : '—',
-                'librenms' => $lldpPeer !== '' ? $lldpPeer : '—',
-                'status' => $peerMatch ? 'match' : ($nbPeer !== '' && $lldpPeer !== '' ? 'drift' : 'info'),
-                'severity' => $peerMatch ? 'ok' : 'danger',
-            ];
         }
 
         return $rows;
