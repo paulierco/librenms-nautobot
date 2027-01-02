@@ -437,8 +437,10 @@ final class PortCheckService
                     foreach (array_keys($needLowerSys) as $sk) {
                         $sysNameUniqueMemo[$sk] = false;
                     }
+                    $needKeys = array_keys($needLowerSys);
+                    $placeholders = implode(', ', array_fill(0, count($needKeys), '?'));
                     $snRows = DB::table('devices')
-                        ->whereIn(DB::raw('LOWER(sysName)'), array_keys($needLowerSys))
+                        ->whereRaw('LOWER(sysName) IN ('.$placeholders.')', $needKeys)
                         ->selectRaw('LOWER(sysName) as sn, COUNT(*) as cnt')
                         ->groupByRaw('LOWER(sysName)')
                         ->get();
