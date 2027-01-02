@@ -39,7 +39,7 @@ final class TopologyHistoryStore
     public static function diffSnapshot(array $prevState, array $currentLinks, array $existingEvents = [], ?string $timestamp = null): array
     {
         $now = $timestamp ?? gmdate('Y-m-d H:i');
-        $curByPort = [];
+        $curSets = [];
         foreach ($currentLinks as $lnk) {
             $lp = trim((string) ($lnk['local_port'] ?? ''));
             $rd = trim((string) ($lnk['remote_device'] ?? ''));
@@ -47,8 +47,30 @@ final class TopologyHistoryStore
             if ($lp === '' || $rd === '') {
                 continue;
             }
-            $curByPort[$lp] = $rp !== '' ? $rd.' : '.$rp : $rd;
+            $entry = $rp !== '' ? $rd.' : '.$rp : $rd;
+            $key = strtolower($entry);
+            if (! isset($curSets[$lp])) {
+                $curSets[$lp] = [];
+            }
+            if (! isset($curSets[$lp][$key])) {
+                $curSets[$lp][$key] = $entry;
+            }
         }
+        $curByPort = [];
+        foreach ($curSets as $lp => $entries) {
+            ksort($entries, SORT_NATURAL);
+            $curByPort[$lp] = implode(' | ', array_values($entries));
+        }
+        $canonicalSet = static function (string $raw): string {
+            $parts = array_filter(array_map('trim', explode(' | ', $raw)), static fn (string $s): bool => $s !== '');
+            $dedup = [];
+            foreach ($parts as $p) {
+                $dedup[strtolower($p)] = $p;
+            }
+            ksort($dedup, SORT_NATURAL);
+
+            return implode(' | ', array_values($dedup));
+        };
 
         $nextState = $prevState;
         $newEvents = [];
@@ -60,11 +82,13 @@ final class TopologyHistoryStore
                 continue;
             }
             $prev = $prevState[$port];
+            $prevCanon = $canonicalSet((string) ($prev['peer'] ?? ''));
+            $curCanon = $canonicalSet($peer);
             if (! empty($prev['disappeared'])) {
                 $nextState[$port] = ['peer' => $peer, 'miss_count' => 0, 'disappeared' => false];
-                $evType = strcasecmp((string) $prev['peer'], $peer) === 0 ? 'Restored' : 'Peer changed';
+                $evType = strcasecmp($prevCanon, $curCanon) === 0 ? 'Restored' : 'Peer changed';
                 $newEvents[] = ['date' => $now, 'local_port' => $port, 'remote' => $peer, 'event' => $evType];
-            } elseif (strcasecmp((string) $prev['peer'], $peer) !== 0) {
+            } elseif (strcasecmp($prevCanon, $curCanon) !== 0) {
                 $nextState[$port] = ['peer' => $peer, 'miss_count' => 0, 'disappeared' => false];
                 $newEvents[] = ['date' => $now, 'local_port' => $port, 'remote' => $peer, 'event' => 'Peer changed'];
             } else {
@@ -472,47 +496,49 @@ final class TopologyHistoryStore
         $updated = self::diffSnapshot($prevState, $currentLinks, []);
         $nowSql = gmdate('Y-m-d H:i:s');
 
-        foreach ($updated['state'] as $port => $st) {
-            DB::table(self::STATE_TABLE)->updateOrInsert(
-                ['device_id' => $deviceId, 'local_port' => substr($port, 0, 191)],
-                [
-                    'peer' => substr((string) ($st['peer'] ?? ''), 0, 255),
-                    'miss_count' => (int) ($st['miss_count'] ?? 0),
-                    'disappeared' => ! empty($st['disappeared']) ? 1 : 0,
-                    'updated_at' => $nowSql,
-                ]
-            );
-        }
+        DB::transaction(static function () use ($deviceId, $updated, $lastDiscovered, $nowSql): void {
+            foreach ($updated['state'] as $port => $st) {
+                DB::table(self::STATE_TABLE)->updateOrInsert(
+                    ['device_id' => $deviceId, 'local_port' => substr($port, 0, 191)],
+                    [
+                        'peer' => (string) ($st['peer'] ?? ''),
+                        'miss_count' => (int) ($st['miss_count'] ?? 0),
+                        'disappeared' => ! empty($st['disappeared']) ? 1 : 0,
+                        'updated_at' => $nowSql,
+                    ]
+                );
+            }
 
-        foreach (array_reverse($updated['events']) as $ev) {
-            DB::table(self::EVENTS_TABLE)->insert([
-                'device_id' => $deviceId,
-                'event_date' => substr((string) ($ev['date'] ?? ''), 0, 32),
-                'local_port' => substr((string) ($ev['local_port'] ?? ''), 0, 191),
-                'remote' => substr((string) ($ev['remote'] ?? ''), 0, 255),
-                'event_type' => substr((string) ($ev['event'] ?? ''), 0, 64),
-                'created_at' => $nowSql,
-            ]);
-        }
+            foreach (array_reverse($updated['events']) as $ev) {
+                DB::table(self::EVENTS_TABLE)->insert([
+                    'device_id' => $deviceId,
+                    'event_date' => substr((string) ($ev['date'] ?? ''), 0, 32),
+                    'local_port' => substr((string) ($ev['local_port'] ?? ''), 0, 191),
+                    'remote' => (string) ($ev['remote'] ?? ''),
+                    'event_type' => substr((string) ($ev['event'] ?? ''), 0, 64),
+                    'created_at' => $nowSql,
+                ]);
+            }
 
-        if ($lastDiscovered !== null && trim($lastDiscovered) !== '' && StateTableHelper::hasTable(self::META_TABLE)) {
-            DB::table(self::META_TABLE)->updateOrInsert(
-                ['device_id' => $deviceId],
-                ['last_discovered' => substr(trim($lastDiscovered), 0, 64), 'updated_at' => $nowSql]
-            );
-        }
+            if ($lastDiscovered !== null && trim($lastDiscovered) !== '' && StateTableHelper::hasTable(self::META_TABLE)) {
+                DB::table(self::META_TABLE)->updateOrInsert(
+                    ['device_id' => $deviceId],
+                    ['last_discovered' => substr(trim($lastDiscovered), 0, 64), 'updated_at' => $nowSql]
+                );
+            }
 
-        $cutoffId = DB::table(self::EVENTS_TABLE)
-            ->where('device_id', $deviceId)
-            ->orderByDesc('id')
-            ->offset(self::MAX_EVENTS)
-            ->value('id');
-        if ($cutoffId !== null) {
-            DB::table(self::EVENTS_TABLE)
+            $cutoffId = DB::table(self::EVENTS_TABLE)
                 ->where('device_id', $deviceId)
-                ->where('id', '<=', $cutoffId)
-                ->delete();
-        }
+                ->orderByDesc('id')
+                ->offset(self::MAX_EVENTS)
+                ->value('id');
+            if ($cutoffId !== null) {
+                DB::table(self::EVENTS_TABLE)
+                    ->where('device_id', $deviceId)
+                    ->where('id', '<=', $cutoffId)
+                    ->delete();
+            }
+        });
 
         return self::dbReadEvents($deviceId);
     }

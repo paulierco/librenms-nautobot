@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Console;
 
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
@@ -25,17 +27,28 @@ final class RecordChangesCommand extends Command
 
     public function handle(NautobotClient $client, NautobotDataService $service): int
     {
+        if (! NautobotServiceProvider::isEnabledFresh()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         $dryRun = (bool) $this->option('dry-run');
 
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured.');
+            ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
 
         StateTableHelper::resetCache();
         if (! IssueHistoryStore::tableExists()) {
-            $this->error('Database table nautobot_issues does not exist. Run ./lnms migrate first.');
+            $err = 'Database table nautobot_issues does not exist. Run ./lnms migrate first.';
+            $this->error($err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
@@ -43,7 +56,11 @@ final class RecordChangesCommand extends Command
         $lock = SuppressionStateStore::acquireLock(IssueHistoryStore::LOCK_NAME);
         if ($lock === null) {
             if (SuppressionStateStore::lastLockErrorKind() === 'io') {
-                $this->error(SuppressionStateStore::formatLockFailure(IssueHistoryStore::LOCK_NAME, 0));
+                $err = SuppressionStateStore::formatLockFailure(IssueHistoryStore::LOCK_NAME, 0);
+                $this->error($err);
+                if (! $dryRun) {
+                    ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
+                }
 
                 return self::FAILURE;
             }
@@ -55,7 +72,12 @@ final class RecordChangesCommand extends Command
         try {
             $fleet = $service->fleetOverview(true);
 
-            return $this->recordFleet($fleet, $dryRun);
+            return $this->recordFleet($fleet, $dryRun, $startedAt);
+        } catch (\Throwable $e) {
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $startedAt, 'ok' => false, 'error' => $e->getMessage()]);
+            }
+            throw $e;
         } finally {
             SuppressionStateStore::releaseLock($lock);
         }
@@ -66,36 +88,56 @@ final class RecordChangesCommand extends Command
      *
      * @param array<string, mixed> $fleet
      */
-    public function recordFleet(array $fleet, bool $dryRun = false): int
+    public function recordFleet(array $fleet, bool $dryRun = false, ?string $startedAt = null): int
     {
+        $ts = $startedAt ?? gmdate('Y-m-d\TH:i:s\Z');
         if (empty($fleet['connected']) || ! empty($fleet['error'])) {
             $err = trim((string) ($fleet['error'] ?? 'Nautobot is not connected.'));
             $this->error('Cannot record changes: '.$err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
 
         if (! empty($fleet['stale'])) {
             $reason = trim((string) ($fleet['stale_reason'] ?? ''));
-            $this->error('Cannot record changes: Fleet overview returned stale cached data'.($reason !== '' ? ' ('.$reason.')' : '.'));
+            $err = 'Fleet overview returned stale cached data'.($reason !== '' ? ' ('.$reason.')' : '.');
+            $this->error('Cannot record changes: '.$err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
 
         if (IssueHistoryStore::isDevicesDatasetTruncated($fleet)) {
-            $this->error('Cannot record changes: Nautobot Devices dataset is truncated (pagination cap reached).');
+            $err = 'Nautobot Devices dataset is truncated (pagination cap reached).';
+            $this->error('Cannot record changes: '.$err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
 
         $devCounts = IssueHistoryStore::fleetDeviceCounts($fleet);
         if ($devCounts['nautobot'] === 0) {
-            $this->error('Cannot record changes: Nautobot returned zero devices. Check the API token permissions.');
+            $err = 'Nautobot returned zero devices. Check the API token permissions.';
+            $this->error('Cannot record changes: '.$err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
         if ($devCounts['librenms'] === 0) {
-            $this->error('Cannot record changes: LibreNMS returned zero devices.');
+            $err = 'LibreNMS returned zero devices.';
+            $this->error('Cannot record changes: '.$err);
+            if (! $dryRun) {
+                ApiMetricsStore::recordTaskRun('nautobot:record-changes', ['started_at' => $ts, 'ok' => false, 'error' => $err]);
+            }
 
             return self::FAILURE;
         }
@@ -111,6 +153,18 @@ final class RecordChangesCommand extends Command
                 ."new={$res['new']}, reopened={$res['reopened']}, still_open={$res['still_open']}, "
                 ."pending_gone={$res['pending_gone']}, no_longer_reported={$res['gone']}, pruned={$res['pruned']}."
             );
+        }
+
+        if (! $dryRun) {
+            ApiMetricsStore::recordTaskRun('nautobot:record-changes', [
+                'started_at' => $startedAt ?? gmdate('Y-m-d\TH:i:s\Z'),
+                'ok' => true,
+                'counts' => [
+                    'new' => (int) ($res['new'] ?? 0),
+                    'gone' => (int) ($res['gone'] ?? 0),
+                    'still_open' => (int) ($res['still_open'] ?? 0),
+                ],
+            ]);
         }
 
         return self::SUCCESS;

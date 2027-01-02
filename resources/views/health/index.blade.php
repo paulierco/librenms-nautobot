@@ -115,6 +115,48 @@
                     </div>
                 </div>
             </div>
+
+            @php
+                $taskRows = is_array($health['tasks'] ?? null) ? $health['tasks'] : [];
+            @endphp
+            @if($taskRows !== [])
+                <div class="panel panel-default" style="margin-top:12px">
+                    <div class="panel-heading"><strong>Scheduled Tasks</strong></div>
+                    <table class="table table-condensed table-striped" style="margin:0;font-size:12px">
+                        <thead>
+                            <tr>
+                                <th>Task</th>
+                                <th>State</th>
+                                <th>Last run</th>
+                                <th>Last success</th>
+                                <th>Counts</th>
+                                <th>Error</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($taskRows as $tr)
+                                @php
+                                    $tState = (string) ($tr['state'] ?? 'never_run');
+                                    $tClass = $tState === 'ok' ? 'label-success' : ($tState === 'stopped' ? 'label-danger' : ($tState === 'failed' ? 'label-warning' : 'label-default'));
+                                    $tCounts = is_array($tr['counts'] ?? null) ? $tr['counts'] : [];
+                                    $tParts = [];
+                                    foreach ($tCounts as $ck => $cv) {
+                                        $tParts[] = $ck.'='.$cv;
+                                    }
+                                @endphp
+                                <tr>
+                                    <td><strong>{{ $tr['label'] ?? $tr['task'] }}</strong><br><small class="text-muted"><code>{{ $tr['task'] ?? '' }}</code></small></td>
+                                    <td><span class="label {{ $tClass }}">{{ $tr['state_label'] ?? 'Never run' }}</span></td>
+                                    <td>{{ !empty($tr['finished_at']) ? $tr['finished_at'] : '—' }}</td>
+                                    <td>{{ !empty($tr['last_success_at']) ? $tr['last_success_at'] : '—' }}</td>
+                                    <td>{{ $tParts !== [] ? implode(', ', $tParts) : '—' }}</td>
+                                    <td style="max-width:260px;overflow-wrap:anywhere">{{ !empty($tr['error']) ? $tr['error'] : '—' }}</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
         </div>
     </div>
 </div>

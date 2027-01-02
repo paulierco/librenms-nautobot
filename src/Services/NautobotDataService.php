@@ -43,7 +43,7 @@ final class NautobotDataService
 
         $ttl = (int) SettingsStore::get('cache_ttl', 60);
         $deviceId = (int) ($lnmsDevice->device_id ?? 0);
-        $cacheKey = 'nautobot.device.'.$deviceId;
+        $cacheKey = self::deviceCacheKey($deviceId);
         $staleKey = $cacheKey.'.stale';
 
         if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
@@ -60,7 +60,14 @@ final class NautobotDataService
         }
 
         ApiMetricsStore::recordCache(false);
-        $data = $this->loadDeviceUncached($lnmsDevice);
+        $prevDeadline = $this->client->getDeadline();
+        $deadline = microtime(true) + 15.0;
+        $this->client->setDeadline($prevDeadline !== null ? min($prevDeadline, $deadline) : $deadline);
+        try {
+            $data = $this->loadDeviceUncached($lnmsDevice);
+        } finally {
+            $this->client->setDeadline($prevDeadline);
+        }
         $data['cached_at'] = gmdate('Y-m-d H:i:s').' UTC';
         if (! empty($data['error']) && class_exists(Cache::class)) {
             try {
@@ -78,11 +85,26 @@ final class NautobotDataService
             return $data;
         }
 
+        $isPartial = ! empty($data['partial']);
         if ($ttl > 0 && class_exists(Cache::class)) {
             try {
-                Cache::put($cacheKey, $data, $ttl);
-                if (! empty($data['found'])) {
+                $storeTtl = $isPartial ? min($ttl, 30) : $ttl;
+                Cache::put($cacheKey, $data, $storeTtl);
+                if (! empty($data['found']) && ! $isPartial) {
                     Cache::put($staleKey, $data, max(3600, $ttl * 10));
+                }
+                if ($deviceId > 0) {
+                    $ids = Cache::get('nautobot.cached_device_ids', []);
+                    if (! is_array($ids)) {
+                        $ids = [];
+                    }
+                    if (! in_array($deviceId, $ids, true)) {
+                        $ids[] = $deviceId;
+                        if (count($ids) > 5000) {
+                            $ids = array_slice($ids, -5000);
+                        }
+                        Cache::put('nautobot.cached_device_ids', $ids, 86400 * 30);
+                    }
                 }
             } catch (Throwable) {
             }
@@ -120,7 +142,7 @@ final class NautobotDataService
         $deviceId = (int) ($lnmsDevice->device_id ?? 0);
         if ($deviceId > 0) {
             try {
-                $cached = Cache::get('nautobot.device.'.$deviceId);
+                $cached = Cache::get(self::deviceCacheKey($deviceId));
                 if (is_array($cached)) {
                     return self::summarizeForOverviewWidget($cached);
                 }
@@ -233,8 +255,41 @@ final class NautobotDataService
      */
     public function buildAlertContext(object $lnmsDevice): array
     {
-        $ctx = $this->buildDeviceContext($lnmsDevice, false);
-        $dependent = $this->countDependentDevices((int) ($lnmsDevice->device_id ?? 0));
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
+        $cacheKey = self::deviceCacheKey($deviceId);
+        $ctx = null;
+        if ($deviceId > 0 && class_exists(Cache::class)) {
+            try {
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached) && isset($cached['device']) && is_array($cached['device'])) {
+                    $ctx = $cached;
+                } else {
+                    $stale = Cache::get($cacheKey.'.stale');
+                    if (is_array($stale) && ! empty($stale['found']) && isset($stale['device']) && is_array($stale['device'])) {
+                        $stale['stale'] = true;
+                        $ctx = $stale;
+                    }
+                }
+            } catch (Throwable) {
+            }
+        }
+        if ($ctx === null) {
+            $prevDeadline = $this->client->getDeadline();
+            $deadline = microtime(true) + 3.0;
+            $this->client->setDeadline($prevDeadline !== null ? min($prevDeadline, $deadline) : $deadline);
+            try {
+                $ctx = $this->forDevice($lnmsDevice, false);
+            } catch (Throwable) {
+                $ctx = ['found' => false];
+            } finally {
+                $this->client->setDeadline($prevDeadline);
+            }
+        }
+        try {
+            $dependent = $this->countDependentDevices($deviceId);
+        } catch (Throwable) {
+            $dependent = 0;
+        }
 
         return self::formatAlertContext($ctx, $dependent);
     }
@@ -1062,6 +1117,32 @@ final class NautobotDataService
         return '';
     }
 
+    public static function deviceCacheKey(int $deviceId): string
+    {
+        $hv = 1;
+        if (class_exists(Cache::class)) {
+            try {
+                $hv = max(1, (int) Cache::get('nautobot.host_ver', 1));
+            } catch (Throwable) {
+            }
+        }
+
+        return $hv > 1 ? 'nautobot.device.h'.$hv.'.'.$deviceId : 'nautobot.device.'.$deviceId;
+    }
+
+    public static function fleetCacheKey(): string
+    {
+        $hv = 1;
+        if (class_exists(Cache::class)) {
+            try {
+                $hv = max(1, (int) Cache::get('nautobot.host_ver', 1));
+            } catch (Throwable) {
+            }
+        }
+
+        return $hv > 1 ? 'nautobot.fleet.overview.h'.$hv : 'nautobot.fleet.overview';
+    }
+
     /**
      * Load detailed Nautobot Cable, Connections (including breakout/fanout lanes),
      * and Patch Panel Trace for a single LibreNMS Port.
@@ -1075,19 +1156,49 @@ final class NautobotDataService
         }
 
         $ttl = (int) SettingsStore::get('cache_ttl', 60);
+        $deviceId = (int) ($lnmsDevice->device_id ?? 0);
         $portId = (int) ($lnmsPort->port_id ?? 0);
-        $cacheKey = 'nautobot.port.'.$portId;
+        $hostVer = 1;
+        $portVer = 1;
+        if (class_exists(Cache::class)) {
+            try {
+                $hostVer = max(1, (int) Cache::get('nautobot.host_ver', 1));
+                $portVer = max(1, (int) Cache::get('nautobot.port_ver.'.$deviceId, 1));
+            } catch (Throwable) {
+            }
+        }
+        $cacheKey = 'nautobot.port.'.$deviceId.'.h'.$hostVer.'.v'.$portVer.'.'.$portId;
         $loader = fn (): array => $this->loadPortUncached($lnmsDevice, $lnmsPort);
 
         if ($ttl > 0 && ! $refresh && $portId > 0 && class_exists(Cache::class)) {
             try {
-                return Cache::remember($cacheKey, $ttl, $loader);
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached)) {
+                    return $cached;
+                }
             } catch (Throwable) {
-                return $loader();
             }
         }
 
-        return $loader();
+        $prevDeadline = $this->client->getDeadline();
+        $deadline = microtime(true) + 15.0;
+        $this->client->setDeadline($prevDeadline !== null ? min($prevDeadline, $deadline) : $deadline);
+        try {
+            $result = $loader();
+        } finally {
+            $this->client->setDeadline($prevDeadline);
+        }
+
+        if ($ttl > 0 && $portId > 0 && class_exists(Cache::class)) {
+            try {
+                // Store errors for at most 30 seconds; always store refreshed data.
+                $storeTtl = ! empty($result['error']) ? min($ttl, 30) : $ttl;
+                Cache::put($cacheKey, $result, $storeTtl);
+            } catch (Throwable) {
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -1283,11 +1394,34 @@ final class NautobotDataService
         $baseUrl = $this->client->baseUrl();
         $nbDev = DeviceMatcher::normalizeDevice($match['device'], $baseUrl);
         $ifRes = $this->listInterfaces($nbDev['id'], 300);
+        if (empty($ifRes['available'])) {
+            return [
+                'configured' => true,
+                'found_device' => true,
+                'found_interface' => false,
+                'interface_list_failed' => true,
+                'device' => $nbDev,
+                'cable' => null,
+                'error' => (string) ($ifRes['error'] ?? 'Could not load interface list from Nautobot.'),
+            ];
+        }
 
         $ifName = (string) ($lnmsPort->ifName ?? '');
         $ifDescr = (string) ($lnmsPort->ifDescr ?? '');
         $iface = self::matchInterface($ifRes['items'], $ifName, $ifDescr);
         if ($iface === null) {
+            if (! empty($ifRes['truncated']) || ! empty($ifRes['error'])) {
+                return [
+                    'configured' => true,
+                    'found_device' => true,
+                    'found_interface' => false,
+                    'interface_list_failed' => true,
+                    'device' => $nbDev,
+                    'cable' => null,
+                    'error' => (string) ($ifRes['error'] ?? 'The interface list from Nautobot was incomplete.'),
+                ];
+            }
+
             return [
                 'configured' => true,
                 'found_device' => true,
@@ -1492,7 +1626,7 @@ final class NautobotDataService
         }
 
         $ttl = (int) SettingsStore::get('cache_ttl', 60);
-        $cacheKey = 'nautobot.fleet.overview';
+        $cacheKey = self::fleetCacheKey();
         $staleKey = $cacheKey.'.stale';
 
         if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
@@ -1583,19 +1717,39 @@ final class NautobotDataService
         $enableApprovals = (bool) SettingsStore::get('enable_approvals', true);
         $enableConfigContext = (bool) SettingsStore::get('enable_config_context', true);
 
-        $consolePorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['consolePorts'] : $this->fetchConsolePorts($deviceUuid)) : [];
-        $powerPorts = $enablePowerConsole ? ($gqlBundle !== null ? $gqlBundle['powerPorts'] : $this->fetchPowerPorts($deviceUuid)) : [];
-        $contactsMeta = $enableContacts ? $this->fetchContactsWithMeta($nb) : ['items' => [], 'complete' => true];
+        if ($enablePowerConsole) {
+            if ($gqlBundle !== null) {
+                $consoleRes = ['items' => $gqlBundle['consolePorts'], 'state' => 'ok'];
+                $powerRes = ['items' => $gqlBundle['powerPorts'], 'state' => 'ok'];
+            } else {
+                $consoleRes = $this->fetchConsolePortsWithState($deviceUuid);
+                $powerRes = $this->fetchPowerPortsWithState($deviceUuid);
+            }
+        } else {
+            $consoleRes = ['items' => [], 'state' => 'ok'];
+            $powerRes = ['items' => [], 'state' => 'ok'];
+        }
+        $consolePorts = $consoleRes['items'];
+        $consolePortsState = $consoleRes['state'];
+        $powerPorts = $powerRes['items'];
+        $powerPortsState = $powerRes['state'];
+        $contactsMeta = $enableContacts ? $this->fetchContactsWithMeta($nb) : ['items' => [], 'complete' => true, 'state' => 'ok'];
         $contacts = $contactsMeta['items'];
         $contactsIncomplete = ! $contactsMeta['complete'];
-        $imagesMeta = $enableRackPhotos ? $this->fetchImagesWithMeta($nb) : ['items' => [], 'complete' => true];
+        $contactsState = (string) ($contactsMeta['state'] ?? 'ok');
+        $imagesMeta = $enableRackPhotos ? $this->fetchImagesWithMeta($nb) : ['items' => [], 'complete' => true, 'state' => 'ok'];
         $images = $imagesMeta['items'];
         $imagesIncomplete = ! $imagesMeta['complete'];
+        $imagesState = (string) ($imagesMeta['state'] ?? 'ok');
         $rackElevation = $enableRackPhotos ? $this->fetchRackElevation($nb, $baseUrl) : null;
-        $notesAndChanges = $enableNotesChanges ? $this->fetchNotesAndChanges($deviceUuid) : ['notes' => [], 'changes' => []];
-        $vcPeers = $this->fetchVirtualChassisPeers($nb, $baseUrl);
-        $vpnTunnels = $enableVpn ? $this->fetchVpnTunnels($deviceUuid, $baseUrl) : ['enabled' => false, 'available' => false, 'items' => []];
-        $jobHistory = $enableJobs ? $this->fetchDeviceJobResults($nb, $baseUrl) : ['enabled' => false, 'items' => []];
+        $notesAndChanges = $enableNotesChanges ? $this->fetchNotesAndChanges($deviceUuid) : ['notes' => [], 'changes' => [], 'notes_state' => 'ok', 'changes_state' => 'ok'];
+        $notesState = (string) ($notesAndChanges['notes_state'] ?? 'ok');
+        $changesState = (string) ($notesAndChanges['changes_state'] ?? 'ok');
+        $vcRes = $this->fetchVirtualChassisPeersWithState($nb, $baseUrl);
+        $vcPeers = $vcRes['items'];
+        $vcPeersState = $vcRes['state'];
+        $vpnTunnels = $enableVpn ? $this->fetchVpnTunnels($deviceUuid, $baseUrl) : ['enabled' => false, 'available' => false, 'state' => 'ok', 'items' => []];
+        $jobHistory = $enableJobs ? $this->fetchDeviceJobResults($nb, $baseUrl) : ['enabled' => false, 'state' => 'ok', 'items' => []];
         $software = $enableSoftwareImages ? $this->fetchSoftwareAndImages($nb, $baseUrl) : ['enabled' => false, 'status' => 'unknown', 'preferred_version' => '', 'validated_list' => [], 'image_files' => []];
         $approvals = $enableApprovals ? $this->fetchPendingApprovals($deviceUuid, $baseUrl) : [];
         $contextInfo = $enableConfigContext ? $this->fetchContextAndGroups($deviceUuid, $baseUrl) : ['enabled' => false, 'dynamic_groups' => [], 'config_context' => null];
@@ -1646,9 +1800,27 @@ final class NautobotDataService
             ? self::reconcileVirtualChassisSerials($vcPeers, $lnmsStackInfo['serials'], $lnmsStackInfo['uncertain'])
             : ['members' => [], 'has_drift' => false, 'replacement_count' => 0, 'unavailable_count' => 0];
 
+        $remainingBudget = $this->client->remainingBudgetSeconds();
+        $partial = ($remainingBudget !== null && $remainingBudget <= 0.1)
+            || $consolePortsState === 'failed'
+            || $powerPortsState === 'failed'
+            || $contactsState === 'failed'
+            || $imagesState === 'failed'
+            || $notesState === 'failed'
+            || $changesState === 'failed'
+            || $vcPeersState === 'failed'
+            || ($vpnTunnels['state'] ?? 'ok') === 'failed'
+            || ($jobHistory['state'] ?? 'ok') === 'failed'
+            || ($goldenConfig['state'] ?? 'ok') === 'failed'
+            || ($lifecycle['state'] ?? 'ok') === 'failed'
+            || ! empty($cables['error'])
+            || (array_key_exists('complete', $cables) && empty($cables['complete']))
+            || (array_key_exists('complete', $circuits) && empty($circuits['complete']));
+
         return [
             'configured' => true,
             'found' => true,
+            'partial' => $partial,
             'error' => null,
             'matchedBy' => $match['matched_by'].($gqlBundle !== null ? ' · GraphQL' : ''),
             'confidence' => $match['confidence'] ?? 'high',
@@ -1662,15 +1834,22 @@ final class NautobotDataService
             'baseUrl' => $baseUrl,
             'device' => $nb,
             'consolePorts' => $consolePorts,
+            'consolePorts_state' => $consolePortsState,
             'powerPorts' => $powerPorts,
+            'powerPorts_state' => $powerPortsState,
             'contacts' => $contacts,
             'contactsIncomplete' => $contactsIncomplete,
+            'contacts_state' => $contactsState,
             'images' => $images,
             'imagesIncomplete' => $imagesIncomplete,
+            'images_state' => $imagesState,
             'rackElevation' => $rackElevation,
             'notes' => $notesAndChanges['notes'],
+            'notes_state' => $notesState,
             'changes' => $notesAndChanges['changes'],
+            'changes_state' => $changesState,
             'vcPeers' => $vcPeers,
+            'vcPeers_state' => $vcPeersState,
             'vcReconciliation' => $vcReconciliation,
             'vpnTunnels' => $vpnTunnels,
             'jobHistory' => $jobHistory,
@@ -1870,7 +2049,14 @@ GQL;
     /** @return list<array{name:string,peer:string,cable:string}> */
     private function fetchConsolePorts(string $deviceUuid): array
     {
+        return $this->fetchConsolePortsWithState($deviceUuid)['items'];
+    }
+
+    /** @return array{items:list<array{name:string,peer:string,cable:string}>,state:string} */
+    private function fetchConsolePortsWithState(string $deviceUuid): array
+    {
         $res = $this->listDeviceEndpoint('/api/dcim/console-ports/', $deviceUuid, 20);
+        $state = (string) ($res['state'] ?? ($res['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0))));
         $out = [];
         foreach ($res['items'] as $cp) {
             $peer = is_array($cp['connected_endpoint'] ?? null) ? $cp['connected_endpoint'] : null;
@@ -1887,24 +2073,26 @@ GQL;
             ];
         }
 
-        return $out;
+        return ['items' => $out, 'state' => $state];
     }
 
     /**
-     * Fetch Nautobot 3.x VPN Tunnel Endpoints for a device (gracefully skipped on 404 / Nautobot 2.x).
+     * Fetch Nautobot 3.x VPN Tunnel Endpoints for a device (distinguishes ok/not_installed/no_permission/failed).
      *
-     * @return array{enabled:bool,available:bool,items:list<array<string,string>>}
+     * @return array{enabled:bool,available:bool,state:string,items:list<array<string,string>>}
      */
     private function fetchVpnTunnels(string $deviceUuid, string $baseUrl): array
     {
         $res = $this->listDeviceEndpoint('/api/vpn/vpn-tunnel-endpoints/', $deviceUuid, 50);
+        $state = (string) ($res['state'] ?? ($res['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0))));
         if (! $res['available']) {
-            return ['enabled' => true, 'available' => false, 'items' => []];
+            return ['enabled' => true, 'available' => false, 'state' => $state, 'items' => []];
         }
 
         return [
             'enabled' => true,
             'available' => true,
+            'state' => 'ok',
             'items' => self::normalizeVpnTunnels($res['items'], $baseUrl),
         ];
     }
@@ -2304,7 +2492,7 @@ GQL;
         return $res;
     }
 
-    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null} */
+    /** @return array{available:bool,items:list<array<string,mixed>>,count:int,error:string|null,state?:string,http_status?:int} */
     private function listDeviceEndpoint(string $path, string $deviceUuid, int $limit = 20): array
     {
         $res = $this->client->listEndpoint($path, [
@@ -2312,7 +2500,7 @@ GQL;
             'depth' => 1,
             'limit' => $limit,
         ]);
-        if (! $res['available']) {
+        if (! $res['available'] && (int) ($res['http_status'] ?? 0) === 400) {
             $res = $this->client->listEndpoint($path, [
                 'device_id' => $deviceUuid,
                 'depth' => 1,
@@ -2323,30 +2511,48 @@ GQL;
         return $res;
     }
 
-    /** @return array{enabled:bool,installed:bool,compliant:bool|null,summary:array{total:int,compliant:int,non_compliant:int},items:list<array<string,mixed>>,ui_url:string} */
+    /** @return array{enabled:bool,installed:bool,state:string,truncated:bool,compliant:bool|null,summary:array{total:int,compliant:int,non_compliant:int},items:list<array<string,mixed>>,ui_url:string,error?:string|null} */
     private function fetchGoldenConfig(string $deviceUuid, string $baseUrl): array
     {
-        $res = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', [
+        $apps = $this->client->installedApps();
+        if ($apps !== null && ! in_array('nautobot_golden_config', array_map('strtolower', $apps), true)) {
+            return [
+                'enabled' => true,
+                'installed' => false,
+                'state' => 'not_installed',
+                'truncated' => false,
+                'compliant' => null,
+                'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0],
+                'items' => [],
+                'ui_url' => '',
+            ];
+        }
+
+        $res = $this->client->listAll('/api/plugins/golden-config/config-compliance/', [
             'device' => $deviceUuid,
             'depth' => 1,
             'limit' => 100,
         ]);
-        if (! $res['available']) {
-            $res = $this->client->listEndpoint('/api/plugins/golden-config/config-compliance/', [
+        if (! $res['available'] && (int) ($res['http_status'] ?? 0) === 400) {
+            $res = $this->client->listAll('/api/plugins/golden-config/config-compliance/', [
                 'device_id' => $deviceUuid,
                 'depth' => 1,
                 'limit' => 100,
             ]);
         }
 
+        $state = (string) ($res['state'] ?? ($res['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0), 'nautobot_golden_config', $apps)));
         if (! $res['available']) {
             return [
                 'enabled' => true,
-                'installed' => false,
+                'installed' => $state !== 'not_installed',
+                'state' => $state,
+                'truncated' => false,
                 'compliant' => null,
                 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0],
                 'items' => [],
                 'ui_url' => '',
+                'error' => $res['error'] ?? null,
             ];
         }
 
@@ -2373,14 +2579,21 @@ GQL;
         }
 
         $total = count($items);
+        $truncated = ! empty($res['truncated']);
+        $finalState = ($truncated || $state !== 'ok') ? 'failed' : 'ok';
+        // Only mark Compliant when the full compliance list was fetched without errors/truncation.
+        $compliant = ($finalState === 'ok' && $total > 0) ? ($failCount === 0) : null;
 
         return [
             'enabled' => true,
             'installed' => true,
-            'compliant' => $total > 0 ? ($failCount === 0) : null,
+            'state' => $finalState,
+            'truncated' => $truncated,
+            'compliant' => $compliant,
             'summary' => ['total' => $total, 'compliant' => $okCount, 'non_compliant' => $failCount],
             'items' => $items,
             'ui_url' => $baseUrl !== '' ? $baseUrl.'/plugins/golden-config/config-compliance/overview/?device_id='.$deviceUuid : '',
+            'error' => $res['error'] ?? null,
         ];
     }
 
@@ -2547,44 +2760,176 @@ GQL;
     }
 
     /**
-     * Fetch Nautobot Config Context JSON and Dynamic Group memberships for this device.
+     * Build (or refresh) the shared dynamic group membership map across all pages.
+     * Intended to run from `nautobot:sync-cache` outside the per-device 15s page budget.
+     * Preserves the last complete map if a refresh fails or is truncated.
      *
-     * @return array{enabled:bool,dynamic_groups:list<array{name:string,url:string}>,config_context:string|null}
+     * @return array{ok:bool,complete:bool,groups:int,error:string|null}
+     */
+    public function buildDynamicGroupsCache(?string $baseUrl = null): array
+    {
+        $url = rtrim($baseUrl ?? $this->client->baseUrl(), '/');
+        if ($url === '') {
+            return ['ok' => false, 'complete' => false, 'groups' => 0, 'error' => 'Nautobot URL is not configured.'];
+        }
+        $cacheKey = 'nautobot.dynamic_groups.members.'.sha1($url);
+        $existing = null;
+        if (class_exists(Cache::class)) {
+            try {
+                $c = Cache::get($cacheKey);
+                if (is_array($c)) {
+                    $existing = $c;
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        $dgRes = $this->client->listAll('/api/extras/dynamic-groups/', [
+            'content_type' => 'dcim.device',
+            'limit' => 100,
+        ], 50, 5000);
+        if (! $dgRes['available']) {
+            return [
+                'ok' => false,
+                'complete' => false,
+                'groups' => count(is_array($existing['groups'] ?? null) ? $existing['groups'] : []),
+                'error' => $dgRes['error'] ?? 'Could not load dynamic groups.',
+            ];
+        }
+
+        $complete = empty($dgRes['truncated']) && empty($dgRes['error']);
+        $groups = [];
+        $firstErr = ! empty($dgRes['error']) ? (string) $dgRes['error'] : null;
+
+        foreach ($dgRes['items'] as $dg) {
+            $dgId = (string) ($dg['id'] ?? '');
+            $dgName = (string) ($dg['name'] ?? '');
+            if ($dgId === '' || $dgName === '') {
+                continue;
+            }
+            $mem = $this->client->listAll('/api/dcim/devices/', [
+                'dynamic_groups' => $dgId,
+                'limit' => 250,
+            ], 50, 12500);
+            $ids = [];
+            if ($mem['available']) {
+                if (! empty($mem['truncated']) || ! empty($mem['error'])) {
+                    $complete = false;
+                    $firstErr ??= (string) ($mem['error'] ?? 'Dynamic group membership list truncated.');
+                }
+                foreach ($mem['items'] as $md) {
+                    $mId = (string) ($md['id'] ?? '');
+                    if ($mId !== '') {
+                        $ids[$mId] = true;
+                    }
+                }
+            } else {
+                $complete = false;
+                $firstErr ??= (string) ($mem['error'] ?? 'Dynamic group member lookup failed.');
+            }
+            $groups[] = [
+                'id' => $dgId,
+                'name' => $dgName,
+                'url' => $url.'/extras/dynamic-groups/'.$dgId.'/',
+                'member_ids' => array_keys($ids),
+            ];
+        }
+
+        $payload = [
+            'groups' => $groups,
+            'complete' => $complete,
+            'built_at' => gmdate('Y-m-d\TH:i:s\Z'),
+        ];
+
+        if (class_exists(Cache::class)) {
+            try {
+                if ($complete) {
+                    $ttl = max(3600, (int) SettingsStore::get('cache_ttl', 60) * 10);
+                    Cache::put($cacheKey, $payload, $ttl);
+                } elseif (! is_array($existing) || empty($existing['complete'])) {
+                    // Never overwrite a complete cached map with an incomplete one; cache incomplete briefly so callers stop retrying.
+                    Cache::put($cacheKey, $payload, 300);
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return [
+            'ok' => $complete,
+            'complete' => $complete,
+            'groups' => count($groups),
+            'error' => $firstErr,
+        ];
+    }
+
+    /**
+     * Fetch Nautobot Config Context JSON and Dynamic Group memberships for this device.
+     * When Nautobot does not return `dynamic_groups` inline, device pages only read the
+     * pre-built cache (populated by `nautobot:sync-cache`) instead of scanning all groups inline.
+     *
+     * @return array{enabled:bool,dynamic_groups:list<array{name:string,url:string}>,dynamic_groups_state:string,dynamic_groups_note:string,config_context:string|null}
      */
     private function fetchContextAndGroups(string $deviceUuid, string $baseUrl): array
     {
         $configContext = null;
-        $res = $this->client->get('/api/dcim/devices/'.$deviceUuid.'/', ['include' => 'config_context']);
-        if ($res['ok'] && is_array($res['data']) && ! empty($res['data']['config_context']) && is_array($res['data']['config_context'])) {
-            $json = json_encode($res['data']['config_context'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            if (is_string($json) && $json !== '{}' && $json !== '[]') {
-                $configContext = $json;
+        $groups = [];
+        $resolvedFromDevice = false;
+        $dgState = 'ok';
+        $dgNote = '';
+
+        $res = $this->client->get('/api/dcim/devices/'.$deviceUuid.'/', ['include' => 'config_context,dynamic_groups']);
+        if ($res['ok'] && is_array($res['data'])) {
+            if (! empty($res['data']['config_context']) && is_array($res['data']['config_context'])) {
+                $json = json_encode($res['data']['config_context'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+                if (is_string($json) && $json !== '{}' && $json !== '[]') {
+                    $configContext = $json;
+                }
+            }
+            if (array_key_exists('dynamic_groups', $res['data']) && is_array($res['data']['dynamic_groups'])) {
+                $resolvedFromDevice = true;
+                foreach ($res['data']['dynamic_groups'] as $dg) {
+                    if (! is_array($dg)) {
+                        continue;
+                    }
+                    $dgId = (string) ($dg['id'] ?? '');
+                    $dgName = (string) ($dg['name'] ?? $dg['display'] ?? '');
+                    if ($dgId !== '' && $dgName !== '') {
+                        $groups[] = [
+                            'name' => $dgName,
+                            'url' => $baseUrl !== '' ? $baseUrl.'/extras/dynamic-groups/'.$dgId.'/' : '',
+                        ];
+                    }
+                }
             }
         }
 
-        $groups = [];
-        $dgRes = $this->client->listEndpoint('/api/extras/dynamic-groups/', [
-            'content_type' => 'dcim.device',
-            'limit' => 50,
-        ]);
-        if ($dgRes['available']) {
-            foreach ($dgRes['items'] as $dg) {
-                $dgId = (string) ($dg['id'] ?? '');
-                $dgName = (string) ($dg['name'] ?? '');
-                if ($dgId === '' || $dgName === '') {
-                    continue;
+        if (! $resolvedFromDevice) {
+            $cacheKey = 'nautobot.dynamic_groups.members.'.sha1(rtrim($baseUrl, '/'));
+            $membership = null;
+            if (class_exists(Cache::class)) {
+                try {
+                    $cached = Cache::get($cacheKey);
+                    if (is_array($cached)) {
+                        $membership = $cached;
+                    }
+                } catch (Throwable) {
                 }
-                // Check if this device is a member via device list filter (fast limit=1).
-                $mem = $this->client->listEndpoint('/api/dcim/devices/', [
-                    'id' => $deviceUuid,
-                    'dynamic_groups' => $dgId,
-                    'limit' => 1,
-                ]);
-                if ($mem['available'] && $mem['count'] > 0) {
-                    $groups[] = [
-                        'name' => $dgName,
-                        'url' => $baseUrl !== '' ? $baseUrl.'/extras/dynamic-groups/'.$dgId.'/' : '',
-                    ];
+            }
+            if ($membership === null) {
+                $dgState = 'not_loaded';
+                $dgNote = 'Dynamic groups not loaded yet. Run php artisan nautobot:sync-cache to populate them.';
+            } else {
+                if (array_key_exists('complete', $membership) && empty($membership['complete'])) {
+                    $dgState = 'incomplete';
+                    $dgNote = 'Dynamic group list is incomplete; some groups may be missing.';
+                }
+                foreach (is_array($membership['groups'] ?? null) ? $membership['groups'] : [] as $gm) {
+                    if (is_array($gm) && in_array($deviceUuid, is_array($gm['member_ids'] ?? null) ? $gm['member_ids'] : [], true)) {
+                        $groups[] = [
+                            'name' => (string) ($gm['name'] ?? ''),
+                            'url' => (string) ($gm['url'] ?? ''),
+                        ];
+                    }
                 }
             }
         }
@@ -2592,6 +2937,8 @@ GQL;
         return [
             'enabled' => true,
             'dynamic_groups' => $groups,
+            'dynamic_groups_state' => $dgState,
+            'dynamic_groups_note' => $dgNote,
             'config_context' => $configContext,
         ];
     }
@@ -2627,13 +2974,26 @@ GQL;
         return $out;
     }
 
-    /** @return array{enabled:bool,installed:bool,hardware:list<array<string,mixed>>,contracts:list<array<string,mixed>>,cves:list<array<string,mixed>>} */
+    /** @return array{enabled:bool,installed:bool,state:string,hardware:list<array<string,mixed>>,contracts:list<array<string,mixed>>,cves:list<array<string,mixed>>} */
     private function fetchLifecycle(array $nbDevice, string $baseUrl): array
     {
+        $apps = $this->client->installedApps();
+        if ($apps !== null && ! in_array('nautobot_device_lifecycle_mgmt', array_map('strtolower', $apps), true)) {
+            return [
+                'enabled' => true,
+                'installed' => false,
+                'state' => 'not_installed',
+                'hardware' => [],
+                'contracts' => [],
+                'cves' => [],
+            ];
+        }
+
         $installed = false;
         $hardware = [];
         $contracts = [];
         $cves = [];
+        $seenStates = [];
 
         // 1. Hardware EoS / EoL notices for this device_type.
         if (! empty($nbDevice['device_type_id'])) {
@@ -2641,6 +3001,7 @@ GQL;
                 'device_type' => $nbDevice['device_type_id'],
                 'limit' => 10,
             ]);
+            $seenStates[] = (string) ($hwRes['state'] ?? ($hwRes['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($hwRes['http_status'] ?? 0), 'nautobot_device_lifecycle_mgmt', $apps)));
             if ($hwRes['available']) {
                 $installed = true;
                 foreach ($hwRes['items'] as $hw) {
@@ -2663,13 +3024,14 @@ GQL;
             'depth' => 1,
             'limit' => 10,
         ], $m2m));
-        if (! $cRes['available']) {
+        if (! $cRes['available'] && (int) ($cRes['http_status'] ?? 0) === 400) {
             $cRes = $this->client->listEndpoint('/api/plugins/nautobot-device-lifecycle-mgmt/contract/', array_merge([
                 'device' => $nbDevice['id'],
                 'depth' => 1,
                 'limit' => 10,
             ], $m2m));
         }
+        $seenStates[] = (string) ($cRes['state'] ?? ($cRes['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($cRes['http_status'] ?? 0), 'nautobot_device_lifecycle_mgmt', $apps)));
         if ($cRes['available']) {
             $installed = true;
             foreach ($cRes['items'] as $c) {
@@ -2692,6 +3054,7 @@ GQL;
                 'affected_softwares' => $nbDevice['software_version_id'],
                 'limit' => 25,
             ], $m2m));
+            $seenStates[] = (string) ($cveRes['state'] ?? ($cveRes['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($cveRes['http_status'] ?? 0), 'nautobot_device_lifecycle_mgmt', $apps)));
             if ($cveRes['available']) {
                 $installed = true;
                 foreach ($cveRes['items'] as $cve) {
@@ -2706,9 +3069,19 @@ GQL;
             }
         }
 
+        $lcState = 'ok';
+        if (in_array('failed', $seenStates, true)) {
+            $lcState = 'failed';
+        } elseif (in_array('no_permission', $seenStates, true)) {
+            $lcState = 'no_permission';
+        } elseif (! $installed && in_array('not_installed', $seenStates, true)) {
+            $lcState = 'not_installed';
+        }
+
         return [
             'enabled' => true,
-            'installed' => $installed,
+            'installed' => $installed || $lcState !== 'not_installed',
+            'state' => $lcState,
             'hardware' => $hardware,
             'contracts' => $contracts,
             'cves' => $cves,
@@ -3185,6 +3558,28 @@ GQL;
             return ['ok' => false, 'message' => 'Name, Device Type, Role, and Location are required to create a Nautobot device.'];
         }
 
+        // Refuse to create a duplicate when an Active device with the same name & location already exists
+        // or when the duplicate check itself fails.
+        $dupCheck = $this->client->listEndpoint('/api/dcim/devices/', [
+            'name' => $name,
+            'location' => $location,
+            'status' => 'Active',
+            'limit' => 5,
+        ]);
+        if (empty($dupCheck['available'])) {
+            return [
+                'ok' => false,
+                'message' => 'Could not check for duplicate devices in Nautobot: '.($dupCheck['error'] ?? 'API unavailable').'. Nothing was created.',
+            ];
+        }
+        if (count($dupCheck['items']) > 0) {
+            return [
+                'ok' => false,
+                'conflict' => true,
+                'message' => "An active device named {$name} at location {$location} already exists in Nautobot.",
+            ];
+        }
+
         $payload = [
             'name' => $name,
             'device_type' => $deviceType,
@@ -3220,44 +3615,64 @@ GQL;
         }
 
         $importedIfs = 0;
+        $failedIfs = 0;
+        $skippedIfs = 0;
+        $ifErrors = [];
         if (! empty($input['import_interfaces']) && $lnmsId > 0 && class_exists(\App\Models\Port::class)) {
             try {
-                $ports = \App\Models\Port::query()
+                \App\Models\Port::query()
                     ->where('device_id', $lnmsId)
                     ->where('deleted', 0)
-                    ->limit(128)
-                    ->get(['ifName', 'ifDescr', 'ifAlias', 'ifType', 'ifMtu']);
-                foreach ($ports as $p) {
-                    $ifName = trim((string) ($p->ifName ?: $p->ifDescr ?: ''));
-                    $ifType = strtolower(trim((string) ($p->ifType ?? '')));
-                    if ($ifName === '' || str_contains($ifType, 'loopback') || str_contains($ifType, 'l2vlan') || str_contains($ifType, 'propvirtual')) {
-                        continue;
-                    }
-                    $ifPayload = [
-                        'device' => $createdUuid,
-                        'name' => $ifName,
-                        'type' => 'other',
-                        'status' => 'Active',
-                        'description' => trim((string) ($p->ifAlias ?? '')),
-                    ];
-                    if (is_numeric($p->ifMtu) && (int) $p->ifMtu >= 68) {
-                        $ifPayload['mtu'] = (int) $p->ifMtu;
-                    }
-                    $ifRes = $this->client->post('/api/dcim/interfaces/', $ifPayload);
-                    if ($ifRes['ok']) {
-                        $importedIfs++;
-                    }
-                }
-            } catch (Throwable) {
+                    ->orderBy('port_id')
+                    ->select(['port_id', 'ifName', 'ifDescr', 'ifAlias', 'ifType', 'ifMtu'])
+                    ->chunkById(200, function ($ports) use ($createdUuid, &$importedIfs, &$failedIfs, &$skippedIfs, &$ifErrors): void {
+                        foreach ($ports as $p) {
+                            $ifName = trim((string) ($p->ifName ?: $p->ifDescr ?: ''));
+                            $ifType = strtolower(trim((string) ($p->ifType ?? '')));
+                            if ($ifName === '' || str_contains($ifType, 'loopback') || str_contains($ifType, 'l2vlan') || str_contains($ifType, 'propvirtual')) {
+                                $skippedIfs++;
+                                continue;
+                            }
+                            $ifPayload = [
+                                'device' => $createdUuid,
+                                'name' => $ifName,
+                                'type' => 'other',
+                                'status' => 'Active',
+                                'description' => trim((string) ($p->ifAlias ?? '')),
+                            ];
+                            if (is_numeric($p->ifMtu) && (int) $p->ifMtu >= 68) {
+                                $ifPayload['mtu'] = (int) $p->ifMtu;
+                            }
+                            $ifRes = $this->client->post('/api/dcim/interfaces/', $ifPayload);
+                            if ($ifRes['ok']) {
+                                $importedIfs++;
+                            } else {
+                                $failedIfs++;
+                                if (count($ifErrors) < 10) {
+                                    $ifErrors[] = $ifName.': '.($ifRes['error'] ?? 'failed');
+                                }
+                            }
+                        }
+                    }, 'port_id');
+            } catch (Throwable $e) {
+                $failedIfs++;
+                $ifErrors[] = $e->getMessage();
             }
         }
 
         $this->forgetDeviceCache($lnmsId);
+        $ifSummary = ! empty($input['import_interfaces'])
+            ? sprintf(' (interfaces: %d created, %d failed, %d skipped).', $importedIfs, $failedIfs, $skippedIfs)
+            : '.';
 
         return [
             'ok' => true,
             'device_id' => $createdUuid,
-            'message' => "Created {$name} in Nautobot and pinned UUID binding".($importedIfs > 0 ? " ({$importedIfs} interfaces imported)." : '.'),
+            'interfaces_created' => $importedIfs,
+            'interfaces_failed' => $failedIfs,
+            'interfaces_skipped' => $skippedIfs,
+            'interface_errors' => $ifErrors,
+            'message' => "Created {$name} in Nautobot and pinned UUID binding".$ifSummary,
         ];
     }
 
@@ -5534,6 +5949,22 @@ GQL;
         return ['ok' => true, 'jobs' => $jobs, 'error' => null];
     }
 
+    public static function forgetFleetCache(): void
+    {
+        if (! class_exists(Cache::class)) {
+            return;
+        }
+        try {
+            $fleetKey = self::fleetCacheKey();
+            Cache::forget('nautobot.fleet.overview');
+            Cache::forget('nautobot.fleet.overview.stale');
+            Cache::forget($fleetKey);
+            Cache::forget($fleetKey.'.stale');
+        } catch (Throwable) {
+            // ignore cache errors
+        }
+    }
+
     public function forgetDeviceCache(int $deviceId): void
     {
         if (! class_exists(Cache::class)) {
@@ -5541,9 +5972,15 @@ GQL;
         }
         try {
             if ($deviceId > 0) {
+                $devKey = self::deviceCacheKey($deviceId);
                 Cache::forget('nautobot.device.'.$deviceId);
+                Cache::forget('nautobot.device.'.$deviceId.'.stale');
+                Cache::forget($devKey);
+                Cache::forget($devKey.'.stale');
+                $pv = (int) Cache::get('nautobot.port_ver.'.$deviceId, 1);
+                Cache::put('nautobot.port_ver.'.$deviceId, $pv + 1, 86400 * 30);
             }
-            Cache::forget('nautobot.fleet.overview');
+            self::forgetFleetCache();
         } catch (Throwable) {
             // ignore cache errors
         }
@@ -5583,7 +6020,7 @@ GQL;
         return $this->fetchContactsWithMeta($nbDevice)['items'];
     }
 
-    /** @return array{items:list<array{name:string,role:string,scope:string,phone:string,email:string,team:string,comments:string}>,complete:bool} */
+    /** @return array{items:list<array{name:string,role:string,scope:string,phone:string,email:string,team:string,comments:string}>,complete:bool,state:string} */
     private function fetchContactsWithMeta(array $nbDevice): array
     {
         $scopes = [
@@ -5599,6 +6036,7 @@ GQL;
         $seen = [];
         $out = [];
         $complete = true;
+        $seenStates = [];
         foreach ($scopes as $scope => $objId) {
             if ($objId === '') {
                 continue;
@@ -5611,8 +6049,10 @@ GQL;
             ]);
             if (! $res['available']) {
                 $complete = false;
+                $seenStates[] = (string) ($res['state'] ?? NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0)));
                 continue;
             }
+            $seenStates[] = 'ok';
             foreach ($res['items'] as $assoc) {
                 $c = is_array($assoc['contact'] ?? null) ? $assoc['contact'] : [];
                 $team = is_array($assoc['team'] ?? null) ? $assoc['team'] : [];
@@ -5638,8 +6078,9 @@ GQL;
                 ];
             }
         }
+        $state = self::combineSectionStates($seenStates);
 
-        return ['items' => $out, 'complete' => $complete];
+        return ['items' => $out, 'complete' => $complete, 'state' => $state];
     }
 
     /** @return list<array{id:string,name:string,scope:string,proxy_url:string,nautobot_url:string}> */
@@ -5648,7 +6089,7 @@ GQL;
         return $this->fetchImagesWithMeta($nbDevice)['items'];
     }
 
-    /** @return array{items:list<array{id:string,name:string,scope:string,proxy_url:string,nautobot_url:string}>,complete:bool} */
+    /** @return array{items:list<array{id:string,name:string,scope:string,proxy_url:string,nautobot_url:string}>,complete:bool,state:string} */
     private function fetchImagesWithMeta(array $nbDevice): array
     {
         $scopes = [
@@ -5664,6 +6105,7 @@ GQL;
         ];
         $out = [];
         $complete = true;
+        $seenStates = [];
         foreach ($scopes as $scope => $objId) {
             if ($objId === '') {
                 continue;
@@ -5675,8 +6117,10 @@ GQL;
             ]);
             if (! $res['available']) {
                 $complete = false;
+                $seenStates[] = (string) ($res['state'] ?? NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0)));
                 continue;
             }
+            $seenStates[] = 'ok';
             foreach ($res['items'] as $img) {
                 $id = (string) ($img['id'] ?? '');
                 if ($id === '') {
@@ -5691,8 +6135,25 @@ GQL;
                 ];
             }
         }
+        $state = self::combineSectionStates($seenStates);
 
-        return ['items' => $out, 'complete' => $complete];
+        return ['items' => $out, 'complete' => $complete, 'state' => $state];
+    }
+
+    /** @param list<string> $states */
+    private static function combineSectionStates(array $states): string
+    {
+        if (in_array('failed', $states, true)) {
+            return 'failed';
+        }
+        if (in_array('no_permission', $states, true)) {
+            return 'no_permission';
+        }
+        if ($states !== [] && count(array_filter($states, static fn (string $s): bool => $s === 'not_installed')) === count($states)) {
+            return 'not_installed';
+        }
+
+        return 'ok';
     }
 
     /** @return array<string, mixed>|null */
@@ -5758,7 +6219,14 @@ GQL;
     /** @return list<array{name:string,peer:string,cable:string,draw:string}> */
     private function fetchPowerPorts(string $deviceUuid): array
     {
+        return $this->fetchPowerPortsWithState($deviceUuid)['items'];
+    }
+
+    /** @return array{items:list<array{name:string,peer:string,cable:string,draw:string}>,state:string} */
+    private function fetchPowerPortsWithState(string $deviceUuid): array
+    {
         $res = $this->listDeviceEndpoint('/api/dcim/power-ports/', $deviceUuid, 20);
+        $state = (string) ($res['state'] ?? ($res['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0))));
         $out = [];
         foreach ($res['items'] as $pp) {
             $ep = $pp['connected_endpoint'] ?? null;
@@ -5782,28 +6250,33 @@ GQL;
             ];
         }
 
-        return $out;
+        return ['items' => $out, 'state' => $state];
     }
 
     /**
-     * Fetch recent & active Nautobot Job Results (built-in Jobs, Golden Config Jobs, Ansible Playbook Jobs)
+     * Fetch recent & active Nautobot Job Results (up to 5 pages / 200 jobs)
      * associated with this device.
      *
      * @param array<string, mixed> $nbDevice
-     * @return array{enabled:bool,items:list<array<string,string>>}
+     * @return array{enabled:bool,state:string,scanned_count:int,note:string,items:list<array<string,string>>}
      */
     private function fetchDeviceJobResults(array $nbDevice, string $baseUrl): array
     {
-        $res = $this->client->listEndpoint('/api/extras/job-results/', [
+        $res = $this->client->listAll('/api/extras/job-results/', [
             'limit' => 40,
             'depth' => 1,
-        ]);
+        ], 5, 200);
+        $state = (string) ($res['state'] ?? ($res['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0))));
         if (! $res['available']) {
-            return ['enabled' => true, 'items' => []];
+            return ['enabled' => true, 'state' => $state, 'scanned_count' => 0, 'note' => '', 'items' => []];
         }
+        $scanned = count($res['items']);
 
         return [
             'enabled' => true,
+            'state' => $state,
+            'scanned_count' => $scanned,
+            'note' => 'Searched in the latest '.$scanned.' jobs',
             'items' => self::filterDeviceJobResults(
                 $res['items'],
                 (string) ($nbDevice['id'] ?? ''),
@@ -5866,7 +6339,7 @@ GQL;
         return $out;
     }
 
-    /** @return array{notes:list<array<string,string>>,changes:list<array<string,string>>} */
+    /** @return array{notes:list<array<string,string>>,changes:list<array<string,string>>,notes_state:string,changes_state:string} */
     private function fetchNotesAndChanges(string $deviceUuid): array
     {
         $notes = [];
@@ -5875,6 +6348,7 @@ GQL;
             'assigned_object_id' => $deviceUuid,
             'limit' => 10,
         ]);
+        $notesState = (string) ($nRes['state'] ?? ($nRes['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($nRes['http_status'] ?? 0))));
         foreach ($nRes['items'] as $n) {
             $notes[] = [
                 'user' => (string) ($n['user_name'] ?? $n['user']['username'] ?? 'Nautobot'),
@@ -5889,6 +6363,7 @@ GQL;
             'changed_object_id' => $deviceUuid,
             'limit' => 8,
         ]);
+        $changesState = (string) ($cRes['state'] ?? ($cRes['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($cRes['http_status'] ?? 0))));
         foreach ($cRes['items'] as $ch) {
             $changes[] = [
                 'time' => substr((string) ($ch['time'] ?? ''), 0, 16),
@@ -5898,26 +6373,33 @@ GQL;
             ];
         }
 
-        return ['notes' => $notes, 'changes' => $changes];
+        return ['notes' => $notes, 'changes' => $changes, 'notes_state' => $notesState, 'changes_state' => $changesState];
     }
 
     /** @return list<array<string, mixed>> */
     private function fetchVirtualChassisPeers(array $nbDevice, string $baseUrl): array
     {
+        return $this->fetchVirtualChassisPeersWithState($nbDevice, $baseUrl)['items'];
+    }
+
+    /** @return array{items:list<array<string, mixed>>,state:string} */
+    private function fetchVirtualChassisPeersWithState(array $nbDevice, string $baseUrl): array
+    {
         $vcId = (string) ($nbDevice['virtual_chassis_id'] ?? '');
         if ($vcId === '') {
-            return [];
+            return ['items' => [], 'state' => 'ok'];
         }
         $res = $this->client->listEndpoint('/api/dcim/devices/', [
             'virtual_chassis' => $vcId,
             'limit' => 20,
         ]);
-        if (! $res['available']) {
+        if (! $res['available'] && (int) ($res['http_status'] ?? 0) === 400) {
             $res = $this->client->listEndpoint('/api/dcim/devices/', [
                 'virtual_chassis_id' => $vcId,
                 'limit' => 20,
             ]);
         }
+        $state = (string) ($res['state'] ?? ($res['available'] ? 'ok' : NautobotClient::classifyFetchStatus((int) ($res['http_status'] ?? 0))));
         $out = [];
         foreach ($res['items'] as $d) {
             $name = (string) ($d['name'] ?? '');
@@ -5937,7 +6419,7 @@ GQL;
         }
         usort($out, static fn (array $a, array $b): int => ($a['vc_position'] ?? 999) <=> ($b['vc_position'] ?? 999));
 
-        return $out;
+        return ['items' => $out, 'state' => $state];
     }
 
     /** @return array<string, mixed>|null */

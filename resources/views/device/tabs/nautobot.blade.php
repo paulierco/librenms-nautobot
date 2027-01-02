@@ -697,9 +697,20 @@
                         </div>
                     </div>
 
-                    @if(count($nb['tags']) > 0 || count($nb['custom_fields']) > 0 || count($consolePorts) > 0 || $nb['comments'] !== '')
+                    @php
+                        $cpState = (string) ($data['consolePorts_state'] ?? 'ok');
+                        $ppState = (string) ($data['powerPorts_state'] ?? 'ok');
+                        $vcState = (string) ($data['vcPeers_state'] ?? 'ok');
+                        $metaHasStateWarn = in_array($cpState, ['no_permission', 'failed', 'not_installed'], true)
+                            || in_array($ppState, ['no_permission', 'failed', 'not_installed'], true)
+                            || in_array($vcState, ['no_permission', 'failed', 'not_installed'], true);
+                    @endphp
+                    @if(count($nb['tags']) > 0 || count($nb['custom_fields']) > 0 || count($consolePorts) > 0 || count($powerPorts) > 0 || count($vcPeers) > 0 || $nb['comments'] !== '' || $metaHasStateWarn)
                         <div class="nb-card">
                             <h4>Metadata, OOB Console &amp; Custom Fields</h4>
+                            @if($cpState === 'no_permission')<p class="text-warning" style="font-size:11px;margin:0 0 6px">No permission to read OOB console ports (HTTP 401/403).</p>@elseif($cpState === 'failed')<p class="text-danger" style="font-size:11px;margin:0 0 6px">Could not load OOB console ports.</p>@elseif($cpState === 'not_installed')<p class="text-muted" style="font-size:11px;margin:0 0 6px">OOB console ports endpoint not installed.</p>@endif
+                            @if($ppState === 'no_permission')<p class="text-warning" style="font-size:11px;margin:0 0 6px">No permission to read power ports (HTTP 401/403).</p>@elseif($ppState === 'failed')<p class="text-danger" style="font-size:11px;margin:0 0 6px">Could not load power ports.</p>@elseif($ppState === 'not_installed')<p class="text-muted" style="font-size:11px;margin:0 0 6px">Power ports endpoint not installed.</p>@endif
+                            @if($vcState === 'no_permission')<p class="text-warning" style="font-size:11px;margin:0 0 6px">No permission to read virtual chassis peers (HTTP 401/403).</p>@elseif($vcState === 'failed')<p class="text-danger" style="font-size:11px;margin:0 0 6px">Could not load virtual chassis peers.</p>@elseif($vcState === 'not_installed')<p class="text-muted" style="font-size:11px;margin:0 0 6px">Virtual chassis endpoint not installed.</p>@endif
                             @if(count($nb['tags']) > 0)
                                 <div style="margin-bottom:8px">
                                     <strong style="font-size:11px;color:var(--nb-muted);margin-right:6px">TAGS:</strong>
@@ -811,8 +822,10 @@
                     @php
                         $contactsIncomplete = !empty($data['contactsIncomplete']);
                         $imagesIncomplete = !empty($data['imagesIncomplete']);
+                        $contactsState = (string) ($data['contacts_state'] ?? 'ok');
+                        $imagesState = (string) ($data['images_state'] ?? 'ok');
                     @endphp
-                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $contactsIncomplete || $imagesIncomplete || $wContacts || $wDevice)
+                    @if($rackElevation !== null || count($images) > 0 || count($contacts) > 0 || $contactsIncomplete || $imagesIncomplete || $contactsState !== 'ok' || $imagesState !== 'ok' || $wContacts || $wDevice)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
                             {{-- Responsible / Contacts ("Who to contact") --}}
                             <div class="nb-card" style="margin-bottom:0">
@@ -832,7 +845,17 @@
                                         <div id="nb-ct-msg" style="font-size:11px;margin-top:4px" hidden></div>
                                     </div>
                                 @endif
-                                @if($contactsIncomplete)
+                                @if($contactsState === 'no_permission')
+                                    <div class="alert alert-warning" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
+                                        <i class="fa fa-exclamation-triangle"></i> No permission to read contacts (HTTP 401/403).
+                                    </div>
+                                @elseif($contactsState === 'failed')
+                                    <div class="alert alert-danger" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
+                                        <i class="fa fa-exclamation-triangle"></i> Could not load contacts.
+                                    </div>
+                                @elseif($contactsState === 'not_installed')
+                                    <p class="text-muted" style="font-size:12px;margin:0 0 8px">Contacts endpoint is not installed on this Nautobot server.</p>
+                                @elseif($contactsIncomplete)
                                     <div class="alert alert-warning" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
                                         <i class="fa fa-exclamation-triangle"></i> Some contacts could not be loaded.
                                     </div>
@@ -869,7 +892,7 @@
                             </div>
 
                             {{-- Rack Elevation & Site/Rack/Device Photos --}}
-                            @if($rackElevation !== null || count($images) > 0 || $imagesIncomplete || $wDevice)
+                            @if($rackElevation !== null || count($images) > 0 || $imagesIncomplete || $imagesState !== 'ok' || $wDevice)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4>
                                         <span><i class="fa fa-server"></i> Rack Elevation &amp; Photos</span>
@@ -937,7 +960,17 @@
                                         </div>
                                     @endif
 
-                                    @if($imagesIncomplete)
+                                    @if($imagesState === 'no_permission')
+                                        <div class="alert alert-warning" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
+                                            <i class="fa fa-exclamation-triangle"></i> No permission to read photos (HTTP 401/403).
+                                        </div>
+                                    @elseif($imagesState === 'failed')
+                                        <div class="alert alert-danger" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
+                                            <i class="fa fa-exclamation-triangle"></i> Could not load photos.
+                                        </div>
+                                    @elseif($imagesState === 'not_installed')
+                                        <p class="text-muted" style="font-size:12px;margin:0 0 8px">Image attachments endpoint is not installed on this Nautobot server.</p>
+                                    @elseif($imagesIncomplete)
                                         <div class="alert alert-warning" style="padding:6px 10px;margin-bottom:8px;font-size:12px">
                                             <i class="fa fa-exclamation-triangle"></i> Some photos could not be loaded.
                                         </div>
@@ -983,7 +1016,11 @@
                             <h4>
                                 <span>
                                     <i class="fa fa-check-square-o"></i> Golden Config Compliance
-                                    @if(!$gc['installed'])
+                                    @if(($gc['state'] ?? '') === 'no_permission')
+                                        <span class="label label-warning" style="margin-left:6px">No permission</span>
+                                    @elseif(($gc['state'] ?? '') === 'failed')
+                                        <span class="label label-danger" style="margin-left:6px">Could not load</span>
+                                    @elseif(!$gc['installed'])
                                         <span class="label label-default" style="margin-left:6px">App not installed</span>
                                     @elseif($gc['compliant'] === true)
                                         <span class="label label-success" style="margin-left:6px">Compliant ({{ $gc['summary']['compliant'] }}/{{ $gc['summary']['total'] }})</span>
@@ -1011,7 +1048,11 @@
                                     @endif
                                 </div>
                             </h4>
-                            @if(!$gc['installed'])
+                            @if(($gc['state'] ?? '') === 'no_permission')
+                                <p class="text-warning" style="font-size:12px;margin:0">No permission to read Golden Config compliance (HTTP 401/403).</p>
+                            @elseif(($gc['state'] ?? '') === 'failed')
+                                <p class="text-danger" style="font-size:12px;margin:0">Could not load Golden Config compliance{{ !empty($gc['truncated']) ? ' (incomplete results)' : '' }}.</p>
+                            @elseif(!$gc['installed'])
                                 <p class="text-muted" style="font-size:12px;margin:0">Install <code>nautobot-golden-config</code> in Nautobot to display per-feature configuration compliance and intended-vs-actual diffs here.</p>
                             @elseif(count($gc['items']) === 0)
                                 <p class="text-muted" style="font-size:12px;margin:0">No Golden Config compliance checks have been run for this device yet.</p>
@@ -1077,7 +1118,11 @@
                                     @endif
                                 </span>
                             </h4>
-                            @if(!$dlm['installed'])
+                            @if(($dlm['state'] ?? '') === 'no_permission')
+                                <p class="text-warning" style="font-size:12px;margin:0">No permission to read Device Lifecycle data (HTTP 401/403).</p>
+                            @elseif(($dlm['state'] ?? '') === 'failed')
+                                <p class="text-danger" style="font-size:12px;margin:0">Could not load Device Lifecycle data.</p>
+                            @elseif(!$dlm['installed'])
                                 <p class="text-muted" style="font-size:12px;margin:0">Install <code>nautobot-device-lifecycle-mgmt</code> in Nautobot to display Hardware End-of-Sale/End-of-Support notices, Support Contracts, and Software CVEs here.</p>
                             @else
                                 @if(count($dlm['hardware']) > 0)
@@ -1306,13 +1351,21 @@
                             <h4>
                                 <span>
                                     <i class="fa fa-shield"></i> VPN Tunnels ({{ count($vpn['items']) }})
-                                    @if(empty($vpn['available']))
-                                        <span class="label label-default" style="margin-left:6px">Not available on this Nautobot version</span>
+                                    @if(($vpn['state'] ?? '') === 'no_permission')
+                                        <span class="label label-warning" style="margin-left:6px">No permission</span>
+                                    @elseif(($vpn['state'] ?? '') === 'failed')
+                                        <span class="label label-danger" style="margin-left:6px">Could not load</span>
+                                    @elseif(empty($vpn['available']))
+                                        <span class="label label-default" style="margin-left:6px">Not installed</span>
                                     @endif
                                 </span>
                             </h4>
-                            @if(empty($vpn['available']))
-                                <p class="text-muted" style="font-size:12px;margin:0">Nautobot VPN API (<code>/api/vpn/vpn-tunnel-endpoints/</code>) requires Nautobot 3.x.</p>
+                            @if(($vpn['state'] ?? '') === 'no_permission')
+                                <p class="text-warning" style="font-size:12px;margin:0">No permission to read VPN tunnels (HTTP 401/403).</p>
+                            @elseif(($vpn['state'] ?? '') === 'failed')
+                                <p class="text-danger" style="font-size:12px;margin:0">Could not load VPN tunnels from Nautobot.</p>
+                            @elseif(empty($vpn['available']))
+                                <p class="text-muted" style="font-size:12px;margin:0">VPN tunnels endpoint is not installed on this Nautobot server.</p>
                             @elseif(count($vpn['items']) === 0)
                                 <p class="text-muted" style="font-size:12px;margin:0">No VPN tunnels are terminated on this device in Nautobot.</p>
                             @else
@@ -1804,9 +1857,26 @@
                     @endif
 
                     {{-- 6. Nautobot Jobs / Playbook History, Recent Notes, Change Log & Optional Job Triggers --}}
-                    @if(!empty($jobHistory['enabled']) && count($jobHistory['items']) > 0)
+                    @php
+                        $jrState = (string) ($jobHistory['state'] ?? 'ok');
+                        $jrNote = trim((string) ($jobHistory['note'] ?? ''));
+                        $jrScanned = (int) ($jobHistory['scanned_count'] ?? 0);
+                    @endphp
+                    @if(!empty($jobHistory['enabled']) && (count($jobHistory['items']) > 0 || $jrNote !== '' || $jrState !== 'ok'))
                         <div class="nb-card">
                             <h4><span><i class="fa fa-cogs"></i> Nautobot Jobs &amp; Automation History ({{ count($jobHistory['items']) }})</span></h4>
+                            @if($jrState === 'no_permission')
+                                <p class="text-warning" style="font-size:12px;margin:0">No permission to read Nautobot job results (HTTP 401/403).</p>
+                            @elseif($jrState === 'failed')
+                                <p class="text-danger" style="font-size:12px;margin:0">Could not load Nautobot job results.</p>
+                            @elseif($jrState === 'not_installed')
+                                <p class="text-muted" style="font-size:12px;margin:0">Nautobot job results endpoint is not installed.</p>
+                            @elseif(count($jobHistory['items']) === 0)
+                                <p class="text-muted" style="font-size:12px;margin:0">No jobs for this device in the latest {{ $jrScanned }} jobs.</p>
+                            @else
+                                @if($jrNote !== '')
+                                    <p class="text-muted" style="font-size:11px;margin:0 0 6px">{{ $jrNote }}</p>
+                                @endif
                             <div class="table-responsive">
                                 <table class="nb-table">
                                     <thead><tr><th>Job / Playbook</th><th>Status</th><th>Triggered By</th><th>Started</th><th>Finished</th><th class="text-right">Logs</th></tr></thead>
@@ -1839,11 +1909,12 @@
                                     </tbody>
                                 </table>
                             </div>
+                            @endif
                         </div>
                     @endif
 
                     {{-- 6b. Dynamic Groups & Config Context (JSON) --}}
-                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context']) || $wNotes))
+                    @if(!empty($contextInfo['enabled']) && (count($contextInfo['dynamic_groups']) > 0 || !empty($contextInfo['config_context']) || !empty($contextInfo['dynamic_groups_note']) || $wNotes))
                         <div class="nb-card">
                             <h4>
                                 <span><i class="fa fa-code"></i> Dynamic Groups &amp; Config Context</span>
@@ -1873,6 +1944,9 @@
                                     @endforeach
                                 </div>
                             @endif
+                            @if(!empty($contextInfo['dynamic_groups_note']))
+                                <p class="text-muted" style="font-size:12px;margin:0 0 8px"><i class="fa fa-info-circle"></i> {{ $contextInfo['dynamic_groups_note'] }}</p>
+                            @endif
                             @if(!empty($contextInfo['config_context_redacted']))
                                 <div class="text-muted" style="font-size:12px;margin-top:8px">
                                     <i class="fa fa-lock"></i> Configuration text is visible to administrators only.
@@ -1886,11 +1960,19 @@
                         </div>
                     @endif
 
-                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0 || $wNotes)
+                    @php
+                        $ntState = (string) ($data['notes_state'] ?? 'ok');
+                        $chState = (string) ($data['changes_state'] ?? 'ok');
+                        $ntHasStateWarn = in_array($ntState, ['no_permission', 'failed', 'not_installed'], true)
+                            || in_array($chState, ['no_permission', 'failed', 'not_installed'], true);
+                    @endphp
+                    @if(count($notes) > 0 || count($changes) > 0 || count($allowedJobs) > 0 || $wNotes || $ntHasStateWarn)
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:14px;margin-bottom:14px">
-                            @if(count($notes) > 0 || count($changes) > 0 || $wNotes)
+                            @if(count($notes) > 0 || count($changes) > 0 || $wNotes || $ntHasStateWarn)
                                 <div class="nb-card" style="margin-bottom:0">
                                     <h4><span><i class="fa fa-history"></i> Recent Nautobot Notes &amp; Changes</span></h4>
+                                    @if($ntState === 'no_permission')<p class="text-warning" style="font-size:11px;margin:0 0 6px">No permission to read notes (HTTP 401/403).</p>@elseif($ntState === 'failed')<p class="text-danger" style="font-size:11px;margin:0 0 6px">Could not load notes.</p>@elseif($ntState === 'not_installed')<p class="text-muted" style="font-size:11px;margin:0 0 6px">Notes endpoint not installed.</p>@endif
+                                    @if($chState === 'no_permission')<p class="text-warning" style="font-size:11px;margin:0 0 6px">No permission to read change log (HTTP 401/403).</p>@elseif($chState === 'failed')<p class="text-danger" style="font-size:11px;margin:0 0 6px">Could not load change log.</p>@elseif($chState === 'not_installed')<p class="text-muted" style="font-size:11px;margin:0 0 6px">Change log endpoint not installed.</p>@endif
                                     @if($wNotes)
                                         <div style="display:flex;gap:6px;margin-bottom:10px">
                                             <input type="text" class="form-control input-sm" id="nb-new-note" placeholder="Add a note to this device in Nautobot…">

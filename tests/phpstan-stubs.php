@@ -25,6 +25,10 @@ namespace Illuminate\Support {
         protected function commands(array $commands): void {}
     }
 }
+namespace Illuminate\Http\Client {
+    class ConnectionException extends \RuntimeException {}
+}
+
 namespace Illuminate\Http {
     class Request {
         public object $attributes;

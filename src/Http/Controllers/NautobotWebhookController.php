@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\LocalDeviceResolver;
+use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 use Throwable;
 
@@ -46,7 +47,7 @@ final class NautobotWebhookController
         $invalidated = [];
 
         try {
-            Cache::forget('nautobot.fleet.overview');
+            NautobotDataService::forgetFleetCache();
             if ($refs !== [] && class_exists(Device::class)) {
                 $resolver = LocalDeviceResolver::fromSettings();
                 $seenIds = [];
@@ -67,6 +68,14 @@ final class NautobotWebhookController
                         if ($id > 0 && ! isset($seenIds[$id])) {
                             $seenIds[$id] = true;
                             Cache::forget('nautobot.device.'.$id);
+                            Cache::forget('nautobot.device.'.$id.'.stale');
+                            $pv = (int) Cache::get('nautobot.port_ver.'.$id, 1);
+                            Cache::put('nautobot.port_ver.'.$id, $pv + 1, 86400 * 30);
+                            $hv = (int) Cache::get('nautobot.host_ver', 1);
+                            if ($hv > 1) {
+                                Cache::forget('nautobot.device.h'.$hv.'.'.$id);
+                                Cache::forget('nautobot.device.h'.$hv.'.'.$id.'.stale');
+                            }
                             $invalidated[] = $id;
                         }
                     }

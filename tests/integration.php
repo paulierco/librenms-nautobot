@@ -122,6 +122,8 @@ $m3 = $pluginRoot.'/database/migrations/2026_12_30_000003_create_nautobot_issues
 $m4 = $pluginRoot.'/database/migrations/2027_01_01_000004_create_doc_and_compliance_tables.php';
 $m5 = $pluginRoot.'/database/migrations/2027_01_01_000005_add_history_version_and_accepted_columns.php';
 $m6 = $pluginRoot.'/database/migrations/2027_01_01_000006_add_exception_target_columns.php';
+$m7 = $pluginRoot.'/database/migrations/2027_01_01_000007_create_nautobot_task_runs_table.php';
+$m8 = $pluginRoot.'/database/migrations/2027_01_01_000008_widen_topology_peer_columns.php';
 if (is_file($m1) && ! Schema::hasTable('nautobot_api_metrics')) {
     (require $m1)->up();
 }
@@ -136,6 +138,12 @@ if (is_file($m5)) {
 }
 if (is_file($m6)) {
     (require $m6)->up();
+}
+if (is_file($m7)) {
+    (require $m7)->up();
+}
+if (is_file($m8)) {
+    (require $m8)->up();
 }
 
 // Seed plugin row and users.
@@ -4659,6 +4667,989 @@ try {
     );
     $nbExtraDevices = [];
     DB::table('nautobot_doc_exceptions')->delete();
+
+    echo "\n=== PR 3: When Nautobot is slow or down ===\n";
+
+    // pr3-1: ConnectionException opens circuit breaker immediately without retrying;
+    // alertContext uses cache first and never blocks alerting.
+    Cache::forget('nautobot.circuit_breaker');
+    $pr3ConnHits = 0;
+    $pr3BreakerClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://pr3-down.invalid', 'pr3-tok', true, 2, 1);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3ConnHits) {
+        $pr3ConnHits++;
+        throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Connection timed out');
+    });
+    $pr3ConnRes = $pr3BreakerClient->get('/api/dcim/devices/');
+    $pr3Circ = $pr3BreakerClient->circuitState();
+    $check(
+        $pr3ConnRes['ok'] === false && $pr3ConnHits === 1 && ! empty($pr3Circ['open']),
+        'pr3-1a: ConnectionException opens circuit breaker on first failure without retrying',
+        "hits={$pr3ConnHits} open=".json_encode($pr3Circ['open'] ?? false)
+    );
+    Cache::forget('nautobot.circuit_breaker');
+    // Alert context reads cached device data with 0 HTTP calls.
+    $pr3AlertHits = 0;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () use (&$pr3AlertHits) {
+        $pr3AlertHits++;
+
+        return Http::response([], 500);
+    });
+    Cache::put('nautobot.device.'.$d1->device_id, [
+        'found' => true,
+        'device' => ['name' => 'sw-alpha', 'location' => 'HQ', 'rack' => 'R1', 'role' => 'Switch', 'status' => 'Active', 'ui_url' => ''],
+        'goldenConfig' => ['installed' => true, 'state' => 'ok', 'compliant' => true, 'summary' => ['total' => 1, 'compliant' => 1, 'non_compliant' => 0], 'items' => []],
+    ], 120);
+    $pr3AlertCtx = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::alertContextForDeviceId($d1->device_id);
+    $check(
+        $pr3AlertHits === 0 && ! empty($pr3AlertCtx['found']) && ($pr3AlertCtx['location'] ?? '') === 'HQ',
+        'pr3-1b: alertContext uses cached device data first with 0 HTTP requests',
+        "hits={$pr3AlertHits} found=".json_encode($pr3AlertCtx['found'] ?? false)
+    );
+    Cache::forget('nautobot.device.'.$d1->device_id);
+
+    // pr3-2: Proxy next URL with different scheme/host requests configured baseUrl only (token never leaks).
+    $pr3ProxyUrls = [];
+    $pr3ProxyClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-configured.test', 'pr3-secret-tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3ProxyUrls) {
+        $pr3ProxyUrls[] = $req->url();
+        if (str_contains($req->url(), 'offset=2')) {
+            return Http::response(['count' => 3, 'next' => null, 'results' => [['id' => '3']]], 200);
+        }
+
+        return Http::response(['count' => 3, 'next' => 'http://internal-proxy.local/api/dcim/devices/?limit=2&offset=2', 'results' => [['id' => '1'], ['id' => '2']]], 200);
+    });
+    $pr3Paged = $pr3ProxyClient->listAll('/api/dcim/devices/', ['limit' => 2]);
+    $check(
+        count($pr3Paged['items']) === 3
+        && ! $pr3Paged['truncated']
+        && count($pr3ProxyUrls) === 2
+        && str_starts_with($pr3ProxyUrls[1], 'https://nb-configured.test/api/dcim/devices/'),
+        'pr3-2: pagination follows proxy next URL using configured base URL and same path only',
+        'urls='.json_encode($pr3ProxyUrls).' count='.count($pr3Paged['items'])
+    );
+
+    // pr3-3: Golden Config distinguishes ok / not_installed / no_permission / failed, reads all pages,
+    // and only reports compliant=true when complete.
+    $pr3GcClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-gc.test', 'tok', true, 5, 2);
+    $pr3GcMode = '403';
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3GcMode) {
+        if ($pr3GcMode === '403') {
+            return Http::response(['detail' => 'Forbidden'], 403);
+        }
+        if ($pr3GcMode === '500') {
+            return Http::response(['detail' => 'Boom'], 500);
+        }
+        if ($pr3GcMode === 'partial') {
+            if (str_contains($req->url(), 'offset=1')) {
+                return Http::response(['detail' => 'Boom page 2'], 500);
+            }
+
+            return Http::response(['count' => 2, 'next' => 'https://nb-gc.test/api/plugins/golden-config/config-compliance/?offset=1', 'results' => [['compliance' => true, 'rule' => ['name' => 'r1', 'feature' => ['name' => 'NTP']]]]], 200);
+        }
+
+        return Http::response(['count' => 1, 'next' => null, 'results' => [['compliance' => true, 'rule' => ['name' => 'r1', 'feature' => ['name' => 'NTP']]]]], 200);
+    });
+    $pr3GcRef = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchGoldenConfig');
+    $pr3GcRef->setAccessible(true);
+    $pr3GcSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3GcClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3GcClient));
+    $gc403 = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $pr3GcMode = '500';
+    Cache::forget('nautobot.circuit_breaker');
+    $gc500 = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $pr3GcMode = 'partial';
+    Cache::forget('nautobot.circuit_breaker');
+    $gcPartial = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $pr3GcMode = 'ok';
+    Cache::forget('nautobot.circuit_breaker');
+    $gcOk = $pr3GcRef->invoke($pr3GcSvc, 'dev-uuid-1', 'https://nb-gc.test');
+    $check(
+        ($gc403['state'] ?? '') === 'no_permission'
+        && ($gc500['state'] ?? '') === 'failed'
+        && array_key_exists('compliant', $gcPartial) && $gcPartial['compliant'] === null
+        && ($gcOk['state'] ?? '') === 'ok' && ($gcOk['compliant'] ?? false) === true,
+        'pr3-3: Golden Config distinguishes no_permission/failed/incomplete/ok and is Compliant only when complete',
+        json_encode(['403' => $gc403['state'] ?? null, '500' => $gc500['state'] ?? null, 'partial' => $gcPartial['compliant'] ?? null, 'ok' => $gcOk['compliant'] ?? null])
+    );
+
+    // pr3-4: Port cache versioned per device, cleared by forgetDeviceCache(), stores refresh=1, and surfaces interface-list failure.
+    $pr3PortObj = Port::query()->where('device_id', $d1->device_id)->first();
+    $pr3PortClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-port.test', 'tok', true, 5, 2);
+    $pr3PortSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3PortClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3PortClient));
+    $pr3PortFail = true;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3PortFail, $d1Uuid, $pr3PortObj) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return $pr3PortFail
+                ? Http::response(['detail' => 'Interface endpoint down'], 500)
+                : Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-1', 'name' => (string) ($pr3PortObj->ifName ?? '1/1/1'), 'type' => ['value' => '1000base-t', 'label' => '1GE'], 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    Cache::forget('nautobot.circuit_breaker');
+    $pr3PortSvc->forgetDeviceCache($d1->device_id);
+    $pResErr = $pr3PortSvc->forPort($d1, $pr3PortObj, false);
+    $pr3PortFail = false;
+    Cache::forget('nautobot.circuit_breaker');
+    $pResFresh = $pr3PortSvc->forPort($d1, $pr3PortObj, true);
+    $pr3PortSvc->forgetDeviceCache($d1->device_id);
+    $check(
+        ! empty($pResErr['interface_list_failed']) && ! empty($pResErr['error'])
+        && empty($pResFresh['error']) && ! empty($pResFresh['found_interface']),
+        'pr3-4: forPort surfaces interface list failure, stores refresh=1, and forgetDeviceCache bumps per-device port cache version',
+        json_encode(['err' => $pResErr['error'] ?? null, 'failedFlag' => $pResErr['interface_list_failed'] ?? false, 'freshOk' => $pResFresh['found_interface'] ?? false])
+    );
+
+    // pr3-5: fetchContextAndGroups avoids 50 per-device HTTP calls.
+    $pr3DgCalls = 0;
+    $pr3DgClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-dg.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3DgCalls) {
+        $pr3DgCalls++;
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if (str_starts_with($p, '/api/dcim/devices/dev-dg-')) {
+            return Http::response(['id' => 'dev-dg-1', 'config_context' => ['ntp' => ['10.0.0.1']]], 200);
+        }
+        if ($p === '/api/extras/dynamic-groups/') {
+            $groups = [];
+            for ($i = 1; $i <= 15; $i++) {
+                $groups[] = ['id' => 'dg-'.$i, 'name' => 'Group '.$i];
+            }
+
+            return Http::response(['count' => 15, 'next' => null, 'results' => $groups], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dev-dg-1']]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $pr3DgRef = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchContextAndGroups');
+    $pr3DgRef->setAccessible(true);
+    $pr3DgSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3DgClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3DgClient));
+    $pr3DgSvc->buildDynamicGroupsCache('https://nb-dg.test');
+    $pr3DgCallsAfterBuild = $pr3DgCalls;
+    $pr3DgOut1 = $pr3DgRef->invoke($pr3DgSvc, 'dev-dg-1', 'https://nb-dg.test');
+    $pr3DgCallsFirst = $pr3DgCalls - $pr3DgCallsAfterBuild;
+    $pr3DgOut2 = $pr3DgRef->invoke($pr3DgSvc, 'dev-dg-2', 'https://nb-dg.test');
+    $pr3DgCallsSecond = $pr3DgCalls - $pr3DgCallsAfterBuild - $pr3DgCallsFirst;
+    $check(
+        $pr3DgCallsFirst === 1 && $pr3DgCallsSecond === 1 && count($pr3DgOut1['dynamic_groups'] ?? []) === 15,
+        'pr3-5: fetchContextAndGroups reads pre-built dynamic group cache (1 call per device)',
+        "build={$pr3DgCallsAfterBuild} first={$pr3DgCallsFirst} second={$pr3DgCallsSecond} groups=".count($pr3DgOut1['dynamic_groups'] ?? [])
+    );
+
+    // pr3-6: fetchDeviceJobResults scans up to 5 pages and reports "in the latest N jobs".
+    $pr3JobPages = 0;
+    $pr3JobClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-jobs.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3JobPages) {
+        $pr3JobPages++;
+        parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+        $off = (int) ($q['offset'] ?? 0);
+        $items = [];
+        for ($i = 0; $i < 40; $i++) {
+            $idx = $off + $i;
+            $items[] = ['id' => 'jr-'.$idx, 'name' => $idx === 190 ? 'Match job dev-job-uuid' : 'Other job '.$idx, 'status' => ['value' => 'SUCCESS'], 'user' => ['username' => 'admin']];
+        }
+        $next = $pr3JobPages < 6 ? 'https://nb-jobs.test/api/extras/job-results/?limit=40&offset='.($off + 40) : null;
+
+        return Http::response(['count' => 240, 'next' => $next, 'results' => $items], 200);
+    });
+    $pr3JobRef = new ReflectionMethod(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, 'fetchDeviceJobResults');
+    $pr3JobRef->setAccessible(true);
+    $pr3JobSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3JobClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3JobClient));
+    $pr3JobOut = $pr3JobRef->invoke($pr3JobSvc, ['id' => 'dev-job-uuid', 'name' => 'sw-job'], 'https://nb-jobs.test');
+    $check(
+        $pr3JobPages === 5 && ($pr3JobOut['scanned_count'] ?? 0) === 200 && str_contains((string) ($pr3JobOut['note'] ?? ''), 'in the latest 200 jobs'),
+        'pr3-6: fetchDeviceJobResults scans up to 5 pages (200 jobs) and reports "in the latest N jobs"',
+        "pages={$pr3JobPages} scanned=".($pr3JobOut['scanned_count'] ?? -1).' note='.json_encode($pr3JobOut['note'] ?? '')
+    );
+
+    // pr3-7: Saving a new Nautobot host without a new token is rejected (never reuses old token);
+    // saving a new host WITH a new token clears old-host caches and bumps host_ver.
+    $setPluginSettings();
+    $pr3OldHash = sha1($nbUrl);
+    Cache::put('nautobot.fleet.overview', ['old' => 1], 300);
+    Cache::put('nautobot.version.'.$pr3OldHash, '2.4.0', 300);
+    Cache::put('nautobot.host_ver', 1, 300);
+    $pr3SaveRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => 'https://other-nautobot.example.com',
+        'token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $pr3AfterUrl = (string) SettingsStore::all(true)['url'];
+    $pr3SaveOkRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => 'https://other-nautobot.example.com',
+        'token' => 'new-host-tok-12345',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $pr3NewUrl = (string) SettingsStore::all(true)['url'];
+    $pr3OldFleetCleared = Cache::get('nautobot.fleet.overview') === null && Cache::get('nautobot.version.'.$pr3OldHash) === null;
+    $pr3HostVerBumped = (int) Cache::get('nautobot.host_ver', 1) >= 2;
+    $setPluginSettings();
+    $check(
+        $pr3SaveRes->getStatusCode() === 302 && $pr3AfterUrl === $nbUrl
+        && $pr3SaveOkRes->getStatusCode() === 302 && $pr3NewUrl === 'https://other-nautobot.example.com'
+        && $pr3OldFleetCleared && $pr3HostVerBumped,
+        'pr3-7: changing Nautobot URL requires a new token and clears old-host caches when saved',
+        "noTokStatus={$pr3SaveRes->getStatusCode()} url={$pr3AfterUrl} okUrl={$pr3NewUrl} cleared=".json_encode($pr3OldFleetCleared).' bumped='.json_encode($pr3HostVerBumped)
+    );
+
+    // pr3-8: Console command stops with a clear message when plugin is disabled.
+    DB::table('plugins')->where('plugin_name', 'nautobot')->update(['plugin_active' => 0]);
+    $pr3DisCode = Artisan::call('nautobot:import-legacy-state');
+    $pr3DisOut = (string) Artisan::output();
+    DB::table('plugins')->where('plugin_name', 'nautobot')->update(['plugin_active' => 1]);
+    $check(
+        $pr3DisCode !== 0 && stripos($pr3DisOut, 'disabled') !== false,
+        'pr3-8: nautobot:* commands stop with a clear message when the plugin is disabled',
+        "code={$pr3DisCode} out=".json_encode(trim($pr3DisOut))
+    );
+
+    // pr3-10: createNautobotDeviceFromProposal refuses duplicate active device with same name & location.
+    $pr3ImpClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-imp.test', 'tok', true, 5, 2);
+    $pr3PostHit = false;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pr3PostHit) {
+        if ($req->method() === 'POST' && str_contains($req->url(), '/api/dcim/devices/')) {
+            $pr3PostHit = true;
+
+            return Http::response(['id' => 'should-not-create'], 201);
+        }
+
+        return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dup-active-1', 'name' => 'sw-dup-imp', 'status' => ['name' => 'Active']]]], 200);
+    });
+    $pr3ImpSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($pr3ImpClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pr3ImpClient));
+    $pr3ImpRes = $pr3ImpSvc->createNautobotDeviceFromProposal($d1, [
+        'name' => 'sw-dup-imp',
+        'device_type' => 'dt-1',
+        'role' => 'Switch',
+        'location' => 'HQ',
+    ]);
+    $check(
+        $pr3ImpRes['ok'] === false && ! $pr3PostHit && stripos((string) ($pr3ImpRes['message'] ?? ''), 'already exists') !== false,
+        'pr3-10: createNautobotDeviceFromProposal refuses to create duplicate active device at same name & location',
+        json_encode($pr3ImpRes)
+    );
+
+    // pr3-11: Per-command task status records counts, sanitizes secrets, detects Stopped & Never run.
+    DB::table('nautobot_task_runs')->delete();
+    \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordTaskRun('nautobot:sync-status', [
+        'started_at' => '2027-01-01T00:00:00Z',
+        'finished_at' => '2027-01-01T00:00:10Z',
+        'ok' => false,
+        'counts' => ['muted' => 3, 'errors' => 1],
+        'error' => 'Auth failed with Token super-secret-xyz and Bearer abc123',
+    ]);
+    $pr3Tasks = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::taskStatuses(strtotime('2027-01-01T10:00:00Z'));
+    $pr3TaskMap = array_column($pr3Tasks, null, 'task');
+    $check(
+        ($pr3TaskMap['nautobot:sync-status']['state'] ?? '') === 'stopped'
+        && ! str_contains((string) ($pr3TaskMap['nautobot:sync-status']['error'] ?? ''), 'super-secret-xyz')
+        && ! str_contains((string) ($pr3TaskMap['nautobot:sync-status']['error'] ?? ''), 'abc123')
+        && ($pr3TaskMap['nautobot:record-changes']['state'] ?? '') === 'never_run',
+        'pr3-11: ApiMetricsStore tracks per-command task status, sanitizes secrets, and flags Stopped & Never run',
+        json_encode(['sync' => $pr3TaskMap['nautobot:sync-status'] ?? null, 'rec' => $pr3TaskMap['nautobot:record-changes'] ?? null])
+    );
+
+    // === PR 3 Round 2 regression tests (Claude review items 1-18) ===
+    Cache::forget('nautobot.circuit_breaker');
+    Cache::put('nautobot.host_ver', 1, 300);
+
+    // pr3r2-1a: Alert context uses .stale copy with 0 HTTP requests when fresh cache is empty.
+    $r2StaleHits = 0;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () use (&$r2StaleHits) {
+        $r2StaleHits++;
+
+        return Http::response([], 500);
+    });
+    $r2DevKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::deviceCacheKey($d1->device_id);
+    Cache::forget($r2DevKey);
+    Cache::put($r2DevKey.'.stale', [
+        'found' => true,
+        'device' => ['name' => 'sw-alpha', 'location' => 'STALE-SITE', 'rack' => 'R9', 'role' => 'Switch', 'status' => 'Active', 'ui_url' => ''],
+        'goldenConfig' => ['installed' => false, 'state' => 'not_installed', 'compliant' => null, 'summary' => ['total' => 0, 'compliant' => 0, 'non_compliant' => 0], 'items' => []],
+    ], 600);
+    $r2AlertClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2.test', 'tok', true, 10, 2);
+    $r2AlertSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2AlertClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2AlertClient));
+    $r2StaleCtx = $r2AlertSvc->buildAlertContext($d1);
+    Cache::forget($r2DevKey.'.stale');
+    $check(
+        $r2StaleHits === 0 && ! empty($r2StaleCtx['found']) && ($r2StaleCtx['location'] ?? '') === 'STALE-SITE',
+        'pr3r2-1a: buildAlertContext uses .stale copy with 0 HTTP requests when fresh cache misses',
+        "hits={$r2StaleHits} loc=".json_encode($r2StaleCtx['location'] ?? null)
+    );
+
+    // pr3r2-1b: Cold-cache alert keeps its 3s deadline (forDevice must not widen it to 15s),
+    // and a shortened-budget ConnectionException does NOT open the shared circuit breaker.
+    $r2ObservedDeadline = null;
+    $r2AlertClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-budget.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () use ($r2AlertClient, &$r2ObservedDeadline) {
+        $r2ObservedDeadline = $r2AlertClient->getDeadline();
+        throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out after 3001 milliseconds');
+    });
+    Cache::forget('nautobot.circuit_breaker');
+    Cache::forget($r2DevKey);
+    $r2Start = microtime(true);
+    $r2AlertSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2AlertClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2AlertClient));
+    $r2AlertSvc->buildAlertContext($d1);
+    $r2Delta = $r2ObservedDeadline !== null ? ($r2ObservedDeadline - $r2Start) : 999.0;
+    $r2Circ = $r2AlertClient->circuitState();
+    $check(
+        $r2ObservedDeadline !== null && $r2Delta <= 4.0 && empty($r2Circ['open']),
+        'pr3r2-1b: cold-cache alert preserves <=3s deadline and budget timeout does not open shared circuit breaker',
+        json_encode(['delta' => round($r2Delta, 2), 'open' => $r2Circ['open'] ?? null])
+    );
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr3r2-1c: Partial load (optional endpoint 500 or budget exhausted) marks partial=true and never overwrites .stale.
+    $setPluginSettings(['enable_power_console' => true, 'cache_ttl' => 60]);
+    $r2PartClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-part.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/console-ports/') {
+            return Http::response(['detail' => 'boom'], 500);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r2OrigStale = ['found' => true, 'marker' => 'keep-me', 'device' => ['name' => 'sw-alpha', 'id' => $d1Uuid]];
+    Cache::forget($r2DevKey);
+    Cache::put($r2DevKey.'.stale', $r2OrigStale, 600);
+    $r2PartSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2PartClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2PartClient));
+    $r2PartOut = $r2PartSvc->forDevice($d1, true);
+    $r2StaleAfter = Cache::get($r2DevKey.'.stale');
+    $check(
+        ! empty($r2PartOut['partial']) && ($r2PartOut['consolePorts_state'] ?? '') === 'failed'
+        && is_array($r2StaleAfter) && ($r2StaleAfter['marker'] ?? '') === 'keep-me',
+        'pr3r2-1c: partial device load sets partial=true and preserves existing .stale cache',
+        json_encode(['partial' => $r2PartOut['partial'] ?? null, 'cpState' => $r2PartOut['consolePorts_state'] ?? null, 'staleMarker' => $r2StaleAfter['marker'] ?? null])
+    );
+    $setPluginSettings();
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr3r2-2: Rejected next URL sets truncated=true and state=failed.
+    $r2NextClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-next.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () {
+        return Http::response([
+            'count' => 2,
+            'next' => 'https://nb-r2-next.test/api/dcim/../users/?offset=1',
+            'results' => [['id' => '1']],
+        ], 200);
+    });
+    $r2NextRes = $r2NextClient->listAll('/api/dcim/devices/', ['limit' => 1]);
+    $check(
+        ! empty($r2NextRes['truncated']) && ($r2NextRes['state'] ?? '') === 'failed' && ! empty($r2NextRes['error']),
+        'pr3r2-2: rejected pagination next URL marks truncated=true and state=failed',
+        json_encode(['truncated' => $r2NextRes['truncated'] ?? null, 'state' => $r2NextRes['state'] ?? null, 'err' => $r2NextRes['error'] ?? null])
+    );
+
+    // pr3r2-3: 403/404/500 states for console, power, contacts, images, notes, changes, VC, VPN, jobs + UI text + no device_id retry on 403/500.
+    $r2SecStatus = 403;
+    $r2RetryCount = 0;
+    $r2SecClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-sec.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$r2SecStatus, &$r2RetryCount, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/console-ports/') {
+            $r2RetryCount++;
+        }
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0', 'nautobot-apps' => ['nautobot_golden_config' => '1.0', 'nautobot_device_lifecycle_mgmt' => '1.0']], 200);
+        }
+        if ($p === '/api/dcim/devices/' && ! str_contains($req->url(), 'virtual_chassis')) {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                'id' => $d1Uuid,
+                'name' => 'sw-alpha',
+                'status' => ['name' => 'Active'],
+                'role' => ['name' => 'Switch'],
+                'location' => ['id' => 'loc-1', 'name' => 'HQ'],
+                'rack' => ['id' => 'rack-1', 'name' => 'R1'],
+                'virtual_chassis' => ['id' => 'vc-1', 'name' => 'VC1'],
+            ]]], 200);
+        }
+        if (str_starts_with($p, '/api/dcim/devices/'.$d1Uuid)) {
+            return Http::response(['id' => $d1Uuid], 200);
+        }
+
+        return Http::response(['detail' => 'status '.$r2SecStatus], $r2SecStatus);
+    });
+    $r2SecSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2SecClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2SecClient));
+    $r2SecResults = [];
+    $r2ExpectedStates = [403 => 'no_permission', 404 => 'not_installed', 500 => 'failed'];
+    $r2SecOk = true;
+    $r2SecDiag = [];
+    auth()->setUser($admin);
+    $setPluginSettings([
+        'enable_vpn' => true,
+        'enable_jobs' => true,
+        'enable_contacts' => true,
+        'enable_rack_photos' => true,
+        'enable_power_console' => true,
+        'enable_notes_changes' => true,
+        'cache_ttl' => 60,
+    ]);
+    foreach ($r2ExpectedStates as $code => $expState) {
+        $r2SecStatus = $code;
+        if ($code === 403) {
+            $r2RetryCount = 0;
+        }
+        Cache::forget('nautobot.circuit_breaker');
+        $bundle = $r2SecSvc->forDevice($d1, true);
+        if ($code === 403 && $r2RetryCount !== 1) {
+            $r2SecOk = false;
+            $r2SecDiag['console_retries_403'] = $r2RetryCount;
+        }
+        foreach (['consolePorts_state', 'powerPorts_state', 'contacts_state', 'images_state', 'notes_state', 'changes_state', 'vcPeers_state'] as $sk) {
+            if (($bundle[$sk] ?? '') !== $expState) {
+                $r2SecOk = false;
+                $r2SecDiag["{$code}:{$sk}"] = $bundle[$sk] ?? null;
+            }
+        }
+        if (($bundle['vpnTunnels']['state'] ?? '') !== $expState || ($bundle['jobHistory']['state'] ?? '') !== $expState) {
+            $r2SecOk = false;
+            $r2SecDiag["{$code}:vpn/jobs"] = [$bundle['vpnTunnels']['state'] ?? null, $bundle['jobHistory']['state'] ?? null];
+        }
+        $html = view('nautobot::device.tabs.nautobot', ['device' => $d1, 'data' => $bundle])->render();
+        $needles = match ($code) {
+            403 => ['No permission to read OOB console ports', 'No permission to read power ports', 'No permission to read contacts', 'No permission to read photos', 'No permission to read notes', 'No permission to read change log', 'No permission to read virtual chassis peers', 'No permission to read VPN tunnels', 'No permission to read Nautobot job results'],
+            404 => ['OOB console ports endpoint not installed', 'Power ports endpoint not installed', 'Contacts endpoint is not installed', 'Image attachments endpoint is not installed', 'Notes endpoint not installed', 'Change log endpoint not installed', 'Virtual chassis endpoint not installed', 'VPN tunnels endpoint is not installed', 'Nautobot job results endpoint is not installed'],
+            500 => ['Could not load OOB console ports', 'Could not load power ports', 'Could not load contacts', 'Could not load photos', 'Could not load notes', 'Could not load change log', 'Could not load virtual chassis peers', 'Could not load VPN tunnels', 'Could not load Nautobot job results'],
+        };
+        foreach ($needles as $needle) {
+            if (! str_contains($html, $needle)) {
+                $r2SecOk = false;
+                $r2SecDiag["{$code}:missing_ui"][] = $needle;
+            }
+        }
+        if ($code === 403 && str_contains($html, 'requires Nautobot 3.x')) {
+            $r2SecOk = false;
+            $r2SecDiag['403:vpn_wrong_msg'] = true;
+        }
+    }
+    $check(
+        $r2SecOk,
+        'pr3r2-3: 403/404/500 return distinct states and UI text for all sections (no device_id retry on 403)',
+        json_encode($r2SecDiag)
+    );
+    $setPluginSettings();
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr3r2-4a: Port missing from a partial (truncated) interface list sets interface_list_failed and renders specific title.
+    $r2PartIfClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-pif.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 2, 'next' => 'https://nb-r2-pif.test/api/dcim/../other/?offset=1', 'results' => [['id' => 'if-other', 'name' => 'Gi9/9/9', 'type' => ['value' => '1000base-t'], 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r2PartIfSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2PartIfClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2PartIfClient));
+    $r2PartIfSvc->forgetDeviceCache($d1->device_id);
+    $r2PartIfRes = $r2PartIfSvc->forPort($d1, $pr3PortObj, true);
+    $r2PartIfHtml = view('nautobot::hooks.port-cable', ['info' => $r2PartIfRes, 'port' => $pr3PortObj])->render();
+    $check(
+        ! empty($r2PartIfRes['interface_list_failed']) && str_contains($r2PartIfHtml, 'Could not load the interface list from Nautobot'),
+        'pr3r2-4a: port missing from truncated interface list returns interface_list_failed and renders specific message',
+        json_encode(['flag' => $r2PartIfRes['interface_list_failed'] ?? null, 'hasText' => str_contains($r2PartIfHtml, 'Could not load the interface list from Nautobot')])
+    );
+
+    // pr3r2-4b: Webhook invalidates device .stale cache and bumps port_ver.
+    $setPluginSettings(['webhook_secret_encrypted' => Crypt::encryptString('wh-sec-r2')]);
+    Cache::put('nautobot.device.'.$d1->device_id, ['old' => 1], 300);
+    Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old_stale' => 1], 300);
+    Cache::put('nautobot.port_ver.'.$d1->device_id, 5, 300);
+    $r2WhBody = (string) json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]);
+    $r2WhSig = hash_hmac('sha512', $r2WhBody, 'wh-sec-r2');
+    $r2WhRes = $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => $r2WhSig], $r2WhBody);
+    $r2PvAfter = (int) Cache::get('nautobot.port_ver.'.$d1->device_id, 0);
+    $check(
+        $r2WhRes->getStatusCode() === 200 && Cache::get('nautobot.device.'.$d1->device_id.'.stale') === null && $r2PvAfter === 6,
+        'pr3r2-4b: webhook clears device .stale cache and bumps port_ver',
+        "status={$r2WhRes->getStatusCode()} pv={$r2PvAfter} staleNull=".json_encode(Cache::get('nautobot.device.'.$d1->device_id.'.stale') === null)
+    );
+    $setPluginSettings();
+
+    // pr3r2-5: Device page does not query dynamic groups inline when cache is missing;
+    // failed buildDynamicGroupsCache() caches incomplete briefly (does not overwrite a complete map).
+    $r2DgCacheKey = 'nautobot.dynamic_groups.members.'.sha1('https://nb-r2-dg.test');
+    Cache::forget($r2DgCacheKey);
+    $r2DgDevCalls = 0;
+    $r2DgClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-dg.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$r2DgDevCalls) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if (str_starts_with($p, '/api/dcim/devices/dev-r2-dg')) {
+            $r2DgDevCalls++;
+
+            return Http::response(['id' => 'dev-r2-dg'], 200);
+        }
+        if ($p === '/api/extras/dynamic-groups/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dg-fail-1', 'name' => 'FailGrp']]], 200);
+        }
+
+        return Http::response(['detail' => 'member lookup failed'], 500);
+    });
+    $r2DgSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2DgClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2DgClient));
+    $r2DgMiss = $pr3DgRef->invoke($r2DgSvc, 'dev-r2-dg', 'https://nb-r2-dg.test');
+    $r2DgBuildFail = $r2DgSvc->buildDynamicGroupsCache('https://nb-r2-dg.test');
+    $r2DgCachedIncomplete = Cache::get($r2DgCacheKey);
+    $check(
+        $r2DgDevCalls === 1
+        && ($r2DgMiss['dynamic_groups_state'] ?? '') === 'not_loaded'
+        && str_contains((string) ($r2DgMiss['dynamic_groups_note'] ?? ''), 'Dynamic groups not loaded yet')
+        && $r2DgBuildFail['ok'] === false && $r2DgBuildFail['complete'] === false
+        && is_array($r2DgCachedIncomplete) && ($r2DgCachedIncomplete['complete'] ?? true) === false,
+        'pr3r2-5: missing dynamic group cache never triggers inline group calls and failed build is marked incomplete',
+        json_encode(['calls' => $r2DgDevCalls, 'state' => $r2DgMiss['dynamic_groups_state'] ?? null, 'build' => $r2DgBuildFail, 'cachedComplete' => $r2DgCachedIncomplete['complete'] ?? null])
+    );
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr3r2-6: Job history card renders note even when 0 matches.
+    $r2JrHtml = view('nautobot::device.tabs.nautobot', [
+        'device' => $d1,
+        'data' => [
+            'configured' => true,
+            'found' => true,
+            'device' => \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher::normalizeDevice(['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']], 'https://nb.test'),
+            'jobHistory' => ['enabled' => true, 'state' => 'ok', 'scanned_count' => 200, 'note' => 'Searched in the latest 200 jobs', 'items' => []],
+        ],
+    ])->render();
+    $check(
+        str_contains($r2JrHtml, 'No jobs for this device in the latest 200 jobs'),
+        'pr3r2-6: job history card stays visible and shows scanned count when 0 jobs match',
+        json_encode(['foundText' => str_contains($r2JrHtml, 'No jobs for this device in the latest 200 jobs')])
+    );
+
+    // pr3r2-7: URL change clears both .stale keys and clears old write_token.
+    $setPluginSettings(['write_token_encrypted' => Crypt::encryptString('old-write-secret')]);
+    Cache::put('nautobot.host_ver', 1, 300);
+    Cache::put('nautobot.fleet.overview.stale', ['old' => 1], 300);
+    Cache::put('nautobot.device.'.$d1->device_id.'.stale', ['old' => 1], 300);
+    Cache::put('nautobot.cached_device_ids', [$d1->device_id], 300);
+    $r2UrlRes = $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => 'https://brand-new-nb.example.com',
+        'token' => 'new-read-tok-99999',
+        'write_token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $r2SettingsAfter = SettingsStore::all(true);
+    $check(
+        $r2UrlRes->getStatusCode() === 302
+        && Cache::get('nautobot.fleet.overview.stale') === null
+        && Cache::get('nautobot.device.'.$d1->device_id.'.stale') === null
+        && ($r2SettingsAfter['has_db_write_token'] ?? true) === false,
+        'pr3r2-7: URL change clears both .stale keys and clears the old write_token',
+        json_encode(['fleetStale' => Cache::get('nautobot.fleet.overview.stale'), 'devStale' => Cache::get('nautobot.device.'.$d1->device_id.'.stale'), 'hasWrite' => $r2SettingsAfter['has_db_write_token'] ?? null])
+    );
+    Cache::put('nautobot.host_ver', 1, 300);
+    $setPluginSettings();
+
+    // pr3r2-8: All 7 nautobot:* commands stop with non-zero exit & "disabled" message when plugin is disabled.
+    DB::table('plugins')->where('plugin_name', 'nautobot')->update(['plugin_active' => 0]);
+    $r2AllCmds = ['nautobot:import-legacy-state', 'nautobot:record-changes', 'nautobot:record-topology', 'nautobot:sync-cache', 'nautobot:sync-locations', 'nautobot:sync-maintenance', 'nautobot:sync-status'];
+    $r2DisFail = [];
+    foreach ($r2AllCmds as $cmdName) {
+        $cCode = Artisan::call($cmdName);
+        $cOut = (string) Artisan::output();
+        if ($cCode === 0 || stripos($cOut, 'disabled') === false) {
+            $r2DisFail[$cmdName] = ['code' => $cCode, 'out' => trim($cOut)];
+        }
+    }
+    DB::table('plugins')->where('plugin_name', 'nautobot')->update(['plugin_active' => 1]);
+    $check(
+        $r2DisFail === [],
+        'pr3r2-8: all 7 nautobot:* commands exit non-zero with disabled message when plugin is disabled',
+        json_encode($r2DisFail)
+    );
+
+    // pr3r2-9a: Neighbor set >255 chars recorded twice produces no second Peer changed event.
+    DB::table('nautobot_topology_state')->where('device_id', $d1->device_id)->delete();
+    DB::table('nautobot_topology_events')->where('device_id', $d1->device_id)->delete();
+    $r2LongLinks = [];
+    for ($i = 1; $i <= 12; $i++) {
+        $r2LongLinks[] = ['local_port' => 'Po1', 'remote_device' => sprintf('very-long-neighbor-hostname-%02d.example.net', $i), 'remote_port' => 'Ethernet1/1/'.$i];
+    }
+    $r2Topo1 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered($d1->device_id, $r2LongLinks, '2027-01-01 01:00:00');
+    $r2Topo2 = \LibreNMS\Plugins\Nautobot\Services\TopologyHistoryStore::recordIfDiscovered($d1->device_id, $r2LongLinks, '2027-01-01 07:00:00');
+    $r2PeerLen = (int) DB::table('nautobot_topology_state')->where('device_id', $d1->device_id)->where('local_port', 'Po1')->selectRaw('LENGTH(peer) as l')->value('l');
+    $check(
+        $r2PeerLen > 255 && count($r2Topo2['events']) === count($r2Topo1['events']),
+        'pr3r2-9a: neighbor set >255 chars recorded twice produces no false Peer changed event',
+        json_encode(['peerLen' => $r2PeerLen, 'ev1' => count($r2Topo1['events']), 'ev2' => count($r2Topo2['events'])])
+    );
+
+    // pr3r2-9b: One device's DB write failure in nautobot:record-topology does not stop the next device.
+    $r2BadDev = new Device();
+    $r2BadDev->hostname = 'sw-r2-topo-bad';
+    $r2BadDev->sysName = 'sw-r2-topo-bad';
+    $r2BadDev->status = 1;
+    $r2BadDev->status_reason = '';
+    $r2BadDev->disabled = 0;
+    $r2BadDev->last_discovered = '2027-01-01 09:00:00';
+    $r2BadDev->save();
+    $r2GoodDev = new Device();
+    $r2GoodDev->hostname = 'sw-r2-topo-good';
+    $r2GoodDev->sysName = 'sw-r2-topo-good';
+    $r2GoodDev->status = 1;
+    $r2GoodDev->status_reason = '';
+    $r2GoodDev->disabled = 0;
+    $r2GoodDev->last_discovered = '2027-01-01 09:00:00';
+    $r2GoodDev->save();
+    $pr1CreatedDeviceIds[] = $r2BadDev->device_id;
+    $pr1CreatedDeviceIds[] = $r2GoodDev->device_id;
+    foreach ([$r2BadDev, $r2GoodDev] as $tDev) {
+        $tp = new Port();
+        $tp->device_id = $tDev->device_id;
+        $tp->ifName = 'Gi1/0/1';
+        $tp->ifDescr = 'Uplink';
+        $tp->ifIndex = 1;
+        $tp->save();
+        $tl = new Link();
+        $tl->local_device_id = $tDev->device_id;
+        $tl->local_port_id = $tp->port_id;
+        $tl->remote_device_id = $d1->device_id;
+        $tl->remote_hostname = 'sw-alpha';
+        $tl->remote_port = 'Gi1/0/9';
+        $tl->remote_version = '1.0';
+        $tl->protocol = 'lldp';
+        $tl->active = 1;
+        $tl->save();
+    }
+    $r2TripBadId = (int) $r2BadDev->device_id;
+    $r2TripActive = true;
+    DB::listen(function ($query) use (&$r2TripActive, $r2TripBadId): void {
+        if (! $r2TripActive) {
+            return;
+        }
+        $sql = strtolower($query->sql);
+        if (str_contains($sql, 'nautobot_topology_state') && in_array($r2TripBadId, array_map('intval', $query->bindings), true)) {
+            throw new \RuntimeException('Simulated DB write failure for device '.$r2TripBadId);
+        }
+    });
+    DB::table('nautobot_task_runs')->delete();
+    try {
+        $r2TopoCode = Artisan::call('nautobot:record-topology');
+    } finally {
+        $r2TripActive = false;
+    }
+    $r2GoodRow = DB::table('nautobot_topology_state')->where('device_id', $r2GoodDev->device_id)->first();
+    $r2TopoTask = DB::table('nautobot_task_runs')->where('task', 'nautobot:record-topology')->first();
+    $check(
+        $r2TopoCode !== 0 && $r2GoodRow !== null && $r2TopoTask !== null && (int) $r2TopoTask->ok === 0 && trim((string) $r2TopoTask->error) !== '',
+        'pr3r2-9b: topology DB write failure on one device isolates error and records next device + task error',
+        json_encode(['code' => $r2TopoCode, 'goodRecorded' => $r2GoodRow !== null, 'taskOk' => $r2TopoTask->ok ?? null, 'taskErr' => $r2TopoTask->error ?? null])
+    );
+    DB::table('nautobot_topology_state')->whereIn('device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
+    DB::table('nautobot_topology_events')->whereIn('device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
+    DB::table('links')->whereIn('local_device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
+    DB::table('ports')->whereIn('device_id', [$r2BadDev->device_id, $r2GoodDev->device_id])->delete();
+
+    // pr3r2-10a: Device import with >128 ports (135 ports) and mixed created/failed/skipped results.
+    $r2ImpDevObj = new Device();
+    $r2ImpDevObj->hostname = 'sw-r2-imp-135';
+    $r2ImpDevObj->sysName = 'sw-r2-imp-135';
+    $r2ImpDevObj->status = 1;
+    $r2ImpDevObj->status_reason = '';
+    $r2ImpDevObj->disabled = 0;
+    $r2ImpDevObj->save();
+    $r2ImpDevId = (int) $r2ImpDevObj->device_id;
+    $pr1CreatedDeviceIds[] = $r2ImpDevId;
+    $r2PortRows = [];
+    for ($i = 1; $i <= 135; $i++) {
+        $r2PortRows[] = [
+            'device_id' => $r2ImpDevId,
+            'ifIndex' => $i,
+            'ifName' => $i <= 5 ? "Loopback{$i}" : "Gi1/0/{$i}",
+            'ifDescr' => $i <= 5 ? "Loopback{$i}" : "Gi1/0/{$i}",
+            'ifType' => $i <= 5 ? 'softwareLoopback' : 'ethernetCsmacd',
+            'deleted' => 0,
+        ];
+    }
+    DB::table('ports')->insert($r2PortRows);
+    $r2IfCreated = 0;
+    $r2IfFailed = 0;
+    $r2ImpClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r2-imp.test', 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$r2IfCreated, &$r2IfFailed) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($req->method() === 'GET' && $p === '/api/dcim/devices/') {
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
+        if ($req->method() === 'POST' && $p === '/api/dcim/devices/') {
+            return Http::response(['id' => '99991111-1111-4111-8111-111111111111'], 201);
+        }
+        if ($req->method() === 'POST' && $p === '/api/dcim/interfaces/') {
+            $body = json_decode($req->body(), true);
+            $n = (string) ($body['name'] ?? '');
+            if ($n === 'Gi1/0/10' || $n === 'Gi1/0/130') {
+                $r2IfFailed++;
+
+                return Http::response(['detail' => 'bad iface'], 400);
+            }
+            $r2IfCreated++;
+
+            return Http::response(['id' => 'if-'.$r2IfCreated], 201);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r2ImpSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r2ImpClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r2ImpClient));
+    $r2ImpOut = $r2ImpSvc->createNautobotDeviceFromProposal($r2ImpDevObj, [
+        'name' => 'sw-r2-imp-135',
+        'device_type' => 'dt-1',
+        'role' => 'Switch',
+        'location' => 'HQ',
+        'import_interfaces' => true,
+    ]);
+    DB::table('ports')->where('device_id', $r2ImpDevId)->delete();
+    $check(
+        ! empty($r2ImpOut['ok'])
+        && ($r2ImpOut['interfaces_created'] ?? 0) === 128
+        && ($r2ImpOut['interfaces_failed'] ?? 0) === 2
+        && ($r2ImpOut['interfaces_skipped'] ?? 0) === 5,
+        'pr3r2-10a: device import handles >128 ports (135) with accurate created/failed/skipped counts',
+        json_encode($r2ImpOut)
+    );
+
+    // pr3r2-10b: Duplicate check returns 500 -> stop and create nothing.
+    $r2DupPost = false;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$r2DupPost) {
+        if ($req->method() === 'POST') {
+            $r2DupPost = true;
+
+            return Http::response(['id' => 'should-not-create'], 201);
+        }
+
+        return Http::response(['detail' => 'API error'], 500);
+    });
+    Cache::forget('nautobot.circuit_breaker');
+    $r2DupRes = $r2ImpSvc->createNautobotDeviceFromProposal($d1, [
+        'name' => 'sw-dup-500',
+        'device_type' => 'dt-1',
+        'role' => 'Switch',
+        'location' => 'HQ',
+    ]);
+    $check(
+        $r2DupRes['ok'] === false && ! $r2DupPost && stripos((string) ($r2DupRes['message'] ?? ''), 'duplicate') !== false,
+        'pr3r2-10b: duplicate lookup 500 aborts device creation without POST',
+        json_encode($r2DupRes)
+    );
+
+    // pr3r2-11: First run fails recently -> shows "Failed" (not "Stopped"); intervals match docs/commands.md;
+    // failure paths in commands record task runs.
+    DB::table('nautobot_task_runs')->delete();
+    $r2Now = time();
+    \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::recordTaskRun('nautobot:sync-maintenance', [
+        'started_at' => gmdate('Y-m-d\TH:i:s\Z', $r2Now - 60),
+        'finished_at' => gmdate('Y-m-d\TH:i:s\Z', $r2Now - 55),
+        'ok' => false,
+        'error' => 'Simulated first failure',
+    ]);
+    $r2TaskRows = array_column(\LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::taskStatuses($r2Now), null, 'task');
+    $r2MaintInt = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-maintenance']['expected_seconds'] ?? -1;
+    $r2StatInt = \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-status']['expected_seconds'] ?? -1;
+    $r2CacheInt = array_key_exists('expected_seconds', \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-cache'])
+        ? \LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore::SCHEDULED_TASKS['nautobot:sync-cache']['expected_seconds']
+        : 'unset';
+    // Trigger record-changes failure with 0 Nautobot devices and verify it records ok=false.
+    $r2RecCmd = new \LibreNMS\Plugins\Nautobot\Console\RecordChangesCommand();
+    $r2RecCmd->setOutput(new \Illuminate\Console\OutputStyle(new \Symfony\Component\Console\Input\ArrayInput([]), new \Symfony\Component\Console\Output\NullOutput()));
+    $r2RecCode = $r2RecCmd->recordFleet(['connected' => true, 'devices' => [], 'counts' => ['devices' => 0, 'lnms_devices' => 1]]);
+    $r2RecRow = DB::table('nautobot_task_runs')->where('task', 'nautobot:record-changes')->first();
+    $check(
+        ($r2TaskRows['nautobot:sync-maintenance']['state'] ?? '') === 'failed'
+        && $r2MaintInt === 900 && $r2StatInt === 900 && $r2CacheInt === null
+        && $r2RecCode !== 0 && $r2RecRow !== null && (int) $r2RecRow->ok === 0 && trim((string) $r2RecRow->error) !== '',
+        'pr3r2-11: first failed run shows Failed (not Stopped), intervals match docs/commands.md, and failure paths record task runs',
+        json_encode(['state' => $r2TaskRows['nautobot:sync-maintenance']['state'] ?? null, 'intervals' => [$r2MaintInt, $r2StatInt, $r2CacheInt], 'recOk' => $r2RecRow->ok ?? null, 'recErr' => $r2RecRow->error ?? null])
+    );
+
+    // === PR 3 Round 3 regression tests (Claude blockers A, B, C) ===
+
+    // pr3r3-a: >50 dynamic groups paged in buildDynamicGroupsCache(), complete map preserved on later failure,
+    // and device loads never repeat group requests & still load cables when dynamic group cache is missing.
+    $r3DgUrl = 'https://nb-r3-dg.test';
+    $r3DgKey = 'nautobot.dynamic_groups.members.'.sha1($r3DgUrl);
+    Cache::forget($r3DgKey);
+    $r3DgMode = 'missing';
+    $r3DgGroupHits = 0;
+    $r3DgClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($r3DgUrl, 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$r3DgMode, &$r3DgGroupHits, $r3DgUrl, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/extras/dynamic-groups/') {
+            $r3DgGroupHits++;
+            if ($r3DgMode === 'fail_member') {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dg-x', 'name' => 'X']]], 200);
+            }
+            parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+            $off = (int) ($q['offset'] ?? 0);
+            $items = [];
+            $end = min(55, $off + 50);
+            for ($i = $off + 1; $i <= $end; $i++) {
+                $items[] = ['id' => 'dg-'.$i, 'name' => 'DG '.$i];
+            }
+            $next = $end < 55 ? $r3DgUrl.'/api/extras/dynamic-groups/?content_type=dcim.device&limit=50&offset='.$end : null;
+
+            return Http::response(['count' => 55, 'next' => $next, 'results' => $items], 200);
+        }
+        if ($p === '/api/dcim/devices/' && str_contains($req->url(), 'dynamic_groups=')) {
+            if ($r3DgMode === 'fail_member') {
+                return Http::response(['detail' => 'boom'], 500);
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid]]], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/devices/'.$d1Uuid.'/') {
+            return Http::response(['id' => $d1Uuid], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-r3-1', 'name' => '1/1/1', 'cable' => ['id' => 'cab-1', 'label' => 'CBL-1']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $setPluginSettings(['enable_config_context' => true, 'enable_cables' => true]);
+    $r3DgSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r3DgClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r3DgClient));
+    $r3Dev1 = $r3DgSvc->forDevice($d1, true);
+    $r3HitsOnMissing = $r3DgGroupHits;
+    $r3MissingHtml = view('nautobot::device.tabs.nautobot', ['device' => $d1, 'data' => $r3Dev1])->render();
+    $r3DgMode = 'ok';
+    $r3BuildOk = $r3DgSvc->buildDynamicGroupsCache($r3DgUrl);
+    $r3DgMode = 'fail_member';
+    $r3BuildFail = $r3DgSvc->buildDynamicGroupsCache($r3DgUrl);
+    $r3HitsAfterBuildFail = $r3DgGroupHits;
+    $r3Dev2 = $r3DgSvc->forDevice($d1, true);
+    $r3HitsOnSecondDev = $r3DgGroupHits - $r3HitsAfterBuildFail;
+    $check(
+        $r3HitsOnMissing === 0
+        && count($r3Dev1['cables']['items'] ?? []) === 1
+        && str_contains($r3MissingHtml, 'Dynamic groups not loaded yet')
+        && $r3BuildOk['complete'] === true && $r3BuildOk['groups'] === 55
+        && $r3BuildFail['complete'] === false
+        && $r3HitsOnSecondDev === 0
+        && count($r3Dev2['contextInfo']['dynamic_groups'] ?? []) === 55,
+        'pr3r3-a: dynamic groups page past 50 in sync-cache, preserve complete map on failure, and device pages never call group APIs (cables still load)',
+        json_encode(['missHits' => $r3HitsOnMissing, 'cables' => count($r3Dev1['cables']['items'] ?? []), 'ok' => $r3BuildOk, 'fail' => $r3BuildFail, 'hits2' => $r3HitsOnSecondDev, 'dg2' => count($r3Dev2['contextInfo']['dynamic_groups'] ?? [])])
+    );
+    $setPluginSettings();
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr3r3-b: Under a 3s budget (with 8s default timeout), a refused connection opens the breaker
+    // while a shortened cURL error 28 timeout does NOT.
+    $r3BrClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r3-br.test', 'tok', true, 8, 2);
+    Cache::forget('nautobot.circuit_breaker');
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () {
+        throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out after 3001 milliseconds');
+    });
+    $r3BrClient->setBudgetSeconds(3.0);
+    $r3BrClient->get('/api/dcim/devices/');
+    $r3OpenAfterTimeout = ! empty($r3BrClient->circuitState()['open']);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () {
+        throw new \Illuminate\Http\Client\ConnectionException('cURL error 7: Failed to connect to nb-r3-br.test port 443: Connection refused');
+    });
+    $r3BrClient->setBudgetSeconds(3.0);
+    $r3BrClient->get('/api/dcim/devices/');
+    $r3OpenAfterRefused = ! empty($r3BrClient->circuitState()['open']);
+    $r3BrClient->setDeadline(null);
+    Cache::forget('nautobot.circuit_breaker');
+    $check(
+        ! $r3OpenAfterTimeout && $r3OpenAfterRefused,
+        'pr3r3-b: 3s budget timeout does not open breaker, while refused connection opens it immediately',
+        json_encode(['afterTimeout' => $r3OpenAfterTimeout, 'afterRefused' => $r3OpenAfterRefused])
+    );
+
+    // pr3r3-c: With host_ver=2, Health reads nautobot.fleet.overview.h2, and webhook, exception,
+    // and settings save (without URL change) all clear the live h2 fleet key & .stale copy.
+    $setPluginSettings(['webhook_secret_encrypted' => Crypt::encryptString('wh-sec-r3')]);
+    Cache::put('nautobot.host_ver', 2, 300);
+    $r3FleetKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::fleetCacheKey();
+    $r3SeedFleet = ['connected' => true, 'audit' => ['shadowDevices' => [['n' => 'a'], ['n' => 'b']], 'ambiguousDevices' => [['n' => 'c']]]];
+    Cache::put($r3FleetKey, $r3SeedFleet, 300);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(fn () => Http::response(['nautobot-version' => '3.0.0'], 200));
+    $r3HealthRes = $send('GET', '/plugin/nautobot/api/health', [], '', $admin);
+    $r3HealthJson = json_decode((string) $r3HealthRes->getContent(), true);
+    $r3HealthUnresolved = (int) ($r3HealthJson['unresolved_devices'] ?? -1);
+
+    // Webhook clears h2 + stale
+    Cache::put($r3FleetKey, $r3SeedFleet, 300);
+    Cache::put($r3FleetKey.'.stale', $r3SeedFleet, 300);
+    $r3WhBody = (string) json_encode(['event' => 'updated', 'model' => 'device', 'data' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]);
+    $send('POST', '/plugin/nautobot/webhook', ['Content-Type' => 'application/json', 'X-Hook-Signature' => hash_hmac('sha512', $r3WhBody, 'wh-sec-r3')], $r3WhBody);
+    $r3WhCleared = Cache::get($r3FleetKey) === null && Cache::get($r3FleetKey.'.stale') === null;
+
+    // Exception add clears h2 + stale
+    Cache::put($r3FleetKey, $r3SeedFleet, 300);
+    Cache::put($r3FleetKey.'.stale', $r3SeedFleet, 300);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'location' => null, 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r3ExcRes = $send('POST', '/plugin/nautobot/exception', ['Content-Type' => 'application/json'], (string) json_encode([
+        'target' => 'Unassigned',
+        'category' => 'rack_missing',
+        'reason' => 'r3c test',
+    ]), $admin);
+    $r3ExcCleared = $r3ExcRes->getStatusCode() === 200 && Cache::get($r3FleetKey) === null && Cache::get($r3FleetKey.'.stale') === null;
+    DB::table('nautobot_doc_exceptions')->delete();
+
+    // Settings save without URL change clears h2 + stale
+    Cache::put($r3FleetKey, $r3SeedFleet, 300);
+    Cache::put($r3FleetKey.'.stale', $r3SeedFleet, 300);
+    $send('POST', '/plugin/nautobot/settings', ['Content-Type' => 'application/json'], (string) json_encode([
+        'url' => $nbUrl,
+        'token' => '',
+        'verify_ssl' => '1',
+    ]), $admin);
+    $r3SetCleared = Cache::get($r3FleetKey) === null && Cache::get($r3FleetKey.'.stale') === null;
+
+    Cache::put('nautobot.host_ver', 1, 300);
+    $setPluginSettings();
+    $check(
+        $r3FleetKey === 'nautobot.fleet.overview.h2'
+        && $r3HealthUnresolved === 3
+        && $r3WhCleared && $r3ExcCleared && $r3SetCleared,
+        'pr3r3-c: with host_ver=2, Health reads h2 fleet key and webhook/exception/settings all clear h2 + stale',
+        json_encode(['key' => $r3FleetKey, 'unresolved' => $r3HealthUnresolved, 'wh' => $r3WhCleared, 'exc' => $r3ExcCleared, 'set' => $r3SetCleared])
+    );
+
+    // Restore Http::fake for finally block.
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    $setPluginSettings();
 } finally {
     $nbExtraDevices = [];
     $nbDeviceByIdOverrides = [];

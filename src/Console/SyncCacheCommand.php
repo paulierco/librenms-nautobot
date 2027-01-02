@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\Nautobot\Console;
 
 use App\Models\Device;
 use Illuminate\Console\Command;
+use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\ApiMetricsStore;
 use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
@@ -28,8 +29,15 @@ final class SyncCacheCommand extends Command
 
     public function handle(NautobotClient $client, NautobotDataService $service): int
     {
+        if (! NautobotServiceProvider::isEnabledFresh()) {
+            $this->error('Nautobot plugin is disabled in LibreNMS. Skipping.');
+
+            return self::FAILURE;
+        }
+        $startedAt = gmdate('Y-m-d\TH:i:s\Z');
         if (! $client->isConfigured()) {
             $this->error('Nautobot is not configured.');
+            ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => 'Nautobot is not configured.']);
 
             return self::FAILURE;
         }
@@ -37,7 +45,9 @@ final class SyncCacheCommand extends Command
         $lock = SuppressionStateStore::acquireLock('sync-cache');
         if ($lock === null) {
             if (SuppressionStateStore::lastLockErrorKind() === 'io') {
-                $this->error(SuppressionStateStore::formatLockFailure('sync-cache', 0));
+                $err = SuppressionStateStore::formatLockFailure('sync-cache', 0);
+                $this->error($err);
+                ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
 
                 return self::FAILURE;
             }
@@ -51,32 +61,57 @@ final class SyncCacheCommand extends Command
             if ($singleId > 0) {
                 $dev = Device::query()->find($singleId);
                 if ($dev === null) {
-                    $this->error("LibreNMS device #{$singleId} not found.");
+                    $err = "LibreNMS device #{$singleId} not found.";
+                    $this->error($err);
+                    ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
 
                     return self::FAILURE;
                 }
                 $ctx = $service->forDevice($dev, true);
-                ApiMetricsStore::recordSync('device_cache', 1, empty($ctx['error']));
+                $ok = empty($ctx['error']);
+                ApiMetricsStore::recordSync('device_cache', 1, $ok);
+                ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
+                    'started_at' => $startedAt,
+                    'ok' => $ok,
+                    'counts' => ['warmed' => $ok ? 1 : 0, 'errors' => $ok ? 0 : 1],
+                    'error' => $ok ? '' : (string) $ctx['error'],
+                ]);
                 $this->info("Warmed cache for {$dev->hostname} (#{$singleId}): ".(! empty($ctx['found']) ? 'found' : 'unmatched'));
 
-                return self::SUCCESS;
+                return $ok ? self::SUCCESS : self::FAILURE;
             }
 
             $this->info('Warming Fleet Overview reconciliation snapshot...');
             $fleet = $service->fleetOverview(true);
             $fleetOk = empty($fleet['error']);
             if (! $fleetOk) {
+                $err = 'Fleet cache warm failed: '.($fleet['error'] ?? 'unknown error');
                 ApiMetricsStore::recordSync('fleet_cache', 0, false);
-                $this->error('Fleet cache warm failed: '.($fleet['error'] ?? 'unknown error'));
+                ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => $err]);
+                $this->error($err);
 
                 return self::FAILURE;
             }
-            $this->info('Fleet snapshot cached ('.count($fleet['devices'] ?? []).' Nautobot devices).');
+            $fleetCount = count($fleet['devices'] ?? []);
+            $this->info("Fleet snapshot cached ({$fleetCount} Nautobot devices).");
 
             if ((bool) $this->option('fleet-only')) {
-                ApiMetricsStore::recordSync('fleet_cache', count($fleet['devices'] ?? []), true);
+                ApiMetricsStore::recordSync('fleet_cache', $fleetCount, true);
+                ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
+                    'started_at' => $startedAt,
+                    'ok' => true,
+                    'counts' => ['fleet_devices' => $fleetCount],
+                ]);
 
                 return self::SUCCESS;
+            }
+
+            // Build shared dynamic group membership map outside the 15s per-device page budget.
+            $dgRes = $service->buildDynamicGroupsCache($client->baseUrl());
+            if ($dgRes['complete']) {
+                $this->info("Dynamic group cache refreshed ({$dgRes['groups']} group(s)).");
+            } else {
+                $this->warn('Dynamic group cache incomplete: '.($dgRes['error'] ?? 'unknown error'));
             }
 
             $limit = max(1, min(5000, (int) $this->option('limit')));
@@ -98,9 +133,18 @@ final class SyncCacheCommand extends Command
             }
 
             ApiMetricsStore::recordSync('full_cache', $warmed, $errors === 0);
+            ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
+                'started_at' => $startedAt,
+                'ok' => $errors === 0,
+                'counts' => ['warmed' => $warmed, 'errors' => $errors],
+                'error' => $errors > 0 ? "{$errors} device(s) failed to warm." : '',
+            ]);
             $this->info("Done. Warmed {$warmed} device(s), errors: {$errors}.");
 
             return self::SUCCESS;
+        } catch (\Throwable $e) {
+            ApiMetricsStore::recordTaskRun('nautobot:sync-cache', ['started_at' => $startedAt, 'ok' => false, 'error' => $e->getMessage()]);
+            throw $e;
         } finally {
             SuppressionStateStore::releaseLock($lock);
         }
