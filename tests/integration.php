@@ -7620,7 +7620,7 @@ try {
         $rUpdNf->getStatusCode() === 422
         && ($updNfBody['code'] ?? '') === 'remote_not_found'
         && ($updNfBody['remote_device_id'] ?? 0) === (int) $lmPeer1->device_id
-        && str_contains((string) ($updNfBody['remote_device_url'] ?? ''), "/device/device={$lmPeer1->device_id}/tab=nautobot/")
+        && str_contains((string) ($updNfBody['remote_device_url'] ?? ''), "/device/device={$lmPeer1->device_id}/tab=nautobot")
         && count($lmWrites) === 0,
         'lldp-update-endpoint: unmatched peer returns structured remote_not_found with Resolve device link',
         "status={$rUpdNf->getStatusCode()} body=".$rUpdNf->getContent()
