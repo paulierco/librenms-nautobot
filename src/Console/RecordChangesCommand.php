@@ -70,7 +70,7 @@ final class RecordChangesCommand extends Command
         }
 
         try {
-            $fleet = $service->fleetOverview(true);
+            $fleet = $service->fleetOverview(true, false);
 
             return $this->recordFleet($fleet, $dryRun, $startedAt);
         } catch (\Throwable $e) {

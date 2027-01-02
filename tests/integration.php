@@ -5647,6 +5647,391 @@ try {
         json_encode(['key' => $r3FleetKey, 'unresolved' => $r3HealthUnresolved, 'wh' => $r3WhCleared, 'exc' => $r3ExcCleared, 'set' => $r3SetCleared])
     );
 
+    // === PR 4 regression tests (page time limits & PR #3 follow-ups) ===
+    Cache::forget('nautobot.circuit_breaker');
+    Cache::put('nautobot.host_ver', 1, 300);
+
+    // Capture Cache::put TTLs via KeyWritten events for PR 4 assertions.
+    $p4CaptureTtl = false;
+    $p4WrittenTtls = [];
+    \Illuminate\Support\Facades\Event::listen(\Illuminate\Cache\Events\KeyWritten::class, function (\Illuminate\Cache\Events\KeyWritten $event) use (&$p4CaptureTtl, &$p4WrittenTtls): void {
+        if ($p4CaptureTtl) {
+            $p4WrittenTtls[$event->key] = $event->seconds;
+        }
+    });
+
+    // pr4-1a: fleetOverview() caps deadline at ~15s when unset, keeps earlier caller deadline, and restores previous deadline.
+    $p4FleetObserved = null;
+    $p4FleetClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-p4-fleet.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($p4FleetClient, &$p4FleetObserved) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/' && $p4FleetObserved === null) {
+            $p4FleetObserved = $p4FleetClient->getDeadline();
+
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $p4FleetSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4FleetClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4FleetClient));
+    $p4FleetClient->setDeadline(null);
+    $p4T0 = microtime(true);
+    $p4FleetSvc->fleetOverview(true);
+    $p4UnsetObs = $p4FleetObserved;
+    $p4UnsetRestored = $p4FleetClient->getDeadline();
+    $p4UnsetDelta = $p4UnsetObs !== null ? ($p4UnsetObs - $p4T0) : -1.0;
+
+    $p4FleetObserved = null;
+    $p4Early = microtime(true) + 3.0;
+    $p4FleetClient->setDeadline($p4Early);
+    $p4FleetSvc->fleetOverview(true);
+    $p4EarlyObs = $p4FleetObserved;
+    $p4EarlyRestored = $p4FleetClient->getDeadline();
+    $p4FleetClient->setDeadline(null);
+    $check(
+        $p4UnsetObs !== null && $p4UnsetDelta >= 10.0 && $p4UnsetDelta <= 16.0 && $p4UnsetRestored === null
+        && $p4EarlyObs !== null && abs($p4EarlyObs - $p4Early) < 0.05 && $p4EarlyRestored === $p4Early,
+        'pr4-1a: fleetOverview() caps deadline at 15s when unset, preserves earlier caller deadline, and restores deadline in finally',
+        json_encode(['unsetDelta' => round($p4UnsetDelta, 2), 'unsetRestored' => $p4UnsetRestored, 'earlyDiff' => $p4EarlyObs !== null ? round($p4EarlyObs - $p4Early, 4) : null, 'earlyRestoredMatch' => $p4EarlyRestored === $p4Early])
+    );
+
+    // pr4-1b: fleetOverview() partial / budget-hit result caches briefly (<=30s) and does not overwrite .stale.
+    $setPluginSettings(['cache_ttl' => 120]);
+    $p4FleetKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::fleetCacheKey();
+    $p4OrigFleetStale = ['connected' => true, 'marker' => 'keep-fleet-stale'];
+    Cache::forget($p4FleetKey);
+    Cache::put($p4FleetKey.'.stale', $p4OrigFleetStale, 600);
+    Cache::forget('nautobot.circuit_breaker');
+
+    $p4PartClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-p4-part.test', 'tok', true, 5, 2);
+    $p4ExpireMid = false;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($p4PartClient, &$p4ExpireMid, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            if ($p4ExpireMid) {
+                $p4PartClient->setDeadline(microtime(true) - 1.0);
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if (! $p4ExpireMid && $p === '/api/circuits/circuits/') {
+            return Http::response(['detail' => 'bad request'], 400);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $p4PartSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4PartClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4PartClient));
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4PartOut1 = $p4PartSvc->fleetOverview(true);
+    $p4CaptureTtl = false;
+    $p4Ttl1 = $p4WrittenTtls[$p4FleetKey] ?? null;
+    $p4StaleWrote1 = array_key_exists($p4FleetKey.'.stale', $p4WrittenTtls);
+    $p4StaleAfter1 = Cache::get($p4FleetKey.'.stale');
+
+    $p4ExpireMid = true;
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4PartOut2 = $p4PartSvc->fleetOverview(true);
+    $p4CaptureTtl = false;
+    $p4Ttl2 = $p4WrittenTtls[$p4FleetKey] ?? null;
+    $p4StaleWrote2 = array_key_exists($p4FleetKey.'.stale', $p4WrittenTtls);
+    $p4StaleAfter2 = Cache::get($p4FleetKey.'.stale');
+    $setPluginSettings();
+    $check(
+        ! empty($p4PartOut1['partial']) && ! $p4StaleWrote1 && ($p4StaleAfter1['marker'] ?? '') === 'keep-fleet-stale' && is_int($p4Ttl1) && $p4Ttl1 <= 30
+        && ! empty($p4PartOut2['partial']) && ! $p4StaleWrote2 && ($p4StaleAfter2['marker'] ?? '') === 'keep-fleet-stale' && is_int($p4Ttl2) && $p4Ttl2 <= 30,
+        'pr4-1b: partial and budget-hit fleetOverview() loads cache briefly (<=30s) and never overwrite .stale',
+        json_encode(['out1Partial' => $p4PartOut1['partial'] ?? null, 'ttl1' => $p4Ttl1, 'staleWrote1' => $p4StaleWrote1, 'out2Partial' => $p4PartOut2['partial'] ?? null, 'ttl2' => $p4Ttl2, 'staleWrote2' => $p4StaleWrote2])
+    );
+
+    // pr4-1c: nautobot:sync-cache --fleet-only remains uncapped (deadline stays null on HTTP calls).
+    $p4CliDeadlines = [];
+    $p4CliClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-p4-cli.test', 'tok', true, 10, 2);
+    $p4CliSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4CliClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4CliClient));
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($p4CliClient, &$p4CliDeadlines, $d1Uuid) {
+        $p4CliDeadlines[] = $p4CliClient->getDeadline();
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    Cache::forget('nautobot.circuit_breaker');
+    app()->instance(\LibreNMS\Plugins\Nautobot\Services\NautobotClient::class, $p4CliClient);
+    app()->instance(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, $p4CliSvc);
+    try {
+        $p4CliExit = Artisan::call('nautobot:sync-cache', ['--fleet-only' => true]);
+    } finally {
+        app()->forgetInstance(\LibreNMS\Plugins\Nautobot\Services\NautobotClient::class);
+        app()->forgetInstance(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class);
+    }
+    $p4CliNonNull = array_filter($p4CliDeadlines, static fn ($d): bool => $d !== null);
+    $check(
+        $p4CliExit === 0 && count($p4CliDeadlines) >= 2 && $p4CliNonNull === [],
+        'pr4-1c: nautobot:sync-cache --fleet-only remains uncapped (no 15s deadline)',
+        json_encode(['exit' => $p4CliExit, 'calls' => count($p4CliDeadlines), 'nonNull' => count($p4CliNonNull)])
+    );
+
+    // pr4-1d: overviewWidgetData() caps deadline at ~15s when unset, keeps earlier caller deadline, and restores deadline.
+    $p4WidgetObserved = null;
+    $p4WidgetClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-p4-widget.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function () use ($p4WidgetClient, &$p4WidgetObserved, $d1Uuid) {
+        if ($p4WidgetObserved === null) {
+            $p4WidgetObserved = $p4WidgetClient->getDeadline();
+        }
+
+        return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+    });
+    Cache::forget(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::deviceCacheKey($d1->device_id));
+    $p4WidgetSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4WidgetClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4WidgetClient));
+    $p4WidgetClient->setDeadline(null);
+    $p4WT0 = microtime(true);
+    $p4WidgetSvc->overviewWidgetData($d1);
+    $p4WUnsetObs = $p4WidgetObserved;
+    $p4WUnsetRestored = $p4WidgetClient->getDeadline();
+    $p4WUnsetDelta = $p4WUnsetObs !== null ? ($p4WUnsetObs - $p4WT0) : -1.0;
+
+    $p4WidgetObserved = null;
+    $p4WEarly = microtime(true) + 3.0;
+    $p4WidgetClient->setDeadline($p4WEarly);
+    $p4WidgetSvc->overviewWidgetData($d1);
+    $p4WEarlyObs = $p4WidgetObserved;
+    $p4WEarlyRestored = $p4WidgetClient->getDeadline();
+    $p4WidgetClient->setDeadline(null);
+    $check(
+        $p4WUnsetObs !== null && $p4WUnsetDelta >= 10.0 && $p4WUnsetDelta <= 16.0 && $p4WUnsetRestored === null
+        && $p4WEarlyObs !== null && abs($p4WEarlyObs - $p4WEarly) < 0.05 && $p4WEarlyRestored === $p4WEarly,
+        'pr4-1d: overviewWidgetData() caps deadline at 15s when unset, preserves earlier caller deadline, and restores deadline in finally',
+        json_encode(['unsetDelta' => round($p4WUnsetDelta, 2), 'unsetRestored' => $p4WUnsetRestored, 'earlyDiff' => $p4WEarlyObs !== null ? round($p4WEarlyObs - $p4WEarly, 4) : null, 'earlyRestoredMatch' => $p4WEarlyRestored === $p4WEarly])
+    );
+
+    // pr4-2: complete dynamic-group cache uses 24h (86400s) TTL, incomplete uses 300s, and complete map is preserved on failure.
+    $setPluginSettings(['cache_ttl' => 60]);
+    $p4DgUrl = 'https://nb-p4-dg.test';
+    $p4DgKey = 'nautobot.dynamic_groups.members.'.sha1($p4DgUrl);
+    Cache::forget($p4DgKey);
+    Cache::forget('nautobot.circuit_breaker');
+    $p4DgFailMember = true;
+    $p4DgClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($p4DgUrl, 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$p4DgFailMember, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/extras/dynamic-groups/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dg-p4-1', 'name' => 'P4Grp']]], 200);
+        }
+        if ($p === '/api/dcim/devices/' && str_contains($req->url(), 'dynamic_groups=')) {
+            if ($p4DgFailMember) {
+                return Http::response(['detail' => 'bad request'], 400);
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $p4DgSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4DgClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4DgClient));
+
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4DgInc = $p4DgSvc->buildDynamicGroupsCache($p4DgUrl);
+    $p4CaptureTtl = false;
+    $p4DgIncTtl = $p4WrittenTtls[$p4DgKey] ?? null;
+
+    $p4DgFailMember = false;
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4DgOk = $p4DgSvc->buildDynamicGroupsCache($p4DgUrl);
+    $p4CaptureTtl = false;
+    $p4DgOkTtl = $p4WrittenTtls[$p4DgKey] ?? null;
+
+    $p4DgFailMember = true;
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4DgInc2 = $p4DgSvc->buildDynamicGroupsCache($p4DgUrl);
+    $p4CaptureTtl = false;
+    $p4DgOverwrote = array_key_exists($p4DgKey, $p4WrittenTtls);
+    $p4DgCachedAfter = Cache::get($p4DgKey);
+    $check(
+        $p4DgInc['complete'] === false && $p4DgIncTtl === 300
+        && $p4DgOk['complete'] === true && $p4DgOkTtl === 86400
+        && $p4DgInc2['complete'] === false && ! $p4DgOverwrote && ! empty($p4DgCachedAfter['complete']),
+        'pr4-2: buildDynamicGroupsCache() caches complete map for 86400s (24h), incomplete for 300s (5m), and preserves complete map on failure',
+        json_encode(['incTtl' => $p4DgIncTtl, 'okTtl' => $p4DgOkTtl, 'overwrote' => $p4DgOverwrote, 'cachedComplete' => $p4DgCachedAfter['complete'] ?? null])
+    );
+
+    // pr4-4: nautobot:sync-cache with incomplete/failed dynamic-group build records ok=false with error in nautobot_task_runs.
+    DB::table('nautobot_task_runs')->where('task', 'nautobot:sync-cache')->delete();
+    $p4SyncUrl = 'https://nb-p4-sync.test';
+    Cache::forget('nautobot.dynamic_groups.members.'.sha1($p4SyncUrl));
+    Cache::forget('nautobot.circuit_breaker');
+    $p4SyncClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($p4SyncUrl, 'tok', true, 5, 2);
+    $p4SyncSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4SyncClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4SyncClient));
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+        if ($p === '/api/extras/dynamic-groups/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'dg-sync-fail', 'name' => 'SyncFail']]], 200);
+        }
+        if ($p === '/api/dcim/devices/' && str_contains($req->url(), 'dynamic_groups=')) {
+            return Http::response(['detail' => 'bad request'], 400);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    app()->instance(\LibreNMS\Plugins\Nautobot\Services\NautobotClient::class, $p4SyncClient);
+    app()->instance(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class, $p4SyncSvc);
+    try {
+        $p4SyncExit = Artisan::call('nautobot:sync-cache', ['--limit' => 1]);
+    } finally {
+        app()->forgetInstance(\LibreNMS\Plugins\Nautobot\Services\NautobotClient::class);
+        app()->forgetInstance(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class);
+    }
+    $p4SyncRow = DB::table('nautobot_task_runs')->where('task', 'nautobot:sync-cache')->first();
+    $p4SyncCounts = $p4SyncRow !== null ? json_decode((string) ($p4SyncRow->counts_json ?? '{}'), true) : [];
+    $check(
+        $p4SyncExit === 0
+        && $p4SyncRow !== null
+        && (int) $p4SyncRow->ok === 0
+        && (int) ($p4SyncCounts['errors'] ?? -1) === 0
+        && str_contains((string) $p4SyncRow->error, 'Dynamic group cache incomplete'),
+        'pr4-4: nautobot:sync-cache records ok=false and error message in nautobot_task_runs when dynamic-group build is incomplete',
+        json_encode(['exit' => $p4SyncExit, 'ok' => $p4SyncRow->ok ?? null, 'counts' => $p4SyncCounts, 'error' => $p4SyncRow->error ?? null])
+    );
+
+    // pr4-b1a: Fixed pagination cap (truncated=true, error=null) keeps normal TTL, writes .stale, and keeps truncatedDatasets banner.
+    $setPluginSettings(['cache_ttl' => 120]);
+    $p4B1FleetKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::fleetCacheKey();
+    Cache::forget($p4B1FleetKey);
+    Cache::put($p4B1FleetKey.'.stale', ['connected' => true, 'marker' => 'old-stale'], 600);
+    Cache::forget('nautobot.circuit_breaker');
+    $p4B1aUrl = 'https://nb-p4-b1a.test';
+    $p4B1aClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($p4B1aUrl, 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/circuits/circuits/') {
+            return Http::response(['count' => 6000, 'next' => null, 'results' => [['id' => 'ckt-b1a', 'cid' => 'CID-B1A', 'status' => ['name' => 'Active']]]], 200);
+        }
+        if ($p === '/api/circuits/circuit-terminations/') {
+            return Http::response(['count' => 3000, 'next' => null, 'results' => [['id' => 'ct-b1a', 'circuit' => ['id' => 'ckt-b1a'], 'term_side' => 'A', 'location' => ['name' => 'HQ']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $p4B1aSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4B1aClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4B1aClient));
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4B1aOut = $p4B1aSvc->fleetOverview(true);
+    $p4CaptureTtl = false;
+    $p4B1aTtl = $p4WrittenTtls[$p4B1FleetKey] ?? null;
+    $p4B1aStaleWrote = array_key_exists($p4B1FleetKey.'.stale', $p4WrittenTtls);
+    $p4B1aStaleAfter = Cache::get($p4B1FleetKey.'.stale');
+    $check(
+        empty($p4B1aOut['partial'])
+        && ! empty($p4B1aOut['truncatedDatasets'])
+        && $p4B1aTtl === 120
+        && $p4B1aStaleWrote
+        && is_array($p4B1aStaleAfter)
+        && ($p4B1aStaleAfter['marker'] ?? '') !== 'old-stale',
+        'pr4-b1a: fixed pagination cap (truncated=true, error=null) keeps normal TTL, writes .stale, and preserves truncatedDatasets',
+        json_encode(['partial' => $p4B1aOut['partial'] ?? null, 'truncatedDatasets' => $p4B1aOut['truncatedDatasets'] ?? null, 'ttl' => $p4B1aTtl, 'staleWrote' => $p4B1aStaleWrote])
+    );
+
+    // pr4-b1b: Mid-pagination HTTP 500 and rejected next URL on circuit-terminations mark partial=true, cache <=30s, and preserve .stale.
+    Cache::forget($p4B1FleetKey);
+    Cache::put($p4B1FleetKey.'.stale', ['connected' => true, 'marker' => 'keep-b1b-stale'], 600);
+    Cache::forget('nautobot.circuit_breaker');
+    $p4B1bUrl = 'https://nb-p4-b1b.test';
+    $p4B1bClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($p4B1bUrl, 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($p4B1bUrl, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/circuits/circuits/') {
+            if (str_contains($req->url(), 'offset=1')) {
+                return Http::response(['detail' => 'mid-page boom'], 500);
+            }
+
+            return Http::response(['count' => 2, 'next' => $p4B1bUrl.'/api/circuits/circuits/?offset=1', 'results' => [['id' => 'ckt-b1b-1', 'cid' => 'CID-B1B-1', 'status' => ['name' => 'Active']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $p4B1bSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4B1bClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4B1bClient));
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4B1bOut1 = $p4B1bSvc->fleetOverview(true);
+    $p4CaptureTtl = false;
+    $p4B1bTtl1 = $p4WrittenTtls[$p4B1FleetKey] ?? null;
+    $p4B1bStaleWrote1 = array_key_exists($p4B1FleetKey.'.stale', $p4WrittenTtls);
+    $p4B1bStaleAfter1 = Cache::get($p4B1FleetKey.'.stale');
+
+    Cache::forget('nautobot.circuit_breaker');
+    $p4B1cUrl = 'https://nb-p4-b1c.test';
+    $p4B1cClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($p4B1cUrl, 'tok', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($p4B1cUrl, $d1Uuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/status/') {
+            return Http::response(['nautobot-version' => '3.0.0'], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/circuits/circuits/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'ckt-b1c-1', 'cid' => 'CID-B1C-1', 'status' => ['name' => 'Active']]]], 200);
+        }
+        if ($p === '/api/circuits/circuit-terminations/') {
+            return Http::response(['count' => 2, 'next' => $p4B1cUrl.'/api/circuits/../other/?offset=1', 'results' => [['id' => 'ct-b1c-1', 'circuit' => ['id' => 'ckt-b1c-1'], 'term_side' => 'A', 'location' => ['name' => 'HQ']]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $p4B1cSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4B1cClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4B1cClient));
+    $p4WrittenTtls = [];
+    $p4CaptureTtl = true;
+    $p4B1bOut2 = $p4B1cSvc->fleetOverview(true);
+    $p4CaptureTtl = false;
+    $p4B1bTtl2 = $p4WrittenTtls[$p4B1FleetKey] ?? null;
+    $p4B1bStaleWrote2 = array_key_exists($p4B1FleetKey.'.stale', $p4WrittenTtls);
+    $p4B1bStaleAfter2 = Cache::get($p4B1FleetKey.'.stale');
+    $setPluginSettings();
+    $check(
+        ! empty($p4B1bOut1['partial']) && is_int($p4B1bTtl1) && $p4B1bTtl1 <= 30 && ! $p4B1bStaleWrote1 && ($p4B1bStaleAfter1['marker'] ?? '') === 'keep-b1b-stale'
+        && ! empty($p4B1bOut2['partial']) && is_int($p4B1bTtl2) && $p4B1bTtl2 <= 30 && ! $p4B1bStaleWrote2 && ($p4B1bStaleAfter2['marker'] ?? '') === 'keep-b1b-stale',
+        'pr4-b1b: mid-pagination HTTP 500 and rejected next URL on circuit-terminations mark partial=true, cache <=30s, and preserve .stale',
+        json_encode(['out1Partial' => $p4B1bOut1['partial'] ?? null, 'ttl1' => $p4B1bTtl1, 'staleWrote1' => $p4B1bStaleWrote1, 'out2Partial' => $p4B1bOut2['partial'] ?? null, 'ttl2' => $p4B1bTtl2, 'staleWrote2' => $p4B1bStaleWrote2])
+    );
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();

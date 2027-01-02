@@ -17,6 +17,9 @@ use Throwable;
  */
 final class NautobotDataService
 {
+    public const DYNAMIC_GROUPS_COMPLETE_TTL = 86400;
+    public const DYNAMIC_GROUPS_INCOMPLETE_TTL = 300;
+
     /** @var array<string, string> */
     private array $deviceNameCache = [];
 
@@ -150,7 +153,14 @@ final class NautobotDataService
             }
         }
 
-        $match = $this->matcher->find($lnmsDevice);
+        $prevDeadline = $this->client->getDeadline();
+        $deadline = microtime(true) + 15.0;
+        $this->client->setDeadline($prevDeadline !== null ? min($prevDeadline, $deadline) : $deadline);
+        try {
+            $match = $this->matcher->find($lnmsDevice);
+        } finally {
+            $this->client->setDeadline($prevDeadline);
+        }
         if (! empty($match['error']) || ! is_array($match['device'] ?? null)) {
             return [
                 'found' => false,
@@ -1619,7 +1629,7 @@ final class NautobotDataService
      *
      * @return array<string, mixed>
      */
-    public function fleetOverview(bool $refresh = false): array
+    public function fleetOverview(bool $refresh = false, bool $enforcePageBudget = true): array
     {
         if (! $this->client->isConfigured()) {
             return ['configured' => false, 'error' => null];
@@ -1639,7 +1649,18 @@ final class NautobotDataService
             }
         }
 
-        $data = $this->loadFleetUncached();
+        $prevDeadline = $this->client->getDeadline();
+        if ($enforcePageBudget) {
+            $deadline = microtime(true) + 15.0;
+            $this->client->setDeadline($prevDeadline !== null ? min($prevDeadline, $deadline) : $deadline);
+        }
+        try {
+            $data = $this->loadFleetUncached();
+        } finally {
+            if ($enforcePageBudget) {
+                $this->client->setDeadline($prevDeadline);
+            }
+        }
         if (empty($data['connected']) && class_exists(Cache::class)) {
             try {
                 $stale = Cache::get($staleKey);
@@ -1655,10 +1676,12 @@ final class NautobotDataService
             return $data;
         }
 
+        $isPartial = ! empty($data['partial']);
         if ($ttl > 0 && class_exists(Cache::class)) {
             try {
-                Cache::put($cacheKey, $data, $ttl);
-                if (! empty($data['connected'])) {
+                $storeTtl = $isPartial ? min($ttl, 30) : $ttl;
+                Cache::put($cacheKey, $data, $storeTtl);
+                if (! empty($data['connected']) && ! $isPartial) {
                     Cache::put($staleKey, $data, max(3600, $ttl * 10));
                 }
             } catch (Throwable) {
@@ -2844,11 +2867,11 @@ GQL;
         if (class_exists(Cache::class)) {
             try {
                 if ($complete) {
-                    $ttl = max(3600, (int) SettingsStore::get('cache_ttl', 60) * 10);
+                    $ttl = max(self::DYNAMIC_GROUPS_COMPLETE_TTL, (int) SettingsStore::get('cache_ttl', 60) * 10);
                     Cache::put($cacheKey, $payload, $ttl);
                 } elseif (! is_array($existing) || empty($existing['complete'])) {
                     // Never overwrite a complete cached map with an incomplete one; cache incomplete briefly so callers stop retrying.
-                    Cache::put($cacheKey, $payload, 300);
+                    Cache::put($cacheKey, $payload, self::DYNAMIC_GROUPS_INCOMPLETE_TTL);
                 }
             } catch (Throwable) {
             }
@@ -8345,7 +8368,8 @@ GQL;
             'complianceReason' => $gcReason,
         ]);
 
-        $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl(), $circuitImpacts['items']);
+        $termsFailed = false;
+        $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl(), $circuitImpacts['items'], $termsFailed);
         $resilienceAudit = self::buildFleetResilienceAudit($circuitHealth, $lnmsDevices);
         $validatedSwRes = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/', array_merge(['depth' => 1, 'limit' => 250], $m2m), 10, 2500);
         $firmwareCampaign = self::buildFirmwareCampaign(
@@ -8415,9 +8439,34 @@ GQL;
         );
         $cveExposure = $cveExposureMeta['findings'];
 
+        $remainingBudget = $this->client->remainingBudgetSeconds();
+        $partial = ($remainingBudget !== null && $remainingBudget <= 0.1) || $termsFailed;
+        if (! $partial) {
+            // Only interrupted pagination (error !== null) or failed requests mark a load partial;
+            // fixed pagination caps (truncated=true, error=null, state='ok') remain cacheable and stay in truncatedDatasets.
+            foreach ([
+                $devicesRes,
+                $circuitsRes,
+                $gcAll,
+                $hwNotices,
+                $cvesRes,
+                $maintenances,
+                $circuitImpacts,
+                $locRes,
+                $caRes,
+                $validatedSwRes,
+            ] as $dsRes) {
+                if (($dsRes['state'] ?? 'ok') === 'failed' || (! empty($dsRes['truncated']) && ! empty($dsRes['error']))) {
+                    $partial = true;
+                    break;
+                }
+            }
+        }
+
         return [
             'configured' => true,
             'connected' => true,
+            'partial' => $partial,
             'error' => null,
             'baseUrl' => $this->client->baseUrl(),
             'version' => $nbVersion,
@@ -8486,7 +8535,7 @@ GQL;
      * @param list<array<string, mixed>> $circuitImpacts
      * @return list<array<string, mixed>>
      */
-    private function buildFleetCircuitHealth(array $circuits, array $maintenances, array $lnmsDevices, string $baseUrl, array $circuitImpacts = []): array
+    private function buildFleetCircuitHealth(array $circuits, array $maintenances, array $lnmsDevices, string $baseUrl, array $circuitImpacts = [], bool &$termsFailed = false): array
     {
         if ($circuits === []) {
             return [];
@@ -8496,6 +8545,9 @@ GQL;
         $termsByCircuit = [];
         $tRes = $this->client->listAll('/api/circuits/circuit-terminations/', ['depth' => 1, 'limit' => 250], 10, 2500);
         if ($tRes['available']) {
+            if (($tRes['state'] ?? 'ok') === 'failed' || (! empty($tRes['truncated']) && ! empty($tRes['error']))) {
+                $termsFailed = true;
+            }
             foreach ($tRes['items'] as $t) {
                 $cid = (string) ($t['circuit']['id'] ?? '');
                 if ($cid === '') {
@@ -8510,6 +8562,8 @@ GQL;
                     'port_name' => trim((string) ($ep['name'] ?? '')),
                 ];
             }
+        } elseif (($tRes['state'] ?? 'ok') === 'failed') {
+            $termsFailed = true;
         }
 
         // Count active circuits per site for WAN redundancy detection.

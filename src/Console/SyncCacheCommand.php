@@ -82,7 +82,7 @@ final class SyncCacheCommand extends Command
             }
 
             $this->info('Warming Fleet Overview reconciliation snapshot...');
-            $fleet = $service->fleetOverview(true);
+            $fleet = $service->fleetOverview(true, false);
             $fleetOk = empty($fleet['error']);
             if (! $fleetOk) {
                 $err = 'Fleet cache warm failed: '.($fleet['error'] ?? 'unknown error');
@@ -108,10 +108,14 @@ final class SyncCacheCommand extends Command
 
             // Build shared dynamic group membership map outside the 15s per-device page budget.
             $dgRes = $service->buildDynamicGroupsCache($client->baseUrl());
-            if ($dgRes['complete']) {
+            $dgOk = ! empty($dgRes['ok']) && ! empty($dgRes['complete']);
+            $dgErr = '';
+            if ($dgOk) {
                 $this->info("Dynamic group cache refreshed ({$dgRes['groups']} group(s)).");
             } else {
-                $this->warn('Dynamic group cache incomplete: '.($dgRes['error'] ?? 'unknown error'));
+                $dgDetail = trim((string) ($dgRes['error'] ?? ''));
+                $dgErr = 'Dynamic group cache incomplete: '.($dgDetail !== '' ? $dgDetail : 'unknown error');
+                $this->warn($dgErr);
             }
 
             $limit = max(1, min(5000, (int) $this->option('limit')));
@@ -132,12 +136,21 @@ final class SyncCacheCommand extends Command
                 }
             }
 
-            ApiMetricsStore::recordSync('full_cache', $warmed, $errors === 0);
+            $runErrors = [];
+            if ($dgErr !== '') {
+                $runErrors[] = $dgErr;
+            }
+            if ($errors > 0) {
+                $runErrors[] = "{$errors} device(s) failed to warm.";
+            }
+            $allOk = $runErrors === [];
+
+            ApiMetricsStore::recordSync('full_cache', $warmed, $allOk);
             ApiMetricsStore::recordTaskRun('nautobot:sync-cache', [
                 'started_at' => $startedAt,
-                'ok' => $errors === 0,
+                'ok' => $allOk,
                 'counts' => ['warmed' => $warmed, 'errors' => $errors],
-                'error' => $errors > 0 ? "{$errors} device(s) failed to warm." : '',
+                'error' => implode(' ', $runErrors),
             ]);
             $this->info("Done. Warmed {$warmed} device(s), errors: {$errors}.");
 

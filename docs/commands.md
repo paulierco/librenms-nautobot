@@ -87,6 +87,12 @@ This only helps if the data stays cached until the next run. If you run it every
 
 It loads 250 devices by default. Raise this with `--limit`.
 
+Options:
+
+- `--fleet-only` only refreshes the Fleet Overview cache. It does **not** rebuild the dynamic-group map.
+- `--device=<id>` only refreshes a single LibreNMS device cache. It does **not** rebuild the dynamic-group map.
+- Run the full `php artisan nautobot:sync-cache` command (without `--fleet-only` or `--device`) to rebuild the shared dynamic-group map (cached for 24 hours when complete).
+
 ## Example schedule
 
 Save as `/etc/cron.d/librenms-nautobot` and remove what you do not need:
