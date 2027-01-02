@@ -3037,10 +3037,22 @@ ok(defined(NautobotDataService::class.'::DYNAMIC_GROUPS_COMPLETE_TTL')
     'pr4-2: dynamic-group cache TTL constants are 86400s (24h) complete and 300s (5m) incomplete');
 
 $pr4CommandsDoc = (string) file_get_contents(__DIR__.'/../docs/commands.md');
-ok(str_contains($pr4CommandsDoc, '--fleet-only')
-    && str_contains($pr4CommandsDoc, '--device')
-    && stripos($pr4CommandsDoc, 'dynamic-group map') !== false
+$pr4CommandsPlain = str_replace('**', '', $pr4CommandsDoc);
+ok(preg_match('/--fleet-only[^\n]*(?:does not|do not)\s+rebuild\s+the\s+dynamic-group\s+map/i', $pr4CommandsPlain) === 1
+    && preg_match('/--device[^\n]*(?:does not|do not)\s+rebuild\s+the\s+dynamic-group\s+map/i', $pr4CommandsPlain) === 1
     && str_contains($pr4CommandsDoc, 'php artisan nautobot:sync-cache'),
-    'pr4-3: docs/commands.md documents that --fleet-only and --device do not rebuild the dynamic-group map');
+    'pr4-3: docs/commands.md explicitly documents that --fleet-only and --device do not rebuild the dynamic-group map');
+
+// PR 5 unit tests: overview blade distinguishes pagination caps, time limits, dataset errors, and stale partial refresh.
+$pr5OverviewBlade = (string) file_get_contents(__DIR__.'/../resources/views/overview/index.blade.php');
+ok(str_contains($pr5OverviewBlade, "\$fleet['truncatedDatasets']")
+    && str_contains($pr5OverviewBlade, 'pagination cap reached')
+    && str_contains($pr5OverviewBlade, "\$fleet['timedOut']")
+    && str_contains($pr5OverviewBlade, 'time limit reached')
+    && str_contains($pr5OverviewBlade, "\$fleet['partialReasons']")
+    && str_contains($pr5OverviewBlade, 'dataset errors')
+    && str_contains($pr5OverviewBlade, "\$fleet['stale_partial']")
+    && str_contains($pr5OverviewBlade, 'live refresh incomplete'),
+    'pr5-ui: overview/index.blade.php renders distinct notices for pagination caps, time limits, dataset errors, and stale partial refreshes');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";
