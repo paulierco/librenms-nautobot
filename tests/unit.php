@@ -3088,4 +3088,110 @@ ok(str_contains($configDoc, '`NAUTOBOT_TOKEN`')
     && str_contains($configDoc, '`admin` (default), `global_read`, or `all_viewers`'),
     'token-docs: docs/configuration.md documents NAUTOBOT_TOKEN required, NAUTOBOT_WRITE_TOKEN optional, and NAUTOBOT_CONFIG_TEXT_ACCESS global_read option');
 
+// LLDP "+ Document in Nautobot" & "Document Selected" inline feedback + XSS safety tests.
+$nbStylesSrc = (string) file_get_contents(__DIR__.'/../resources/views/partials/_styles.blade.php');
+$lldpDocStart = strpos($devScripts, "const docBtn = e.target.closest ? e.target.closest('[data-nb-lldp-doc]')");
+$lldpDocBlock = $lldpDocStart !== false ? substr($devScripts, $lldpDocStart, 1800) : '';
+$lldpBulkStart = strpos($devScripts, "document.getElementById('nb-lldp-bulk-btn')?.addEventListener('click'");
+$lldpBulkBlock = $lldpBulkStart !== false ? substr($devScripts, $lldpBulkStart, 2400) : '';
+ok(str_contains($devBlade, 'id="nb-lldp-bulk-msg"')
+    && str_contains($devBlade, 'aria-live="polite"')
+    && str_contains($nbStylesSrc, '.nb-lldp-feedback-row')
+    && str_contains($nbStylesSrc, '.nb-lldp-inline-msg')
+    && $lldpDocBlock !== ''
+    && str_contains($lldpDocBlock, 'clearLldpFeedback')
+    && str_contains($lldpDocBlock, 'Creating…')
+    && str_contains($lldpDocBlock, 'showLldpRowFeedback')
+    && str_contains($lldpDocBlock, 'parseJsonSafe')
+    && ! str_contains($lldpDocBlock, 'innerHTML')
+    && $lldpBulkBlock !== ''
+    && str_contains($lldpBulkBlock, 'clearLldpFeedback')
+    && str_contains($lldpBulkBlock, 'Documenting…')
+    && str_contains($lldpBulkBlock, 'data.errors')
+    && str_contains($lldpBulkBlock, 'data.failed')
+    && str_contains($lldpBulkBlock, 'parseJsonSafe')
+    && ! str_contains($lldpBulkBlock, 'innerHTML'),
+    'lldp-feedback: single-row and bulk LLDP document handlers show safe inline feedback (no innerHTML), busy states, stale-error cleanup, and partial bulk failures');
+
+// IP-based LLDP remote neighbor resolution in createCableFromLldp (unambiguous match, ambiguous fail-closed, API error, not found).
+$mockIpLldpClient = new class('https://nb.example.com', 'tok') extends NautobotClient {
+    public array $posts = [];
+    public string $ipMode = 'unique';
+    public function listEndpoint(string $path, array $query = []): array {
+        if ($path === '/api/dcim/devices/') {
+            $name = (string) ($query['name'] ?? '');
+            if ($name === 'sw-local.example.com' || $name === 'sw-local') {
+                return ['available' => true, 'items' => [[
+                    'id' => 'loc-ip-uuid', 'name' => 'sw-local', 'serial' => 'SN-LOC-IP',
+                    'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                ]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            $ipId = (string) ($query['ip_addresses'] ?? '');
+            if ($ipId === 'ip-obj-43') {
+                if ($this->ipMode === 'unique') {
+                    return ['available' => true, 'items' => [[
+                        'id' => 'rem-ip-uuid', 'name' => 'sw-ip-peer', 'serial' => 'SN-REM-IP',
+                        'primary_ip4' => ['address' => '192.168.4.3/24'],
+                        'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                    ]], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+                }
+                if ($this->ipMode === 'ambiguous') {
+                    return ['available' => true, 'items' => [
+                        ['id' => 'rem-dup-1', 'name' => 'sw-dup-1', 'primary_ip4' => ['address' => '192.168.4.3/24'], 'status' => ['name' => 'Active']],
+                        ['id' => 'rem-dup-2', 'name' => 'sw-dup-2', 'primary_ip4' => ['address' => '192.168.4.3/24'], 'status' => ['name' => 'Active']],
+                    ], 'count' => 2, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+                }
+            }
+        }
+        if ($path === '/api/ipam/ip-addresses/') {
+            if ($this->ipMode === 'api_error') {
+                return ['available' => false, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => 'Nautobot HTTP 500', 'error_type' => 'connection_failed'];
+            }
+            if ($this->ipMode === 'not_found') {
+                return ['available' => true, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ((string) ($query['address'] ?? '') === '192.168.4.3') {
+                return ['available' => true, 'items' => [['id' => 'ip-obj-43', 'address' => '192.168.4.3/24']], 'count' => 1, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+        }
+        return ['available' => true, 'items' => [], 'count' => 0, 'next' => null, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+    }
+    public function listAll(string $path, array $query = [], int $maxPages = 50, int $maxItems = 10000): array {
+        if ($path === '/api/dcim/interfaces/') {
+            $dev = (string) ($query['device'] ?? $query['device_id'] ?? '');
+            if ($dev === 'loc-ip-uuid') {
+                return ['available' => true, 'items' => [['id' => 'if-loc-211', 'name' => '2/1/11', 'cable' => null]], 'count' => 1, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+            if ($dev === 'rem-ip-uuid') {
+                return ['available' => true, 'items' => [['id' => 'if-rem-119', 'name' => '1/1/9', 'cable' => null]], 'count' => 1, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+            }
+        }
+        return ['available' => true, 'items' => [], 'count' => 0, 'pages' => 1, 'truncated' => false, 'error' => null, 'error_type' => 'none'];
+    }
+    public function post(string $path, array $payload = [], bool $useWriteToken = true): array {
+        $this->posts[] = ['path' => $path, 'payload' => $payload];
+        return ['ok' => true, 'status' => 201, 'data' => ['id' => 'cab-ip-1'], 'error' => null];
+    }
+};
+$ipLldpSvc = new NautobotDataService($mockIpLldpClient, new DeviceMatcher($mockIpLldpClient));
+$lnmsLocalIp = (object) ['device_id' => 10, 'hostname' => 'sw-local.example.com', 'sysName' => 'sw-local', 'serial' => 'SN-LOC-IP', 'ip' => ''];
+
+$mockIpLldpClient->ipMode = 'unique';
+$rIpOk = $ipLldpSvc->createCableFromLldp($lnmsLocalIp, '2/1/11', '192.168.4.3', '1/1/9', 'LLDP', 'Planned');
+
+$mockIpLldpClient->ipMode = 'ambiguous';
+$rIpAmb = $ipLldpSvc->createCableFromLldp($lnmsLocalIp, '2/1/11', '192.168.4.3', '1/1/9', 'LLDP', 'Planned');
+
+$mockIpLldpClient->ipMode = 'api_error';
+$rIpErr = $ipLldpSvc->createCableFromLldp($lnmsLocalIp, '2/1/11', '192.168.4.3', '1/1/9', 'LLDP', 'Planned');
+
+$mockIpLldpClient->ipMode = 'not_found';
+$rIpMiss = $ipLldpSvc->createCableFromLldp($lnmsLocalIp, '2/1/11', '192.168.4.3', '1/1/9', 'LLDP', 'Planned');
+
+ok($rIpOk['ok'] === true && count($mockIpLldpClient->posts) === 1
+    && $rIpAmb['ok'] === false && str_contains(strtolower($rIpAmb['message']), 'ambiguous')
+    && $rIpErr['ok'] === false && str_contains($rIpErr['message'], 'HTTP 500')
+    && $rIpMiss['ok'] === false && str_contains($rIpMiss['message'], "Remote device '192.168.4.3' not found in Nautobot."),
+    'lldp-ip-lookup: createCableFromLldp resolves unambiguous primary IP, fails closed with clear errors for ambiguous/API-error/not-found IP neighbors');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

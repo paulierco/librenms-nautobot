@@ -2817,6 +2817,70 @@ try {
     $nbInterfacesByDevice = [];
 
     // -----------------------------------------------------------------
+    // IP-based LLDP remote neighbor resolves pinned LibreNMS device and fails closed when ambiguous
+    // -----------------------------------------------------------------
+    $dIpPeer = new Device();
+    $dIpPeer->hostname = '192.168.4.3';
+    $dIpPeer->sysName = 'sw-ip-peer';
+    $dIpPeer->os = 'aos';
+    $dIpPeer->serial = 'SN-B1';
+    $dIpPeer->hardware = 'OS6860N';
+    $dIpPeer->version = '8.10.93.R03';
+    $dIpPeer->ip = '192.168.4.3';
+    $dIpPeer->status = 1;
+    $dIpPeer->status_reason = '';
+    $dIpPeer->disabled = 0;
+    $dIpPeer->disable_notify = 1;
+    $dIpPeer->last_discovered = '2026-12-28 06:00:00';
+    $dIpPeer->save();
+
+    // Pin dIpPeer to d2Uuid (whose primary_ip4 is NOT 192.168.4.3 — proves LibreNMS device record is resolved!)
+    SettingsStore::setDeviceBinding($dIpPeer->device_id, $d2Uuid);
+    $nbInterfacesByDevice = [
+        $d1Uuid => [200, ['count' => 1, 'next' => null, 'results' => [['id' => $d1IfUuid, 'name' => '1/1/1', 'cable' => null]]]],
+        $d2Uuid => [200, ['count' => 1, 'next' => null, 'results' => [['id' => $d2IfUuid, 'name' => 'GigabitEthernet1/0/1', 'cable' => null]]]],
+    ];
+    $writes = [];
+    $rLldpIpPinned = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '1/1/1', 'remote_device' => '192.168.4.3', 'remote_port' => 'GigabitEthernet1/0/1',
+    ]), $admin);
+    $ipCablePosts = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'POST' && $w['path'] === '/api/dcim/cables/'));
+
+    // Second LibreNMS device with the same hostname IP must fail closed as ambiguous!
+    $dIpPeer2 = new Device();
+    $dIpPeer2->hostname = 'sw-ip-peer-dup.example.com';
+    $dIpPeer2->sysName = 'sw-ip-peer-dup';
+    $dIpPeer2->os = 'aos';
+    $dIpPeer2->serial = 'SN-DUP';
+    $dIpPeer2->hardware = 'OS6860N';
+    $dIpPeer2->version = '8.10.93.R03';
+    $dIpPeer2->ip = '192.168.4.3';
+    $dIpPeer2->status = 1;
+    $dIpPeer2->status_reason = '';
+    $dIpPeer2->disabled = 0;
+    $dIpPeer2->disable_notify = 1;
+    $dIpPeer2->last_discovered = '2026-12-28 06:00:00';
+    $dIpPeer2->save();
+    DB::table('devices')->where('device_id', $dIpPeer->device_id)->update(['hostname' => 'sw-ip-peer-1.example.com']);
+    SettingsStore::clearDeviceBinding($dIpPeer->device_id);
+    $writes = [];
+    $rLldpIpAmb = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '1/1/1', 'remote_device' => '192.168.4.3', 'remote_port' => 'GigabitEthernet1/0/1',
+    ]), $admin);
+    $ipAmbPosts = array_values(array_filter($writes, static fn (array $w): bool => $w['method'] === 'POST' && $w['path'] === '/api/dcim/cables/'));
+
+    $check(
+        $rLldpIpPinned->getStatusCode() === 200 && count($ipCablePosts) === 1
+        && $rLldpIpAmb->getStatusCode() === 422 && str_contains(strtolower((string) $rLldpIpAmb->getContent()), 'multiple librenms devices')
+        && count($ipAmbPosts) === 0,
+        'lldp-ip-lookup: resolves pinned LibreNMS device for IP neighbor and fails closed when multiple LibreNMS devices share the IP',
+        "pinned={$rLldpIpPinned->getStatusCode()} posts=".count($ipCablePosts)." amb={$rLldpIpAmb->getStatusCode()} ambPosts=".count($ipAmbPosts)." body=".$rLldpIpAmb->getContent()
+    );
+    SettingsStore::clearDeviceBinding($dIpPeer->device_id);
+    DB::table('devices')->whereIn('device_id', [$dIpPeer->device_id, $dIpPeer2->device_id])->delete();
+    $nbInterfacesByDevice = [];
+
+    // -----------------------------------------------------------------
     // 1.8: Status, custom fields and context writes record old `before` values;
     //      multibyte 'ț' audit entry is persisted; failed audit adds audit_saved=false
     // -----------------------------------------------------------------

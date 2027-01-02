@@ -146,6 +146,18 @@ a.nb-action-card:hover { background:var(--nb-hover); color:var(--nb-ink); text-d
 .nb-vt-meta-lbl { font-weight:700; color:var(--nb-accent); }
 .nb-diff { margin:6px 0 0; padding:8px 10px; border:0; border-radius:5px; background:#11161d; color:#e5ecf4; font-size:11px; max-height:240px; overflow:auto; white-space:pre-wrap; }
 .nb-trace-box { margin-top:8px; padding:10px 12px; border:1px solid var(--nb-border); border-radius:var(--nb-radius-sm); background:var(--nb-stripe); font-size:12px; }
+.nb-lldp-inline-msg { margin:6px 0 8px; padding:7px 10px; border-radius:var(--nb-radius-sm); border-left:3px solid var(--nb-info); background:var(--nb-info-bg); font-size:12px; color:var(--nb-ink); white-space:normal; word-break:break-word; }
+.nb-lldp-inline-msg.is-ok { border-left-color:var(--nb-ok); background:var(--nb-ok-bg); }
+.nb-lldp-inline-msg.is-warn { border-left-color:var(--nb-warn); background:var(--nb-warn-bg); }
+.nb-lldp-inline-msg.is-err { border-left-color:var(--nb-err); background:var(--nb-err-bg); }
+.nb-lldp-inline-msg ul { margin:4px 0 0; padding-left:18px; }
+.nb-lldp-feedback-row > td { padding:6px 10px !important; border-left:3px solid var(--nb-info); background:var(--nb-info-bg) !important; font-size:12px; color:var(--nb-ink); white-space:normal; word-break:break-word; }
+.nb-lldp-feedback-row.is-ok > td { border-left-color:var(--nb-ok); background:var(--nb-ok-bg) !important; }
+.nb-lldp-feedback-row.is-err > td { border-left-color:var(--nb-err); background:var(--nb-err-bg) !important; }
+.nb-lldp-feedback-row > td .fa { margin-right:5px; }
+.nb-lldp-feedback-row.is-ok > td .fa { color:var(--nb-ok); }
+.nb-lldp-feedback-row.is-err > td .fa { color:var(--nb-err); }
+.nb-lldp-feedback-row > td .fa-spinner { color:var(--nb-info); }
 .nb-hop { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border-radius:var(--nb-radius-sm); background:var(--nb-stripe); border:1px solid var(--nb-border); margin:3px 2px; }
 .nb-cable-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; border:1px solid rgba(0,0,0,.2); }
 
