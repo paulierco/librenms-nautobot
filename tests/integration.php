@@ -7661,14 +7661,22 @@ try {
     $lmHtmlRead = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $globalRead);
     $lmAdminBody = (string) $lmHtmlAdmin->getContent();
     $lmReadBody = (string) $lmHtmlRead->getContent();
+    $lmBtnAdmin = str_contains($lmAdminBody, 'data-nb-cable-id="'.$lmCableUuid.'"')
+        && (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/i', $lmAdminBody);
+    $lmBtnRead = str_contains($lmReadBody, 'data-nb-cable-id="'.$lmCableUuid.'"')
+        || (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/i', $lmReadBody);
     $check(
         $lmHtmlAdmin->getStatusCode() === 200
-        && str_contains($lmAdminBody, 'data-nb-lldp-update')
-        && str_contains($lmAdminBody, 'Update in Nautobot')
+        && $lmBtnAdmin
         && $lmHtmlRead->getStatusCode() === 200
-        && ! str_contains($lmReadBody, 'data-nb-lldp-update'),
+        && ! $lmBtnRead,
         'lldp-update-ui: mismatched links render Update in Nautobot button only for cable writers',
-        json_encode(['adminStatus' => $lmHtmlAdmin->getStatusCode(), 'readStatus' => $lmHtmlRead->getStatusCode()])
+        json_encode([
+            'adminStatus' => $lmHtmlAdmin->getStatusCode(),
+            'readStatus' => $lmHtmlRead->getStatusCode(),
+            'adminBtn' => $lmBtnAdmin,
+            'readBtn' => $lmBtnRead,
+        ])
     );
 
     // Clean up temporary LLDP mismatch rows.
