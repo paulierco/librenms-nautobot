@@ -1273,6 +1273,12 @@ final class NautobotDataService
 
     /**
      * Match a LibreNMS Port (ifName / ifDescr) to a Nautobot interface from a device's interface list.
+     * Order:
+     *  1. Exact case-insensitive match (returns null if more than one fits).
+     *  2. Same-type canonical long/short form (e.g. 'Gi1/0/1' = 'GigabitEthernet1/0/1').
+     *     Never matches different interface types (e.g. TenGigabitEthernet1/1 vs GigabitEthernet1/1).
+     *     Numeric-only names (e.g. '1/1/1') match only identical numeric-only names.
+     *     Returns null if ambiguous (>1 interface matches).
      *
      * @param list<array<string, mixed>> $nbInterfaces
      * @return array<string, mixed>|null
@@ -1288,49 +1294,109 @@ final class NautobotDataService
             return null;
         }
 
-        // 1. Exact case-insensitive match.
+        // 1. Exact case-insensitive match (fail closed on ambiguity).
         foreach ($candidates as $cand) {
+            $exact = [];
             foreach ($nbInterfaces as $iface) {
                 $name = trim((string) ($iface['name'] ?? ''));
                 if ($name !== '' && strcasecmp($name, $cand) === 0) {
-                    return $iface;
+                    $exact[] = $iface;
                 }
+            }
+            if (count($exact) === 1) {
+                return $exact[0];
+            }
+            if (count($exact) > 1) {
+                return null;
             }
         }
 
-        // 2. Normalized comparison (e.g. 'Gi1/0/1' vs 'GigabitEthernet1/0/1', 'Eth52' vs 'Ethernet52').
-        $norm = static function (string $s): string {
-            $s = strtolower(trim($s));
-            $s = preg_replace('/^(gigabitethernet|tengigabitethernet|twentyfivegige|fortygigabitethernet|hundredgige|fastethernet|ethernet)/', '', $s) ?? $s;
-            $s = preg_replace('/^(gi|te|twe|fo|hu|fa|eth|ge|xe|et)/', '', $s) ?? $s;
-
-            return trim($s, " \t-_");
-        };
-
+        // 2. Same-type canonical form match (never cross-type, fail closed on ambiguity).
         foreach ($candidates as $cand) {
-            $nc = $norm($cand);
-            if ($nc === '') {
+            $cc = self::canonicalInterfaceParts($cand);
+            if ($cc === null || $cc['type'] === 'numeric' || $cc['type'] === 'other') {
                 continue;
             }
+            $matches = [];
             foreach ($nbInterfaces as $iface) {
-                $ni = $norm((string) ($iface['name'] ?? ''));
-                if ($ni !== '' && $ni === $nc) {
-                    return $iface;
+                $nc = self::canonicalInterfaceParts((string) ($iface['name'] ?? ''));
+                if ($nc !== null && $nc['type'] === $cc['type'] && $nc['rest'] === $cc['rest']) {
+                    $matches[] = $iface;
                 }
+            }
+            if (count($matches) === 1) {
+                return $matches[0];
+            }
+            if (count($matches) > 1) {
+                return null;
             }
         }
 
         return null;
     }
 
-    /** Normalize vendor interface prefixes (e.g. GigabitEthernet0/1 -> gi0/1) for resilient matching. */
-    private static function normalizeIfName(string $name): string
+    /**
+     * Parse an interface name into a canonical same-type key + suffix so different speeds/types
+     * never collapse together and numeric-only names (e.g. OmniSwitch '1/1/1') stay exact.
+     *
+     * @return array{type:string,rest:string}|null
+     */
+    public static function canonicalInterfaceParts(string $name): ?array
     {
         $s = strtolower(trim($name));
-        $s = preg_replace('/\b(twentyfivegige|hundredgige|fortygige|tengigabitethernet|gigabitethernet|fastethernet|ethernet)\b/', '', $s) ?? $s;
-        $s = preg_replace('/^(te|gi|fa|et|eth|xe|ge|hu|fo|twe|mgmt)\s*/', '$1', $s) ?? $s;
+        if ($s === '') {
+            return null;
+        }
+        if (preg_match('/^\d+(?:[\/:\.]\d+)*[a-z]?$/', $s) === 1) {
+            return ['type' => 'numeric', 'rest' => $s];
+        }
+        $patterns = [
+            ['twentyfivegigabitethernet', 'twe'],
+            ['twentyfivegige', 'twe'],
+            ['hundredgigabitethernet', 'hu'],
+            ['hundredgige', 'hu'],
+            ['fortygigabitethernet', 'fo'],
+            ['fortygige', 'fo'],
+            ['tengigabitethernet', 'te'],
+            ['gigabitethernet', 'gi'],
+            ['fastethernet', 'fa'],
+            ['port-channel', 'po'],
+            ['management', 'mgmt'],
+            ['ethernet', 'eth'],
+            ['twe', 'twe'],
+            ['hu', 'hu'],
+            ['fo', 'fo'],
+            ['te', 'te'],
+            ['gi', 'gi'],
+            ['fa', 'fa'],
+            ['po', 'po'],
+            ['mgmt', 'mgmt'],
+            ['eth', 'eth'],
+            ['et', 'eth'],
+            ['xe', 'xe'],
+            ['ge', 'ge'],
+        ];
+        foreach ($patterns as [$prefix, $type]) {
+            if (preg_match('/^'.preg_quote($prefix, '/').'\s*(\d.*)$/', $s, $m) === 1) {
+                return ['type' => $type, 'rest' => trim($m[1])];
+            }
+        }
 
-        return trim($s, " \t-_");
+        return ['type' => 'other', 'rest' => $s];
+    }
+
+    /** Normalize vendor interface prefixes without collapsing different interface types. */
+    private static function normalizeIfName(string $name): string
+    {
+        $parts = self::canonicalInterfaceParts($name);
+        if ($parts === null) {
+            return '';
+        }
+        if ($parts['type'] === 'numeric' || $parts['type'] === 'other') {
+            return $parts['rest'];
+        }
+
+        return $parts['type'].$parts['rest'];
     }
 
     /**
@@ -1526,6 +1592,15 @@ final class NautobotDataService
         }
 
         $livePortExtra = $this->collectPortLiveContext($lnmsPort);
+        // Ensure connected_endpoint has peer device name populated BEFORE reconciling (depth=1 may only include device.id).
+        if (is_array($iface['connected_endpoint'] ?? null)
+            && empty($iface['connected_endpoint']['device']['name'])
+            && ! empty($iface['connected_endpoint']['device']['id'])) {
+            $peerDevName = $this->resolveDeviceNameById((string) $iface['connected_endpoint']['device']['id']);
+            if ($peerDevName !== '') {
+                $iface['connected_endpoint']['device']['name'] = $peerDevName;
+            }
+        }
         $portReconciliation = self::reconcilePort($iface, $lnmsPort, $livePortExtra);
         $portDrift = self::detectPortDrift($iface, $lnmsPort, $livePortExtra);
         $portCircuit = SettingsStore::get('enable_circuits', true)
@@ -1557,15 +1632,6 @@ final class NautobotDataService
         }
 
         $trace = $ifaceId !== '' ? $this->traceInterface($ifaceId) : ['ok' => false, 'hops' => []];
-        // Ensure connected_endpoint has peer device name populated (depth=1 may only include device.id).
-        if (is_array($iface['connected_endpoint'] ?? null)
-            && empty($iface['connected_endpoint']['device']['name'])
-            && ! empty($iface['connected_endpoint']['device']['id'])) {
-            $peerDevName = $this->resolveDeviceNameById((string) $iface['connected_endpoint']['device']['id']);
-            if ($peerDevName !== '') {
-                $iface['connected_endpoint']['device']['name'] = $peerDevName;
-            }
-        }
         $detail = self::normalizeCableDetail(
             $cableObj,
             $iface,
@@ -3214,32 +3280,88 @@ GQL;
     }
 
     /**
-     * Collect live LibreNMS port context (tagged VLANs, active LLDP/CDP neighbor peer, LAG parent)
+     * Collect live LibreNMS port context (tagged/untagged VLANs, mode, active LLDP/CDP neighbor peer, LAG parent)
      * for read-only interface reconciliation.
      *
-     * @return array{tagged_vlans:list<int>,lldp_peer:string,lag:string}
+     * @return array{tagged_vlans:list<int>,untagged_vlans:list<int>,mode:string,lldp_peer:string,lag:string,lldp_peer_uuid:string,lldp_peer_name:string,lldp_explicit:bool}
      */
     private function collectPortLiveContext(object $lnmsPort): array
     {
         $portId = (int) ($lnmsPort->port_id ?? 0);
-        $out = ['tagged_vlans' => [], 'lldp_peer' => '', 'lag' => ''];
+        $deviceId = (int) ($lnmsPort->device_id ?? 0);
+        $out = [
+            'tagged_vlans' => [],
+            'untagged_vlans' => [],
+            'mode' => '',
+            'lldp_peer' => '',
+            'lag' => '',
+            'lldp_peer_uuid' => '',
+            'lldp_peer_name' => '',
+            'lldp_explicit' => false,
+        ];
         if ($portId <= 0) {
             return $out;
         }
         try {
             if (class_exists(\Illuminate\Support\Facades\DB::class)) {
-                $vids = \Illuminate\Support\Facades\DB::table('ports_vlans')
+                $vlanRows = \Illuminate\Support\Facades\DB::table('ports_vlans')
                     ->where('port_id', $portId)
-                    ->pluck('vlan')
-                    ->all();
+                    ->get(['vlan', 'untagged']);
                 $tagged = [];
-                foreach ($vids as $v) {
-                    if (is_numeric($v) && (int) $v > 0) {
-                        $tagged[] = (int) $v;
+                $untagged = [];
+                foreach ($vlanRows as $vr) {
+                    $vid = isset($vr->vlan) && is_numeric($vr->vlan) ? (int) $vr->vlan : 0;
+                    if ($vid <= 0) {
+                        continue;
+                    }
+                    if ((int) ($vr->untagged ?? 0) === 1) {
+                        $untagged[] = $vid;
+                    } else {
+                        $tagged[] = $vid;
                     }
                 }
                 sort($tagged);
+                sort($untagged);
                 $out['tagged_vlans'] = array_values(array_unique($tagged));
+                $out['untagged_vlans'] = array_values(array_unique($untagged));
+                $native = isset($lnmsPort->ifVlan) && is_numeric($lnmsPort->ifVlan) && (int) $lnmsPort->ifVlan > 0
+                    ? (int) $lnmsPort->ifVlan
+                    : ($out['untagged_vlans'][0] ?? 0);
+                if ($out['tagged_vlans'] !== []) {
+                    $out['mode'] = 'tagged';
+                } elseif ($native > 0) {
+                    $out['mode'] = 'access';
+                }
+            }
+        } catch (Throwable) {
+        }
+        try {
+            if (class_exists(\Illuminate\Support\Facades\DB::class)) {
+                $stackQ = \Illuminate\Support\Facades\DB::table('ports_stack')
+                    ->where('ifStackStatus', 'active')
+                    ->where(function ($q) use ($portId): void {
+                        $q->where('high_port_id', $portId)
+                            ->orWhere('low_port_id', $portId);
+                    });
+                if ($deviceId > 0) {
+                    $stackQ->where('device_id', $deviceId);
+                }
+                $stackRows = $stackQ->get(['low_port_id', 'high_port_id']);
+                foreach ($stackRows as $sr) {
+                    $lowId = (int) ($sr->low_port_id ?? 0);
+                    $highId = (int) ($sr->high_port_id ?? 0);
+                    if ($lowId <= 0 || $highId <= 0 || $lowId === $highId) {
+                        continue;
+                    }
+                    $otherId = $highId === $portId ? $lowId : $highId;
+                    $otherPort = \Illuminate\Support\Facades\DB::table('ports')
+                        ->where('port_id', $otherId)
+                        ->first(['ifName', 'ifDescr', 'ifType']);
+                    if ($otherPort !== null && strcasecmp(trim((string) ($otherPort->ifType ?? '')), 'ieee8023adLag') === 0) {
+                        $out['lag'] = trim((string) ($otherPort->ifName ?: $otherPort->ifDescr ?: ''));
+                        break;
+                    }
+                }
             }
         } catch (Throwable) {
         }
@@ -3248,12 +3370,23 @@ GQL;
                 $lnk = \App\Models\Link::query()
                     ->where('local_port_id', $portId)
                     ->where('active', 1)
-                    ->with(['remoteDevice:device_id,hostname', 'remotePort:port_id,ifName'])
+                    ->with(['remoteDevice:device_id,hostname,sysName', 'remotePort:port_id,ifName'])
                     ->first();
                 if ($lnk !== null) {
                     $rDev = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
                     $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remote_port ?: ''));
                     $out['lldp_peer'] = trim($rDev !== '' && $rPort !== '' ? $rDev.' : '.$rPort : ($rDev ?: $rPort));
+                    if ($rDev !== '') {
+                        $bindings = SettingsStore::allDeviceBindings();
+                        $deviceMap = DeviceMatcher::parseMap((string) SettingsStore::get('device_map', '{}'));
+                        $localMemo = [];
+                        $aliasMemo = [];
+                        $sysMemo = [];
+                        $alias = self::resolveLldpPeerAlias($lnk->remoteDevice, $rDev, $bindings, $deviceMap, $localMemo, $aliasMemo, $sysMemo);
+                        $out['lldp_peer_uuid'] = $alias['uuid'];
+                        $out['lldp_peer_name'] = $alias['name'];
+                        $out['lldp_explicit'] = $alias['explicit'] !== '';
+                    }
                 }
             }
         } catch (Throwable) {
@@ -3342,7 +3475,10 @@ GQL;
         }
 
         $nbNativeVlan = isset($nbIface['untagged_vlan']['vid']) && is_numeric($nbIface['untagged_vlan']['vid']) ? (int) $nbIface['untagged_vlan']['vid'] : 0;
-        $lnmsNativeVlan = isset($lnmsPort->ifVlan) && is_numeric($lnmsPort->ifVlan) ? (int) $lnmsPort->ifVlan : 0;
+        $lnmsUntagged = array_values(array_unique(array_map('intval', is_array($liveExtra['untagged_vlans'] ?? null) ? $liveExtra['untagged_vlans'] : [])));
+        $lnmsNativeVlan = isset($lnmsPort->ifVlan) && is_numeric($lnmsPort->ifVlan) && (int) $lnmsPort->ifVlan > 0
+            ? (int) $lnmsPort->ifVlan
+            : ($lnmsUntagged[0] ?? 0);
         if ($nbNativeVlan > 0 || $lnmsNativeVlan > 0) {
             $match = $nbNativeVlan > 0 && $lnmsNativeVlan > 0 && $nbNativeVlan === $lnmsNativeVlan;
             $rows[] = [
@@ -3351,6 +3487,23 @@ GQL;
                 'librenms' => $lnmsNativeVlan > 0 ? (string) $lnmsNativeVlan : '—',
                 'status' => $match ? 'match' : ($nbNativeVlan > 0 && $lnmsNativeVlan > 0 ? 'drift' : 'info'),
                 'severity' => $match ? 'ok' : 'danger',
+            ];
+        }
+
+        $nbModeRaw = is_array($nbIface['mode'] ?? null)
+            ? (string) ($nbIface['mode']['value'] ?? $nbIface['mode']['label'] ?? '')
+            : (string) ($nbIface['mode'] ?? '');
+        $nbMode = strtolower(trim($nbModeRaw));
+        $lnmsMode = strtolower(trim((string) ($liveExtra['mode'] ?? '')));
+        if ($nbMode !== '' || $lnmsMode !== '') {
+            $nbModeCmp = $nbMode === 'tagged-all' ? 'tagged' : $nbMode;
+            $match = $nbModeCmp !== '' && $lnmsMode !== '' && $nbModeCmp === $lnmsMode;
+            $rows[] = [
+                'attribute' => 'Mode',
+                'nautobot' => $nbMode !== '' ? $nbMode : '—',
+                'librenms' => $lnmsMode !== '' ? $lnmsMode : '—',
+                'status' => $match ? 'match' : ($nbMode !== '' && $lnmsMode !== '' ? 'drift' : 'info'),
+                'severity' => $match ? 'ok' : 'warning',
             ];
         }
 
@@ -3401,24 +3554,55 @@ GQL;
 
         $ep = is_array($nbIface['connected_endpoint'] ?? null) ? $nbIface['connected_endpoint'] : null;
         $nbPeerDev = trim((string) ($ep['device']['name'] ?? ''));
+        $nbPeerDevId = strtolower(trim((string) ($ep['device']['id'] ?? '')));
         $nbPeerPort = trim((string) ($ep['name'] ?? ''));
         $nbPeer = trim($nbPeerDev !== '' && $nbPeerPort !== '' ? $nbPeerDev.' : '.$nbPeerPort : ($nbPeerDev ?: $nbPeerPort));
         $lldpPeer = trim((string) ($liveExtra['lldp_peer'] ?? ''));
+        $lldpUuid = strtolower(trim((string) ($liveExtra['lldp_peer_uuid'] ?? '')));
+        $lldpAlias = trim((string) ($liveExtra['lldp_peer_name'] ?? ''));
+        $lldpExplicit = ! empty($liveExtra['lldp_explicit']);
         if ($nbPeer !== '' || $lldpPeer !== '') {
-            $peerMatch = false;
-            if ($nbPeer !== '' && $lldpPeer !== '') {
-                $nbShort = strtolower(explode('.', $nbPeerDev)[0]);
-                $llParts = explode(' : ', $lldpPeer, 2);
-                $llShort = strtolower(explode('.', trim($llParts[0]))[0]);
-                $peerMatch = $nbShort !== '' && $llShort !== '' && ($nbShort === $llShort || str_contains($nbShort, $llShort) || str_contains($llShort, $nbShort));
+            if ($ep !== null && $nbPeerDev === '' && $nbPeerDevId !== '' && $lldpPeer !== '') {
+                // Nautobot depth=1 omitted peer device name and bulk resolution could not supply it.
+                if ($lldpExplicit && $lldpUuid !== '') {
+                    $peerMatch = ($lldpUuid === $nbPeerDevId);
+                    $rows[] = [
+                        'attribute' => 'Cable Peer',
+                        'nautobot' => $nbPeerDevId.($nbPeerPort !== '' ? ' : '.$nbPeerPort : ''),
+                        'librenms' => $lldpPeer,
+                        'status' => $peerMatch ? 'match' : 'drift',
+                        'severity' => $peerMatch ? 'ok' : 'danger',
+                    ];
+                } else {
+                    $rows[] = [
+                        'attribute' => 'Cable Peer',
+                        'nautobot' => 'Unknown peer device'.($nbPeerPort !== '' ? ' : '.$nbPeerPort : ''),
+                        'librenms' => $lldpPeer,
+                        'status' => 'info',
+                        'severity' => 'info',
+                    ];
+                }
+            } else {
+                $peerMatch = false;
+                if ($nbPeer !== '' && $lldpPeer !== '') {
+                    $llParts = explode(' : ', $lldpPeer, 2);
+                    $rawDev = trim($llParts[0]);
+                    if ($lldpExplicit && $lldpUuid !== '' && $nbPeerDevId !== '') {
+                        $peerMatch = ($lldpUuid === $nbPeerDevId);
+                    } elseif ($lldpAlias !== '' && $nbPeerDev !== '') {
+                        $peerMatch = self::peerNamesMatch($nbPeerDev, $rawDev) || self::peerNamesMatch($nbPeerDev, $lldpAlias);
+                    } else {
+                        $peerMatch = self::peerNamesMatch($nbPeerDev, $rawDev);
+                    }
+                }
+                $rows[] = [
+                    'attribute' => 'Cable Peer',
+                    'nautobot' => $nbPeer !== '' ? $nbPeer : '—',
+                    'librenms' => $lldpPeer !== '' ? $lldpPeer : '—',
+                    'status' => $peerMatch ? 'match' : ($nbPeer !== '' && $lldpPeer !== '' ? 'drift' : 'info'),
+                    'severity' => $peerMatch ? 'ok' : 'danger',
+                ];
             }
-            $rows[] = [
-                'attribute' => 'Cable Peer',
-                'nautobot' => $nbPeer !== '' ? $nbPeer : '—',
-                'librenms' => $lldpPeer !== '' ? $lldpPeer : '—',
-                'status' => $peerMatch ? 'match' : ($nbPeer !== '' && $lldpPeer !== '' ? 'drift' : 'info'),
-                'severity' => $peerMatch ? 'ok' : 'danger',
-            ];
         }
 
         return $rows;
@@ -4659,62 +4843,15 @@ GQL;
             &$aliasByDevId,
             &$sysNameUniqueMemo
         ): array {
-            $empty = ['uuid' => '', 'name' => '', 'explicit' => '', 'via' => ''];
-            if ($remoteObj === null) {
-                $memoKey = strtolower($rawRemote);
-                if (! array_key_exists($memoKey, $localByRemoteStr)) {
-                    $localByRemoteStr[$memoKey] = $this->resolveLocalDeviceByIpOrHost($rawRemote);
-                }
-                $remoteObj = $localByRemoteStr[$memoKey];
-            }
-            if ($remoteObj === null) {
-                return $empty;
-            }
-            $rId = (int) ($remoteObj->device_id ?? 0);
-            if ($rId > 0 && isset($aliasByDevId[$rId])) {
-                return $aliasByDevId[$rId];
-            }
-
-            $rHost = trim((string) ($remoteObj->hostname ?? ''));
-            $rSys = trim((string) ($remoteObj->sysName ?? ''));
-            $out = $empty;
-
-            // 1. Pinned UUID binding (authoritative).
-            $pinned = ($rId > 0 && isset($bindings[(string) $rId])) ? trim((string) $bindings[(string) $rId]) : '';
-            if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
-                $out = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => '1', 'via' => 'pinned binding'];
-            } else {
-                // 2. Explicit device_map entry (by device_id or hostname).
-                $override = ($rId > 0 && isset($deviceMap[(string) $rId]))
-                    ? $deviceMap[(string) $rId]
-                    : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
-                if (is_string($override) && trim($override) !== '') {
-                    $ov = trim($override);
-                    if (DeviceMatcher::isUuid($ov)) {
-                        $out = ['uuid' => strtolower($ov), 'name' => '', 'explicit' => '1', 'via' => 'device map'];
-                    } else {
-                        $out = ['uuid' => '', 'name' => $ov, 'explicit' => '1', 'via' => 'device map'];
-                    }
-                } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
-                    // 3. Unambiguous non-IP hostname from local LibreNMS device (e.g. Link.remote_hostname was an IP).
-                    $out = ['uuid' => '', 'name' => $rHost, 'explicit' => '', 'via' => 'LibreNMS hostname'];
-                } elseif ($rSys !== '' && filter_var($rSys, FILTER_VALIDATE_IP) === false) {
-                    // 4. Non-IP sysName only when unique across LibreNMS devices (fail closed on duplicates).
-                    $sysKey = strtolower($rSys);
-                    if (! array_key_exists($sysKey, $sysNameUniqueMemo)) {
-                        $sysNameUniqueMemo[$sysKey] = self::isUniqueLocalSysName($rSys);
-                    }
-                    if ($sysNameUniqueMemo[$sysKey]) {
-                        $out = ['uuid' => '', 'name' => $rSys, 'explicit' => '', 'via' => 'LibreNMS sysName'];
-                    }
-                }
-            }
-
-            if ($rId > 0) {
-                $aliasByDevId[$rId] = $out;
-            }
-
-            return $out;
+            return self::resolveLldpPeerAlias(
+                $remoteObj,
+                $rawRemote,
+                $bindings,
+                $deviceMap,
+                $localByRemoteStr,
+                $aliasByDevId,
+                $sysNameUniqueMemo
+            );
         };
 
         $lldpRows = [];
@@ -4751,7 +4888,32 @@ GQL;
             ];
         }
 
-        $cmp = self::compareLldpToCables($lldpRows, $nbCables);
+        $upPortNames = [];
+        try {
+            if (class_exists(\App\Models\Port::class)) {
+                $pRows = \App\Models\Port::query()
+                    ->where('device_id', $deviceId)
+                    ->where('deleted', 0)
+                    ->get(['ifName', 'ifDescr', 'ifOperStatus']);
+                foreach ($pRows as $pr) {
+                    $oper = strtolower(self::enumOrString($pr->ifOperStatus ?? ''));
+                    if ($oper !== 'up') {
+                        continue;
+                    }
+                    $n1 = trim((string) ($pr->ifName ?? ''));
+                    $n2 = trim((string) ($pr->ifDescr ?? ''));
+                    if ($n1 !== '') {
+                        $upPortNames[self::normalizeIfName($n1)] = true;
+                    }
+                    if ($n2 !== '') {
+                        $upPortNames[self::normalizeIfName($n2)] = true;
+                    }
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        $cmp = self::compareLldpToCables($lldpRows, $nbCables, array_keys($upPortNames));
         $cmp['enabled'] = true;
         $cmp['history'] = TopologyHistoryStore::readOnly($deviceId);
 
@@ -4759,10 +4921,89 @@ GQL;
     }
 
     /**
+     * Resolve an LLDP/CDP peer device to its authoritative Nautobot alias (pinned UUID binding,
+     * explicit device_map entry, non-IP LibreNMS hostname, or unique non-IP sysName).
+     * Shared across buildLldpCableAudit(), collectPortLiveContext(), and PortCheckService.
+     *
+     * @param array<string, string> $bindings
+     * @param array<string, string> $deviceMap
+     * @param array<string, ?object> $localByRemoteStr
+     * @param array<int, array{uuid:string,name:string,explicit:string,via:string}> $aliasByDevId
+     * @param array<string, bool> $sysNameUniqueMemo
+     * @return array{uuid:string,name:string,explicit:string,via:string}
+     */
+    public static function resolveLldpPeerAlias(
+        ?object $remoteObj,
+        string $rawRemote,
+        array $bindings,
+        array $deviceMap,
+        array &$localByRemoteStr,
+        array &$aliasByDevId,
+        array &$sysNameUniqueMemo
+    ): array {
+        $empty = ['uuid' => '', 'name' => '', 'explicit' => '', 'via' => ''];
+        if ($remoteObj === null) {
+            $memoKey = strtolower($rawRemote);
+            if (! array_key_exists($memoKey, $localByRemoteStr)) {
+                $localByRemoteStr[$memoKey] = self::resolveLocalDeviceByIpOrHost($rawRemote);
+            }
+            $remoteObj = $localByRemoteStr[$memoKey];
+        }
+        if ($remoteObj === null) {
+            return $empty;
+        }
+        $rId = (int) ($remoteObj->device_id ?? 0);
+        if ($rId > 0 && isset($aliasByDevId[$rId])) {
+            return $aliasByDevId[$rId];
+        }
+
+        $rHost = trim((string) ($remoteObj->hostname ?? ''));
+        $rSys = trim((string) ($remoteObj->sysName ?? ''));
+        $out = $empty;
+
+        // 1. Pinned UUID binding (authoritative).
+        $pinned = ($rId > 0 && isset($bindings[(string) $rId])) ? trim((string) $bindings[(string) $rId]) : '';
+        if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
+            $out = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => '1', 'via' => 'pinned binding'];
+        } else {
+            // 2. Explicit device_map entry (by device_id or hostname).
+            $override = ($rId > 0 && isset($deviceMap[(string) $rId]))
+                ? $deviceMap[(string) $rId]
+                : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
+            if (is_string($override) && trim($override) !== '') {
+                $ov = trim($override);
+                if (DeviceMatcher::isUuid($ov)) {
+                    $out = ['uuid' => strtolower($ov), 'name' => '', 'explicit' => '1', 'via' => 'device map'];
+                } else {
+                    $out = ['uuid' => '', 'name' => $ov, 'explicit' => '1', 'via' => 'device map'];
+                }
+            } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
+                // 3. Unambiguous non-IP hostname from local LibreNMS device (e.g. Link.remote_hostname was an IP).
+                $out = ['uuid' => '', 'name' => $rHost, 'explicit' => '', 'via' => 'LibreNMS hostname'];
+            } elseif ($rSys !== '' && filter_var($rSys, FILTER_VALIDATE_IP) === false) {
+                // 4. Non-IP sysName only when unique across LibreNMS devices (fail closed on duplicates).
+                $sysKey = strtolower($rSys);
+                if (! array_key_exists($sysKey, $sysNameUniqueMemo)) {
+                    $sysNameUniqueMemo[$sysKey] = self::isUniqueLocalSysName($rSys);
+                }
+                if ($sysNameUniqueMemo[$sysKey]) {
+                    $out = ['uuid' => '', 'name' => $rSys, 'explicit' => '', 'via' => 'LibreNMS sysName'];
+                }
+            }
+        }
+
+        if ($rId > 0) {
+            $aliasByDevId[$rId] = $out;
+        }
+
+        return $out;
+    }
+
+    /**
      * Resolve an IP or hostname string to a single unambiguous local LibreNMS Device row.
      * Fails closed (returns null) when 0 or >1 devices match across hostname and binary IP.
      */
-    private function resolveLocalDeviceByIpOrHost(string $remoteStr): ?object
+    public static function resolveLocalDeviceByIpOrHost(string $remoteStr): ?object
     {
         $needle = trim($remoteStr);
         if ($needle === '' || ! class_exists(\App\Models\Device::class)) {
@@ -4845,13 +5086,40 @@ GQL;
     }
 
     /**
+     * Compare two device names strictly: exact full name match, or exact match of the first
+     * hostname label before the first dot (preserving full IPs). Never uses substring matching
+     * (so 'sw10' never matches 'sw1').
+     */
+    public static function peerNamesMatch(string $peerA, string $peerB): bool
+    {
+        $a = strtolower(trim($peerA));
+        $b = strtolower(trim($peerB));
+        if ($a === '' || $b === '') {
+            return false;
+        }
+        if ($a === $b) {
+            return true;
+        }
+        $aIsIp = filter_var($a, FILTER_VALIDATE_IP) !== false;
+        $bIsIp = filter_var($b, FILTER_VALIDATE_IP) !== false;
+        if ($aIsIp || $bIsIp) {
+            return false;
+        }
+        $aShort = self::deviceShortName($a);
+        $bShort = self::deviceShortName($b);
+
+        return $aShort !== '' && $aShort === $bShort;
+    }
+
+    /**
      * Pure comparison of LLDP/CDP neighbor rows against documented Nautobot cables.
      *
      * @param list<array<string, string>> $lldpRows
      * @param list<array<string, mixed>>  $nbCables
-     * @return array{matched:int,matched_via_alias:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>}
+     * @param list<string>                $upPortNames Optional list of operationally-up local port names (used to report 'Not seen').
+     * @return array{matched:int,matched_via_alias:int,undocumented:list<array<string,string>>,mismatches:list<array<string,string>>,not_seen:list<array<string,string>>}
      */
-    public static function compareLldpToCables(array $lldpRows, array $nbCables): array
+    public static function compareLldpToCables(array $lldpRows, array $nbCables, array $upPortNames = []): array
     {
         $cablesByPort = [];
         foreach ($nbCables as $cb) {
@@ -4862,10 +5130,19 @@ GQL;
             $cablesByPort[self::normalizeIfName($ifName)] = $cb;
         }
 
+        $upKeySet = [];
+        foreach ($upPortNames as $upName) {
+            $k = self::normalizeIfName($upName);
+            if ($k !== '') {
+                $upKeySet[$k] = true;
+            }
+        }
+
         $matched = 0;
         $matchedViaAlias = 0;
         $undocumented = [];
         $mismatches = [];
+        $seenCableKeys = [];
 
         foreach ($lldpRows as $row) {
             $localKey = self::normalizeIfName($row['local_port']);
@@ -4874,6 +5151,7 @@ GQL;
                 $undocumented[] = $row;
                 continue;
             }
+            $seenCableKeys[$localKey] = true;
 
             $nbRemote = trim((string) ($nb['remote'] ?? ''));
             $nbDev = '';
@@ -4884,14 +5162,7 @@ GQL;
                 $nbDev = $nbRemote;
             }
 
-            $lldpRawIsIp = filter_var($row['remote_device'], FILTER_VALIDATE_IP) !== false;
-            $nbDevIsIp = filter_var($nbDev, FILTER_VALIDATE_IP) !== false;
-            $lldpDevShort = self::deviceShortName($row['remote_device']);
-            $nbDevShort = self::deviceShortName($nbDev);
-            $rawDevMatches = $nbDevShort !== '' && (
-                $nbDevShort === $lldpDevShort
-                || (! $lldpRawIsIp && ! $nbDevIsIp && (str_contains($nbDevShort, $lldpDevShort) || str_contains($lldpDevShort, $nbDevShort)))
-            );
+            $rawDevMatches = self::peerNamesMatch($nbDev, $row['remote_device']);
 
             $rowNbUuid = strtolower(trim($row['remote_nautobot_uuid'] ?? ''));
             $nbRemoteUuid = strtolower(trim((string) ($nb['remote_device_id'] ?? '')));
@@ -4907,9 +5178,7 @@ GQL;
                     $devMatches = ($rowNbUuid === $nbRemoteUuid);
                     $viaAlias = $devMatches && ! $rawDevMatches;
                 } elseif ($rowNbName !== '' && $nbDev !== '') {
-                    $mapShort = self::deviceShortName($rowNbName);
-                    $devMatches = strcasecmp($rowNbName, $nbDev) === 0
-                        || ($mapShort !== '' && $mapShort === $nbDevShort);
+                    $devMatches = self::peerNamesMatch($rowNbName, $nbDev);
                     $viaAlias = $devMatches && ! $rawDevMatches;
                 } else {
                     $devMatches = $rawDevMatches;
@@ -4917,8 +5186,7 @@ GQL;
             } else {
                 $devMatches = $rawDevMatches;
                 if (! $devMatches && $rowNbName !== '' && $nbDev !== '') {
-                    $aliasShort = self::deviceShortName($rowNbName);
-                    if (strcasecmp($rowNbName, $nbDev) === 0 || ($aliasShort !== '' && $aliasShort === $nbDevShort)) {
+                    if (self::peerNamesMatch($rowNbName, $nbDev)) {
                         $devMatches = true;
                         $viaAlias = true;
                     }
@@ -4940,11 +5208,32 @@ GQL;
             }
         }
 
+        $notSeen = [];
+        foreach ($cablesByPort as $cableKey => $cb) {
+            if (isset($seenCableKeys[$cableKey])) {
+                continue;
+            }
+            $cbOper = strtolower(trim((string) ($cb['oper_status'] ?? '')));
+            if (! isset($upKeySet[$cableKey]) && $cbOper !== 'up') {
+                continue;
+            }
+            $nbRemote = trim((string) ($cb['remote'] ?? ''));
+            $notSeen[] = [
+                'local_port' => trim((string) ($cb['name'] ?? '')),
+                'local_port_url' => trim((string) ($cb['local_port_url'] ?? '')),
+                'nautobot_remote' => $nbRemote !== '' ? $nbRemote : 'Documented (unknown peer)',
+                'cable_id' => trim((string) ($cb['cable_id'] ?? '')),
+                'status' => 'Not seen',
+                'reason' => 'Port is up, but no LLDP/CDP neighbor was seen (many devices do not send LLDP).',
+            ];
+        }
+
         return [
             'matched' => $matched,
             'matched_via_alias' => $matchedViaAlias,
             'undocumented' => $undocumented,
             'mismatches' => $mismatches,
+            'not_seen' => $notSeen,
         ];
     }
 
@@ -7395,6 +7684,9 @@ GQL;
                 Cache::forget('nautobot.device.'.$deviceId.'.stale');
                 Cache::forget($devKey);
                 Cache::forget($devKey.'.stale');
+                $pcKey = PortCheckService::cacheKey($deviceId);
+                Cache::forget($pcKey);
+                Cache::forget($pcKey.'.stale');
                 $pv = (int) Cache::get('nautobot.port_ver.'.$deviceId, 1);
                 Cache::put('nautobot.port_ver.'.$deviceId, $pv + 1, 86400 * 30);
             }

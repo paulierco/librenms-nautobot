@@ -37,6 +37,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.nautobot');
 
+    Route::get('/device/{device}/nautobot/port-check', [NautobotDeviceController::class, 'portCheck'])
+        ->whereNumber('device')
+        ->name('device.nautobot.port_check');
+
     Route::get('/device/{device}/nautobot/alert-context', [NautobotDeviceController::class, 'alertContext'])
         ->whereNumber('device')
         ->name('device.nautobot.alert_context');

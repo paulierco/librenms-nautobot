@@ -1707,5 +1707,231 @@
         w.document.write(`<!doctype html><html><head><title>Asset Label — ${esc(title)}</title><style>body{font-family:system-ui,sans-serif;text-align:center;padding:24px;color:#111}code{font-size:11px;word-break:break-all;color:#444}.box{border:1px solid #ccc;border-radius:10px;padding:18px;display:inline-block;max-width:340px}@media print{button{display:none}}</style></head><body><div class="box"><h3 style="margin:0 0 4px">${esc(title)}</h3><div style="font-size:12px;color:#555;margin-bottom:12px">${esc(sub)}</div>${svg}<div style="margin-top:10px"><code>${esc(targetUrl)}</code></div><div style="margin-top:14px"><button onclick="window.print()">Print Label</button></div></div></body></html>`);
         w.document.close();
     });
+
+    // Lazy read-only "Port check" tab (#nb-ports). Zero innerHTML — pure DOM APIs.
+    const pcPanel = document.getElementById('nb-ports');
+    const ovPanel = document.getElementById('nb-overview-panel');
+    const pcBtn = document.getElementById('nb-tab-btn-ports');
+    const ovBtn = document.getElementById('nb-tab-btn-overview');
+    let pcLoaded = false;
+    let pcData = null;
+    let pcShowMatching = false;
+
+    const mk = (tag, cls, text) => {
+        const el = document.createElement(tag);
+        if (cls) el.className = cls;
+        if (text !== undefined && text !== null) el.textContent = String(text);
+        return el;
+    };
+
+    const renderPortCheck = () => {
+        if (!pcPanel || !pcData) return;
+        pcPanel.replaceChildren();
+        const urlBase = pcPanel.getAttribute('data-nb-port-check-url') || '';
+
+        if (!pcData.ok) {
+            const errBox = mk('div', 'alert alert-danger', pcData.error || 'Could not load port check data from Nautobot.');
+            pcPanel.appendChild(errBox);
+            const retry = mk('button', 'btn btn-default btn-sm', 'Retry');
+            retry.type = 'button';
+            retry.addEventListener('click', () => loadPortCheck(true));
+            pcPanel.appendChild(retry);
+            return;
+        }
+
+        if (pcData.stale) {
+            const st = mk('div', 'alert alert-warning', 'Nautobot is unavailable — showing last saved data from ' + (pcData.nautobot_at || 'earlier') + (pcData.stale_reason ? ' (' + pcData.stale_reason + ')' : '') + '.');
+            pcPanel.appendChild(st);
+        }
+
+        const header = mk('div', '', '');
+        header.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:10px';
+        const titleWrap = mk('div', '', '');
+        const h4 = mk('h4', '', pcData.title || 'Port check');
+        h4.style.cssText = 'margin:0 0 4px;font-size:16px;font-weight:700';
+        titleWrap.appendChild(h4);
+
+        const sum = pcData.summary || {};
+        const metaParts = [
+            (sum.matched || 0) + ' match',
+            (sum.not_in_nautobot || 0) + ' not in Nautobot',
+        ];
+        if ((sum.could_not_check || 0) > 0) metaParts.push(sum.could_not_check + ' could not be checked');
+        if (pcData.nautobot_at) metaParts.push('Nautobot: ' + pcData.nautobot_at);
+        if (pcData.librenms_at) metaParts.push('LibreNMS: ' + pcData.librenms_at);
+        const metaLine = mk('div', 'text-muted', metaParts.join(' · '));
+        metaLine.style.fontSize = '13px';
+        titleWrap.appendChild(metaLine);
+        header.appendChild(titleWrap);
+
+        const controls = mk('div', '', '');
+        controls.style.cssText = 'display:flex;gap:10px;align-items:center;flex-wrap:wrap';
+        const chkLabel = mk('label', '', '');
+        chkLabel.style.cssText = 'margin:0;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:5px;cursor:pointer';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = pcShowMatching;
+        chk.addEventListener('change', () => {
+            pcShowMatching = chk.checked;
+            renderPortCheck();
+        });
+        chkLabel.appendChild(chk);
+        chkLabel.appendChild(document.createTextNode('Show matching ports too'));
+        controls.appendChild(chkLabel);
+
+        const csvLink = mk('a', 'btn btn-default btn-sm', 'Export CSV');
+        csvLink.href = urlBase + (urlBase.includes('?') ? '&' : '?') + 'format=csv&include_matching=' + (pcShowMatching ? '1' : '0');
+        controls.appendChild(csvLink);
+
+        const refBtn = mk('button', 'btn btn-default btn-sm', 'Refresh');
+        refBtn.type = 'button';
+        refBtn.addEventListener('click', () => loadPortCheck(true));
+        controls.appendChild(refBtn);
+        header.appendChild(controls);
+        pcPanel.appendChild(header);
+
+        const fpGroups = Array.isArray(pcData.faceplate) ? pcData.faceplate : [];
+        if (fpGroups.length > 0) {
+            const legend = mk('div', 'nb-fp-legend', '');
+            legend.appendChild(mk('span', '', '■ Different (!, filled red)'));
+            legend.appendChild(mk('span', '', '□ Not in Nautobot (?, amber border)'));
+            legend.appendChild(mk('span', '', '■ Same (✓, green)'));
+            legend.appendChild(mk('span', '', '□ Port down (dashed border)'));
+            pcPanel.appendChild(legend);
+
+            fpGroups.forEach((grp) => {
+                const box = mk('div', 'nb-fp-group', '');
+                box.appendChild(mk('div', 'nb-fp-title', grp.label || 'Ports'));
+                ['top', 'bottom'].forEach((rowKey) => {
+                    const cells = Array.isArray(grp[rowKey]) ? grp[rowKey] : [];
+                    if (cells.length === 0) return;
+                    const row = mk('div', 'nb-fp-row', '');
+                    cells.forEach((c) => {
+                        const cls = 'nb-fp-cell is-' + (c.status || 'not_checked') + (c.down ? ' is-down' : '');
+                        const a = mk('a', cls, '');
+                        a.href = c.url || '#nb-ports';
+                        a.title = (c.name || '') + ' — ' + (c.summary || '');
+                        a.setAttribute('aria-label', (c.name || '') + ' ' + (c.summary || '') + (c.down ? ' (port down)' : ''));
+                        a.appendChild(mk('span', '', c.label || ''));
+                        a.appendChild(mk('span', 'nb-fp-mark', c.marker || ''));
+                        row.appendChild(a);
+                    });
+                    box.appendChild(row);
+                });
+                pcPanel.appendChild(box);
+            });
+        }
+
+        const allRows = Array.isArray(pcData.rows) ? pcData.rows : [];
+        const visibleRows = pcShowMatching ? allRows : allRows.filter((r) => r.status !== 'same' && r.status !== 'not_seen');
+        const wrap = mk('div', 'table-responsive', '');
+        if (visibleRows.length === 0) {
+            wrap.appendChild(mk('p', 'text-muted', pcShowMatching ? 'No comparable ports found.' : 'No port differences found.'));
+        } else {
+            const tbl = mk('table', 'nb-table', '');
+            const thead = mk('thead', '', '');
+            const hr = mk('tr', '', '');
+            ['Port', 'Checked', 'Nautobot', 'On the switch', 'What it means'].forEach((h) => hr.appendChild(mk('th', '', h)));
+            thead.appendChild(hr);
+            tbl.appendChild(thead);
+            const tbody = mk('tbody', '', '');
+            visibleRows.forEach((r) => {
+                const tr = mk('tr', '', '');
+                const tdPort = mk('td', '', '');
+                if (r.port_url) {
+                    const pl = mk('a', '', '');
+                    pl.href = r.port_url;
+                    pl.appendChild(mk('code', '', r.port || ''));
+                    tdPort.appendChild(pl);
+                } else {
+                    tdPort.appendChild(mk('code', '', r.port || ''));
+                }
+                tr.appendChild(tdPort);
+                tr.appendChild(mk('td', '', r.checked || ''));
+                tr.appendChild(mk('td', '', r.nautobot || ''));
+                tr.appendChild(mk('td', '', r.librenms || ''));
+                tr.appendChild(mk('td', '', r.meaning || ''));
+                tbody.appendChild(tr);
+            });
+            tbl.appendChild(tbody);
+            wrap.appendChild(tbl);
+        }
+        pcPanel.appendChild(wrap);
+
+        const unchecked = Array.isArray(pcData.could_not_check) ? pcData.could_not_check : [];
+        if (unchecked.length > 0) {
+            const ucWrap = mk('div', 'nb-card', '');
+            ucWrap.style.marginTop = '12px';
+            ucWrap.appendChild(mk('h4', '', 'Could not be checked (' + unchecked.length + ')'));
+            const uTbl = mk('table', 'nb-table', '');
+            const uHead = mk('thead', '', '');
+            const uHr = mk('tr', '', '');
+            ['Port', 'Reason'].forEach((h) => uHr.appendChild(mk('th', '', h)));
+            uHead.appendChild(uHr);
+            uTbl.appendChild(uHead);
+            const uBody = mk('tbody', '', '');
+            unchecked.forEach((u) => {
+                const tr = mk('tr', '', '');
+                const tdP = mk('td', '', '');
+                tdP.appendChild(mk('code', '', u.port || ''));
+                tr.appendChild(tdP);
+                tr.appendChild(mk('td', '', u.reason || ''));
+                uBody.appendChild(tr);
+            });
+            uTbl.appendChild(uBody);
+            ucWrap.appendChild(uTbl);
+            pcPanel.appendChild(ucWrap);
+        }
+    };
+
+    const loadPortCheck = (force) => {
+        if (!pcPanel) return;
+        const base = pcPanel.getAttribute('data-nb-port-check-url') || '';
+        if (!base) return;
+        pcPanel.replaceChildren(mk('p', 'text-muted', 'Loading port check…'));
+        const reqUrl = base + (force ? (base.includes('?') ? '&' : '?') + 'refresh=1' : '');
+        fetch(reqUrl, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+            .then((r) => {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
+            .then((json) => {
+                pcLoaded = true;
+                pcData = json;
+                renderPortCheck();
+            })
+            .catch((err) => {
+                pcPanel.replaceChildren(mk('div', 'alert alert-danger', 'Could not load port check: ' + (err.message || err)));
+            });
+    };
+
+    const activateSubtab = (name, updateHash) => {
+        if (!pcPanel || !ovPanel || !pcBtn || !ovBtn) return;
+        const isPorts = name === 'ports';
+        pcPanel.hidden = !isPorts;
+        ovPanel.hidden = isPorts;
+        pcBtn.classList.toggle('is-active', isPorts);
+        ovBtn.classList.toggle('is-active', !isPorts);
+        pcBtn.setAttribute('aria-selected', isPorts ? 'true' : 'false');
+        ovBtn.setAttribute('aria-selected', isPorts ? 'false' : 'true');
+        if (updateHash && window.history && window.history.replaceState) {
+            window.history.replaceState(null, '', isPorts ? '#nb-ports' : '#nb-overview');
+        }
+        if (isPorts && !pcLoaded) {
+            loadPortCheck(false);
+        }
+    };
+
+    if (pcBtn && ovBtn) {
+        pcBtn.addEventListener('click', () => activateSubtab('ports', true));
+        ovBtn.addEventListener('click', () => activateSubtab('overview', true));
+        if (window.location.hash === '#nb-ports') {
+            activateSubtab('ports', false);
+        }
+        window.addEventListener('hashchange', () => {
+            if (window.location.hash === '#nb-ports') activateSubtab('ports', false);
+            else if (window.location.hash === '#nb-overview') activateSubtab('overview', false);
+        });
+    }
 })();
 </script>

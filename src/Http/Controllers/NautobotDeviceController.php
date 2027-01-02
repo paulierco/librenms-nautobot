@@ -9,7 +9,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
+use LibreNMS\Plugins\Nautobot\Services\DeviceMatcher;
+use LibreNMS\Plugins\Nautobot\Services\NautobotClient;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
+use LibreNMS\Plugins\Nautobot\Services\PortCheckService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
 use LibreNMS\Plugins\Nautobot\Services\WriteAuditStore;
 use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
@@ -25,6 +28,35 @@ final class NautobotDeviceController
             'device' => $device,
             'data' => $tab->data($device, $request),
         ]);
+    }
+
+    /** Lazy read-only Port check comparing LibreNMS polled ports against Nautobot interfaces. */
+    public function portCheck(
+        Device $device,
+        Request $request,
+        NautobotTab $tab,
+        PortCheckService $portCheck,
+        NautobotClient $client,
+        DeviceMatcher $matcher,
+    ): mixed {
+        Gate::authorize('view', $device);
+        abort_unless($tab->visible($device), 403);
+
+        $payload = $portCheck->forDevice($device, $client, $matcher, $request->boolean('refresh'));
+        if (strtolower((string) $request->query('format', '')) === 'csv') {
+            if (empty($payload['ok'])) {
+                return response()->json($payload, 502);
+            }
+            $csv = PortCheckService::toCsv($payload, $request->boolean('include_matching'));
+            $safeHost = preg_replace('/[^a-zA-Z0-9._-]+/', '-', (string) ($device->hostname ?: $device->device_id)) ?: (string) $device->device_id;
+
+            return response($csv, 200, [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="port-check-'.$safeHost.'.csv"',
+            ]);
+        }
+
+        return response()->json($payload);
     }
 
     /** Compact JSON Nautobot alert-enrichment payload for Alert Templates, Teams, ServiceNow, and AI workflows. */

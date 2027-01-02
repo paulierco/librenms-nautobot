@@ -4060,4 +4060,326 @@ ok(str_contains($devBlade, 'data-nb-lldp-update')
     && ! str_contains($lldpUpdBlock, 'innerHTML'),
     'lldp-update-ui: Mismatched Links button is version-gated, shows Before->After confirm, and uses safe inline DOM feedback (zero innerHTML)');
 
+// === PR 4 Part A: Comparison fixes ===
+// 1. matchInterface: never cross-type, numeric-only exact, fail closed on ambiguity.
+$p4Ifs = [
+    ['id' => 'gi-11', 'name' => 'GigabitEthernet1/1'],
+    ['id' => 'te-11', 'name' => 'TenGigabitEthernet1/1'],
+    ['id' => 'num-111', 'name' => '1/1/1'],
+    ['id' => 'num-1110', 'name' => '1/1/10'],
+    ['id' => 'eth-111', 'name' => 'Ethernet1/1/1'],
+    ['id' => 'dup-a', 'name' => 'GigabitEthernet2/1'],
+    ['id' => 'dup-b', 'name' => 'Gi2/1'],
+];
+ok((NautobotDataService::matchInterface($p4Ifs, 'TenGigabitEthernet1/1')['id'] ?? '') === 'te-11'
+    && (NautobotDataService::matchInterface($p4Ifs, 'Te1/1')['id'] ?? '') === 'te-11'
+    && (NautobotDataService::matchInterface($p4Ifs, 'Gi1/1')['id'] ?? '') === 'gi-11'
+    && NautobotDataService::matchInterface([['id' => 'gi-only', 'name' => 'GigabitEthernet1/1']], 'TenGigabitEthernet1/1') === null
+    && (NautobotDataService::matchInterface($p4Ifs, '1/1/1')['id'] ?? '') === 'num-111'
+    && NautobotDataService::matchInterface([['id' => 'eth-only', 'name' => 'Ethernet1/1/1']], '1/1/1') === null
+    && NautobotDataService::matchInterface($p4Ifs, 'GigabitEthernet2/1') !== null
+    && NautobotDataService::matchInterface([['id' => 'd1', 'name' => 'GigabitEthernet3/1'], ['id' => 'd2', 'name' => 'Gi3/1']], 'Giga3/1') === null
+    && NautobotDataService::matchInterface([['id' => 'd1', 'name' => 'Gi3/1'], ['id' => 'd2', 'name' => 'Gi3/1']], 'Gi3/1') === null
+    && NautobotDataService::matchInterface([['id' => 'd1', 'name' => 'GigabitEthernet4/1'], ['id' => 'd2', 'name' => 'gigabitethernet4/1']], 'Gi4/1') === null,
+    'pr4a-names: matchInterface is same-type only, numeric-only exact, and fails closed on ambiguity');
+
+// 2. matchOpticalSensorsToPort: strict whole-port boundaries, no guessing RX, fallback limits for RX only.
+$p4OptNeg = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/10 Rx Power', 'current' => -30.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 1/1/11 Rx Power', 'current' => -29.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 11/1/1 Rx Power', 'current' => -28.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 1/1/1.5 Rx Power', 'current' => -27.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 1/1/1 Optical Power', 'current' => -26.0, 'low_limit' => null, 'low_warn' => null],
+]);
+$p4OptTxLow = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Tx Power', 'current' => -26.0, 'low_limit' => null, 'low_warn' => null],
+]);
+$p4OptRxCustom = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Rx Power', 'current' => -20.0, 'low_limit' => -30.0, 'low_warn' => -25.0],
+]);
+$p4OptRxFallback = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Rx Power', 'current' => -19.5, 'low_limit' => null, 'low_warn' => null],
+]);
+$p4OptRxFallbackCrit = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Rx Power', 'current' => -25.5, 'low_limit' => null, 'low_warn' => null],
+]);
+ok($p4OptNeg === null
+    && $p4OptTxLow !== null && $p4OptTxLow['tx'] === -26.0 && $p4OptTxLow['rx'] === null && $p4OptTxLow['status'] === 'ok'
+    && $p4OptRxCustom !== null && $p4OptRxCustom['rx'] === -20.0 && $p4OptRxCustom['status'] === 'ok'
+    && $p4OptRxFallback !== null && $p4OptRxFallback['status'] === 'warn'
+    && $p4OptRxFallbackCrit !== null && $p4OptRxFallbackCrit['status'] === 'crit',
+    'pr4a-optics: matchOpticalSensorsToPort enforces port boundaries, ignores unclear direction, and applies -18/-25 only to RX without limits');
+
+// 3. peerNamesMatch: sw10 !== sw1; full name and first label exact match only.
+$p4PeerCmp = NautobotDataService::compareLldpToCables(
+    [
+        ['local_port' => '1/1/1', 'remote_device' => 'sw10.example.com', 'remote_port' => '1/1/1', 'protocol' => 'LLDP'],
+        ['local_port' => '1/1/2', 'remote_device' => 'sw1.example.com', 'remote_port' => '1/1/2', 'protocol' => 'LLDP'],
+    ],
+    [
+        ['name' => '1/1/1', 'remote' => 'sw1 : 1/1/1'],
+        ['name' => '1/1/2', 'remote' => 'sw1.corp.local : 1/1/2'],
+        ['name' => '1/1/3', 'remote' => 'printer-01 : eth0'],
+        ['name' => '1/1/4', 'remote' => 'down-host : eth0'],
+    ],
+    ['1/1/1', '1/1/2', '1/1/3']
+);
+ok(NautobotDataService::peerNamesMatch('sw10', 'sw1') === false
+    && NautobotDataService::peerNamesMatch('sw1.a.com', 'sw1') === true
+    && NautobotDataService::peerNamesMatch('192.168.4.3', '192.168.4.30') === false
+    && $p4PeerCmp['matched'] === 1
+    && count($p4PeerCmp['mismatches']) === 1
+    && $p4PeerCmp['mismatches'][0]['local_port'] === '1/1/1'
+    && count($p4PeerCmp['not_seen']) === 1
+    && $p4PeerCmp['not_seen'][0]['local_port'] === '1/1/3'
+    && $p4PeerCmp['not_seen'][0]['status'] === 'Not seen',
+    'pr4a-peers-notseen: peerNamesMatch rejects sw10/sw1 substring match and compareLldpToCables reports up ports with no LLDP as Not seen');
+
+// 4. reconcilePort mode + untagged VLAN fallback.
+$p4Rec = NautobotDataService::reconcilePort(
+    ['mode' => ['value' => 'access', 'label' => 'Access'], 'untagged_vlan' => ['vid' => 10]],
+    (object) ['ifVlan' => 0],
+    ['untagged_vlans' => [20], 'tagged_vlans' => [], 'mode' => 'access']
+);
+$p4RecMap = array_column($p4Rec, null, 'attribute');
+ok(($p4RecMap['Mode']['status'] ?? '') === 'match'
+    && ($p4RecMap['Native VLAN']['status'] ?? '') === 'drift'
+    && ($p4RecMap['Native VLAN']['librenms'] ?? '') === '20',
+    'pr4a-vlans-mode: reconcilePort compares mode and uses untagged_vlans when ifVlan is 0');
+
+// === PR 4 Part B: PortCheckService pure tests ===
+require_once __DIR__.'/../src/Services/PortCheckService.php';
+$pcClass = \LibreNMS\Plugins\Nautobot\Services\PortCheckService::class;
+$pcPorts = [
+    (object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifDescr' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifVlan' => 10, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 2, 'ifName' => '1/1/2', 'ifDescr' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifVlan' => 10, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 3, 'ifName' => '1/1/3', 'ifDescr' => '1/1/3', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'down', 'ifAdminStatus' => 'up', 'ifVlan' => 0, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 4, 'ifName' => '1/1/4', 'ifDescr' => '1/1/4', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifVlan' => 0, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 5, 'ifName' => 'Vlan10', 'ifDescr' => 'Vlan10', 'ifType' => 'l2vlan', 'ifOperStatus' => 'up'],
+    (object) ['port_id' => 6, 'ifName' => 'Loopback0', 'ifDescr' => 'Loopback0', 'ifType' => 'softwareLoopback', 'ifOperStatus' => 'up'],
+    (object) ['port_id' => 7, 'ifName' => 'Tunnel0', 'ifDescr' => 'Tunnel0', 'ifType' => 'tunnel', 'ifOperStatus' => 'up'],
+];
+$pcNbIfs = [
+    ['id' => 'nb-1', 'name' => '1/1/1', 'enabled' => true, 'mtu' => 1500, 'speed' => 1_000_000, 'untagged_vlan' => ['vid' => 10], 'tagged_vlans' => [['vid' => 10], ['vid' => 40]]],
+    ['id' => 'nb-2', 'name' => '1/1/2', 'enabled' => true, 'mtu' => 1500, 'speed' => 1_000_000, 'untagged_vlan' => ['vid' => 10], 'connected_endpoint' => ['device' => ['name' => 'printer-1'], 'name' => 'eth0']],
+    ['id' => 'nb-4a', 'name' => '1/1/4', 'enabled' => true],
+    ['id' => 'nb-4b', 'name' => '1/1/4', 'enabled' => true],
+];
+$pcOut = $pcClass::comparePorts(
+    $pcPorts,
+    $pcNbIfs,
+    [1 => ['tagged' => [10], 'untagged' => []]],
+    [],
+    [],
+    true,
+    '2027-01-02 12:00:00 UTC',
+    '2027-01-02 12:00:05 UTC',
+    ['device_id' => 42]
+);
+$pcDiffRows = array_values(array_filter($pcOut['rows'], static fn (array $r): bool => $r['status'] === 'different'));
+$pcNotSeen = array_values(array_filter($pcOut['rows'], static fn (array $r): bool => $r['status'] === 'not_seen'));
+ok($pcOut['title'] === '1 port is different from Nautobot'
+    && $pcOut['summary']['different'] === 1
+    && $pcOut['summary']['matched'] === 1
+    && $pcOut['summary']['not_in_nautobot'] === 1
+    && $pcOut['summary']['could_not_check'] === 1
+    && $pcOut['summary']['skipped_virtual'] === 3
+    && count($pcDiffRows) === 1
+    && str_contains($pcDiffRows[0]['meaning'], 'VLAN 40 is missing on the switch')
+    && count($pcNotSeen) === 1
+    && $pcNotSeen[0]['port'] === '1/1/2'
+    && count($pcOut['faceplate']) === 1
+    && array_column($pcOut['faceplate'][0]['top'], 'num') === [1, 3]
+    && array_column($pcOut['faceplate'][0]['bottom'], 'num') === [2, 4]
+    && $pcOut['faceplate'][0]['top'][1]['down'] === true,
+    'pr4b-portcheck-pure: skips virtuals, flags VLAN 40 missing, Not seen informational, ambiguous unchecked, odd-top/even-bottom faceplate');
+
+$pcAllMatch = $pcClass::comparePorts(
+    [(object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500]],
+    [['id' => 'nb-1', 'name' => '1/1/1', 'mtu' => 1500]],
+    [],
+    [],
+    [],
+    true,
+    '2027-01-02 12:00:00 UTC',
+    '2027-01-02 12:00:05 UTC'
+);
+$pcCsvDiffOnly = $pcClass::toCsv(['rows' => [['port' => '1/1/1', 'checked' => 'Description', 'nautobot' => '=CMD()', 'librenms' => '+evil', 'meaning' => '@formula', 'status' => 'different'], ['port' => '1/1/2', 'checked' => 'MTU', 'nautobot' => '1500', 'librenms' => '1500', 'meaning' => 'Same', 'status' => 'same']], 'could_not_check' => []], false);
+$pcCsvAll = $pcClass::toCsv(['rows' => [['port' => '1/1/1', 'checked' => 'Description', 'nautobot' => '=CMD()', 'librenms' => '+evil', 'meaning' => '@formula', 'status' => 'different'], ['port' => '1/1/2', 'checked' => 'MTU', 'nautobot' => '1500', 'librenms' => '1500', 'meaning' => 'Same', 'status' => 'same']], 'could_not_check' => []], true);
+$pcAmbFp = $pcClass::buildFaceplateGroups([
+    ['name' => '1/1/1', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+    ['name' => '1/1/1', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+    ['name' => '1/1/2', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+    ['name' => '1/1/3', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+]);
+ok($pcAllMatch['title'] === 'All 1 port matches Nautobot'
+    && $pcAmbFp === []
+    && str_contains($pcCsvDiffOnly, "\"'=CMD()\"")
+    && str_contains($pcCsvDiffOnly, "\"'+evil\"")
+    && str_contains($pcCsvDiffOnly, "\"'@formula\"")
+    && ! str_contains($pcCsvDiffOnly, '1/1/2')
+    && str_contains($pcCsvAll, '1/1/2'),
+    'pr4b-csv-faceplate: escapes spreadsheet formulas, respects include_matching, and hides unclear faceplate');
+
+// === PR 4 Round 2: B2, B3, B4 pure tests (updated for R2: other port has VLAN/LAG data) ===
+$pcB3 = $pcClass::comparePorts(
+    [
+        (object) ['port_id' => 10, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+        (object) ['port_id' => 11, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+        (object) ['port_id' => 12, 'ifName' => '1/1/3', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+        (object) ['port_id' => 13, 'ifName' => '1/1/4', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+    ],
+    [
+        ['id' => 'nb-10', 'name' => '1/1/1', 'mtu' => 1500, 'tagged_vlans' => [['vid' => 40]]],
+        ['id' => 'nb-11', 'name' => '1/1/2', 'mtu' => 1500, 'lag' => ['name' => 'Po10']],
+        ['id' => 'nb-12', 'name' => '1/1/3', 'mtu' => 1500, 'connected_endpoint' => ['device' => ['id' => 'peer-uuid-no-name'], 'name' => 'Gi1/0/1']],
+        ['id' => 'nb-13', 'name' => '1/1/4', 'mtu' => 1500, 'tagged_vlans' => [['vid' => 20]], 'lag' => ['name' => 'Po10']],
+    ],
+    [13 => ['tagged' => [20], 'untagged' => []]],
+    [13 => 'Po10'],
+    [12 => 'sw-peer : Gi1/0/1'],
+    true,
+    '2027-01-02 12:00:00 UTC',
+    '2027-01-02 12:00:05 UTC',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcB3Diffs = array_values(array_filter($pcB3['rows'], static fn (array $r): bool => $r['status'] === 'different'));
+$pcB3DiffMeanings = implode(' | ', array_column($pcB3Diffs, 'meaning'));
+ok($pcB3['summary']['different'] === 2
+    && $pcB3['summary']['matched'] === 1
+    && $pcB3['summary']['could_not_check'] === 1
+    && str_contains($pcB3DiffMeanings, 'VLAN 40 is missing on the switch')
+    && str_contains($pcB3DiffMeanings, 'LAG Po10 is documented in Nautobot but not found on the switch')
+    && ! str_contains($pcB3['title'], 'All '),
+    'pr4c-b3-b2: one-sided VLAN/LAG differences are reported when device has VLAN/LAG data, unknown depth=1 peer is unchecked');
+
+// === PR 4 Round 3: R2 (no VLAN/LAG data collected) & R3 (failed queries with empty Nautobot attributes) ===
+$pcR2NoData = $pcClass::comparePorts(
+    [
+        (object) ['port_id' => 20, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+        (object) ['port_id' => 21, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 0],
+    ],
+    [
+        ['id' => 'nb-20', 'name' => '1/1/1', 'mtu' => 1500, 'tagged_vlans' => [['vid' => 40]], 'untagged_vlan' => ['vid' => 10]],
+        ['id' => 'nb-21', 'name' => '1/1/2', 'mtu' => 1500, 'lag' => ['name' => 'Po10']],
+    ],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+ok($pcR2NoData['summary']['different'] === 0
+    && $pcR2NoData['summary']['matched'] === 0
+    && $pcR2NoData['summary']['could_not_check'] === 2
+    && ! str_contains($pcR2NoData['title'], 'All '),
+    'pr4d-r2-nodata: device with no VLAN or LAG data collected in LibreNMS marks one-sided ports unchecked, not different');
+
+$pcR3FailVlans = $pcClass::comparePorts(
+    [(object) ['port_id' => 30, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-30', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'tagged']]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => false, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcR3FailLag = $pcClass::comparePorts(
+    [(object) ['port_id' => 31, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500]],
+    [['id' => 'nb-31', 'name' => '1/1/1', 'mtu' => 1500]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => false, 'links_ok' => true]
+);
+$pcR3FailLinks = $pcClass::comparePorts(
+    [(object) ['port_id' => 32, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500]],
+    [['id' => 'nb-32', 'name' => '1/1/1', 'mtu' => 1500]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => false]
+);
+ok($pcR3FailVlans['summary']['different'] === 0 && $pcR3FailVlans['summary']['matched'] === 0 && $pcR3FailVlans['summary']['could_not_check'] === 1 && ! str_contains($pcR3FailVlans['title'], 'All ')
+    && $pcR3FailLag['summary']['different'] === 0 && $pcR3FailLag['summary']['matched'] === 0 && $pcR3FailLag['summary']['could_not_check'] === 1 && ! str_contains($pcR3FailLag['title'], 'All ')
+    && $pcR3FailLinks['summary']['different'] === 0 && $pcR3FailLinks['summary']['matched'] === 0 && $pcR3FailLinks['summary']['could_not_check'] === 1 && ! str_contains($pcR3FailLinks['title'], 'All '),
+    'pr4d-r3-failed-queries: failed vlans/lag/links queries mark ports unchecked and skip Mode guess even when Nautobot is empty');
+
+// === PR 4 Round 4: R2b (no ports_vlans rows + ifVlan > 0 must not falsely flag tagged/tagged-all Mode as access) ===
+$pcR2bTaggedWithVlan = $pcClass::comparePorts(
+    [(object) ['port_id' => 40, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-40', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'tagged'], 'untagged_vlan' => ['vid' => 10], 'tagged_vlans' => [['vid' => 40]]]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcR2bTaggedEmpty = $pcClass::comparePorts(
+    [(object) ['port_id' => 41, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-41', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'tagged'], 'tagged_vlans' => []]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcR2bAccessOk = $pcClass::comparePorts(
+    [(object) ['port_id' => 42, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-42', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'access'], 'untagged_vlan' => ['vid' => 10]]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+ok($pcR2bTaggedWithVlan['summary']['different'] === 0 && $pcR2bTaggedWithVlan['summary']['matched'] === 0 && $pcR2bTaggedWithVlan['summary']['could_not_check'] === 1
+    && $pcR2bTaggedEmpty['summary']['different'] === 0 && $pcR2bTaggedEmpty['summary']['matched'] === 0 && $pcR2bTaggedEmpty['summary']['could_not_check'] === 1
+    && $pcR2bAccessOk['summary']['different'] === 0 && $pcR2bAccessOk['summary']['matched'] === 1 && $pcR2bAccessOk['summary']['could_not_check'] === 0,
+    'pr4e-r2b-mode-nodata: skips tagged Mode guess when ports_vlans is empty (even with ifVlan=10) while keeping access match');
+
+$pcB4Missing = $pcClass::comparePorts(
+    [
+        (object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500],
+        (object) ['port_id' => 2, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500],
+    ],
+    [['id' => 'nb-1', 'name' => '1/1/1', 'mtu' => 1500]],
+    [],
+    [],
+    [],
+    true
+);
+$pcB4Unchecked = $pcClass::comparePorts(
+    [(object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500]],
+    [['id' => 'nb-1', 'name' => '1/1/1', 'mtu' => 1500, 'tagged_vlans' => [['vid' => 40]]]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => false, 'lag_ok' => true, 'links_ok' => true]
+);
+ok($pcB4Missing['title'] === '1 port is not in Nautobot'
+    && $pcB4Unchecked['summary']['matched'] === 0
+    && $pcB4Unchecked['summary']['could_not_check'] === 1
+    && $pcB4Unchecked['title'] === '1 port could not be checked',
+    'pr4c-b4: title never claims All match when ports are missing or LibreNMS query failed');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";

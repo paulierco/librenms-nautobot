@@ -86,6 +86,11 @@
             </div>
 
             <div class="panel-body">
+                <div class="nb-subtabs" role="tablist" aria-label="Nautobot device views">
+                    <button type="button" class="nb-subtab is-active" role="tab" aria-selected="true" aria-controls="nb-overview-panel" id="nb-tab-btn-overview" data-nb-subtab="overview">Overview</button>
+                    <button type="button" class="nb-subtab" role="tab" aria-selected="false" aria-controls="nb-ports" id="nb-tab-btn-ports" data-nb-subtab="ports">Port check</button>
+                </div>
+                <div id="nb-overview-panel" role="tabpanel" aria-labelledby="nb-tab-btn-overview">
                 @if(!$configured)
                     @include('nautobot::partials._empty', ['icon' => 'fa-plug', 'title' => 'Nautobot is not configured yet', 'body' => 'Set the Nautobot URL and API token in the plugin settings, or as NAUTOBOT_URL and NAUTOBOT_TOKEN in /opt/librenms/.env.', 'settings' => true])
                 @elseif($error)
@@ -1733,9 +1738,11 @@
                     @php
                         $lldpUndoc = $lldpAudit['undocumented'] ?? [];
                         $lldpMis = $lldpAudit['mismatches'] ?? [];
+                        $lldpNotSeen = $lldpAudit['not_seen'] ?? [];
                         $lldpMatched = (int) ($lldpAudit['matched'] ?? 0);
                         $lldpIssues = count($lldpUndoc) + count($lldpMis);
-                        $lldpTotal = $lldpMatched + $lldpIssues;
+                        $lldpExpandCount = $lldpIssues + count($lldpNotSeen);
+                        $lldpTotal = $lldpMatched + $lldpExpandCount;
                     @endphp
                     @if(!empty($lldpAudit['enabled']) && $lldpTotal > 0)
                         <div class="nb-card" id="nb-lldp-audit-card">
@@ -1746,19 +1753,20 @@
                                     <span class="label label-success" @if($lldpAliasMatched > 0) title="{{ $lldpAliasMatched }} resolved via device binding / IP alias" @endif>{{ $lldpMatched }} matched</span>
                                     @if(count($lldpUndoc) > 0)<span class="label label-warning">{{ count($lldpUndoc) }} undocumented</span>@endif
                                     @if(count($lldpMis) > 0)<span class="label label-danger">{{ count($lldpMis) }} mismatched</span>@endif
-                                    @if($lldpIssues > 0)
-                                        <button type="button" class="btn btn-default btn-xs" id="nb-lldp-toggle" data-nb-lldp-count="{{ $lldpIssues }}">
-                                            <i class="fa fa-chevron-down"></i> Show Ports ({{ $lldpIssues }})
+                                    @if(count($lldpNotSeen) > 0)<span class="label label-default" title="Port is up with a documented cable, but no LLDP/CDP neighbor was seen — many devices do not send LLDP.">{{ count($lldpNotSeen) }} not seen</span>@endif
+                                    @if($lldpExpandCount > 0)
+                                        <button type="button" class="btn btn-default btn-xs" id="nb-lldp-toggle" data-nb-lldp-count="{{ $lldpExpandCount }}">
+                                            <i class="fa fa-chevron-down"></i> Show Ports ({{ $lldpExpandCount }})
                                         </button>
                                     @endif
                                 </span>
                             </h4>
                             <div id="nb-lldp-msg" role="status" aria-live="polite" style="font-size:12px;margin-top:8px" hidden></div>
-                            @if($lldpIssues === 0)
+                            @if($lldpExpandCount === 0)
                                 <p class="text-muted" style="font-size:12px;margin:8px 0 0">All {{ $lldpMatched }} active LLDP/CDP neighbor(s) match documented Nautobot cables.</p>
                             @else
                                 <div id="nb-lldp-body" hidden style="margin-top:10px">
-                                    @if($lldpIssues > 5)
+                                    @if($lldpExpandCount > 5)
                                         <div style="margin-bottom:8px">
                                             <input type="search" id="nb-lldp-filter" class="form-control input-sm" placeholder="Filter ports or neighbors…" style="max-width:280px">
                                         </div>
@@ -1858,6 +1866,29 @@
                                                                     </button>
                                                                 </td>
                                                             @endif
+                                                        </tr>
+                                                    @endforeach
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    @endif
+                                    @if(count($lldpNotSeen) > 0)
+                                        <div style="font-size:11px;font-weight:700;color:var(--nb-muted);text-transform:uppercase;margin:{{ $lldpIssues > 0 ? '12px' : '0' }} 0 4px">Not seen (documented cable, port is up, no LLDP/CDP neighbor — many devices do not send LLDP)</div>
+                                        <div class="table-responsive">
+                                            <table class="nb-table">
+                                                <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Status</th></tr></thead>
+                                                <tbody>
+                                                    @foreach($lldpNotSeen as $nsl)
+                                                        <tr data-nb-lldp-row>
+                                                            <td>
+                                                                @if(!empty($nsl['local_port_url']))
+                                                                    <a href="{{ url($nsl['local_port_url']) }}"><code>{{ $nsl['local_port'] }}</code></a>
+                                                                @else
+                                                                    <code>{{ $nsl['local_port'] }}</code>
+                                                                @endif
+                                                            </td>
+                                                            <td>{{ $nsl['nautobot_remote'] ?? '—' }}</td>
+                                                            <td><span class="label label-default">Not seen</span></td>
                                                         </tr>
                                                     @endforeach
                                                 </tbody>
@@ -2105,6 +2136,10 @@
                     @endif
                     </div>
                 @endif
+                </div>
+                <div id="nb-ports" role="tabpanel" aria-labelledby="nb-tab-btn-ports" data-nb-port-check-url="{{ route('device.nautobot.port_check', ['device' => $device->device_id]) }}" hidden>
+                    <p class="text-muted" style="font-size:13px;margin:0">Open this tab to run a read-only port check against Nautobot.</p>
+                </div>
             </div>
         </div>
     </div>

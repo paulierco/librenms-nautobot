@@ -7839,6 +7839,341 @@ try {
     DB::table('links')->where('local_device_id', $d1->device_id)->whereIn('local_port_id', [$lmPortLocal1->port_id, $lmPortLocal2->port_id])->delete();
     DB::table('ports')->whereIn('port_id', [$lmPortLocal1->port_id, $lmPortLocal2->port_id, $lmPortPeer1->port_id, $lmPortPeer2->port_id])->delete();
 
+    echo "\n=== PR 4: Port check (#nb-ports) ===\n";
+
+    // pr4b-route-auth + stale fallback + CSV export.
+    $setPluginSettings(['cache_ttl' => 60]);
+    $pcMode = 'ok';
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pcMode, $d1Uuid) {
+        if ($pcMode === 'down') {
+            return Http::response(['detail' => 'boom'], 500);
+        }
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-pc-1', 'name' => '1/1/1', 'description' => '=CMD()', 'mtu' => 1500, 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $pcPrevAlias = (string) (DB::table('ports')->where('port_id', $p1->port_id)->value('ifAlias') ?? '');
+    DB::table('ports')->where('port_id', $p1->port_id)->update(['ifAlias' => 'live-desc']);
+    $pcUnauthRes = $send('GET', "/device/{$d2->device_id}/nautobot/port-check", ['Accept' => 'application/json'], null, $restricted);
+    $pcOkRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?refresh=1", ['Accept' => 'application/json'], null, $admin);
+    $pcOkJson = json_decode((string) $pcOkRes->getContent(), true) ?: [];
+    $pcCsvRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?format=csv&include_matching=1", [], null, $admin);
+    $pcMode = 'down';
+    Cache::forget('nautobot.circuit_breaker');
+    $pcStaleRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?refresh=1", ['Accept' => 'application/json'], null, $admin);
+    $pcStaleJson = json_decode((string) $pcStaleRes->getContent(), true) ?: [];
+    $pcTabHtml = $send('GET', "/device/{$d1->device_id}/nautobot", [], null, $admin);
+    $pcTabBody = (string) $pcTabHtml->getContent();
+    DB::table('ports')->where('port_id', $p1->port_id)->update(['ifAlias' => $pcPrevAlias]);
+    $check(
+        $pcUnauthRes->getStatusCode() === 403
+        && $pcOkRes->getStatusCode() === 200
+        && ! empty($pcOkJson['ok'])
+        && str_contains((string) $pcCsvRes->headers->get('Content-Type', ''), 'text/csv')
+        && str_contains((string) $pcCsvRes->getContent(), "\"'=CMD()\"")
+        && ! empty($pcStaleJson['stale'])
+        && ! empty($pcStaleJson['ok'])
+        && str_contains($pcTabBody, 'id="nb-ports"')
+        && str_contains($pcTabBody, 'data-nb-port-check-url=')
+        && str_contains($pcTabBody, 'Port check'),
+        'pr4b-route-auth-stale-csv: enforces 403 on restricted user, serves JSON/formula-safe CSV, falls back to stale on 500, and embeds lazy #nb-ports tab',
+        json_encode(['unauth' => $pcUnauthRes->getStatusCode(), 'ok' => $pcOkRes->getStatusCode(), 'stale' => $pcStaleJson['stale'] ?? null, 'csvHas' => str_contains((string) $pcCsvRes->getContent(), "'=CMD()")])
+    );
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr4b-500-ports: Fixed DB query count and timing with 500 physical ports, real VLANs, LAG stack, and LLDP links.
+    $pc500Dev = new Device();
+    $pc500Dev->hostname = 'sw-pc-500';
+    $pc500Dev->sysName = 'sw-pc-500';
+    $pc500Dev->status = 1;
+    $pc500Dev->status_reason = '';
+    $pc500Dev->disabled = 0;
+    $pc500Dev->save();
+    $pr1CreatedDeviceIds[] = $pc500Dev->device_id;
+    $pc500PortRows = [];
+    for ($i = 1; $i <= 500; $i++) {
+        $slot = intdiv($i - 1, 48) + 1;
+        $num = (($i - 1) % 48) + 1;
+        $pc500PortRows[] = [
+            'device_id' => $pc500Dev->device_id,
+            'ifIndex' => $i,
+            'ifName' => "1/{$slot}/{$num}",
+            'ifDescr' => "1/{$slot}/{$num}",
+            'ifType' => 'ethernetCsmacd',
+            'ifAdminStatus' => 'up',
+            'ifOperStatus' => $i % 10 === 0 ? 'down' : 'up',
+            'ifSpeed' => 1_000_000_000,
+            'ifMtu' => 1500,
+            'ifVlan' => 10,
+            'deleted' => 0,
+        ];
+    }
+    // Add one LAG parent port (ifType = ieee8023adLag) for real ports_stack verification.
+    $pc500PortRows[] = [
+        'device_id' => $pc500Dev->device_id,
+        'ifIndex' => 900,
+        'ifName' => 'Po10',
+        'ifDescr' => 'Po10',
+        'ifType' => 'ieee8023adLag',
+        'ifAdminStatus' => 'up',
+        'ifOperStatus' => 'up',
+        'ifSpeed' => 2_000_000_000,
+        'ifMtu' => 1500,
+        'ifVlan' => 10,
+        'deleted' => 0,
+    ];
+    foreach (array_chunk($pc500PortRows, 100) as $chunk) {
+        DB::table('ports')->insert($chunk);
+    }
+    $pc500First2 = DB::table('ports')->where('device_id', $pc500Dev->device_id)->whereIn('ifIndex', [1, 2])->orderBy('ifIndex')->get(['port_id', 'ifIndex'])->all();
+    $pc500LagPort = DB::table('ports')->where('device_id', $pc500Dev->device_id)->where('ifIndex', 900)->first(['port_id', 'ifIndex']);
+    $pc500P1Id = (int) $pc500First2[0]->port_id;
+    $pc500P2Id = (int) $pc500First2[1]->port_id;
+    $pc500LagId = (int) $pc500LagPort->port_id;
+    // Real ports_vlans rows (untagged=0 tagged 40 on port 1, untagged=1 native 10 on port 2).
+    DB::table('ports_vlans')->insert([
+        ['device_id' => $pc500Dev->device_id, 'port_id' => $pc500P1Id, 'vlan' => 40, 'baseport' => 0, 'priority' => 0, 'state' => '', 'cost' => 0, 'untagged' => 0],
+        ['device_id' => $pc500Dev->device_id, 'port_id' => $pc500P2Id, 'vlan' => 10, 'baseport' => 0, 'priority' => 0, 'state' => '', 'cost' => 0, 'untagged' => 1],
+    ]);
+    // Real ports_stack rows: standard (low=LAG, high=member) on port 1 + 26.9.0 fallback (high=LAG, low=member) on port 2.
+    DB::table('ports_stack')->insert([
+        ['device_id' => $pc500Dev->device_id, 'low_port_id' => $pc500LagId, 'low_ifIndex' => 900, 'high_port_id' => $pc500P1Id, 'high_ifIndex' => 1, 'ifStackStatus' => 'active'],
+        ['device_id' => $pc500Dev->device_id, 'low_port_id' => $pc500P2Id, 'low_ifIndex' => 2, 'high_port_id' => $pc500LagId, 'high_ifIndex' => 900, 'ifStackStatus' => 'active'],
+    ]);
+    // Real LLDP link on port 1 pointing to d1 (sw-alpha) whose Nautobot peer device has depth=1 (id only, NO name).
+    $pc500Lnk = new Link();
+    $pc500Lnk->local_device_id = $pc500Dev->device_id;
+    $pc500Lnk->local_port_id = $pc500P1Id;
+    $pc500Lnk->remote_device_id = $d1->device_id;
+    $pc500Lnk->remote_hostname = 'sw-alpha';
+    $pc500Lnk->remote_port = '1/1/1';
+    $pc500Lnk->remote_version = '1.0';
+    $pc500Lnk->protocol = 'lldp';
+    $pc500Lnk->active = 1;
+    $pc500Lnk->save();
+
+    $pc500NbIfs = [];
+    for ($i = 1; $i <= 500; $i++) {
+        $slot = intdiv($i - 1, 48) + 1;
+        $num = (($i - 1) % 48) + 1;
+        $row = [
+            'id' => 'nb500-'.$i,
+            'name' => "1/{$slot}/{$num}",
+            'enabled' => true,
+            'mtu' => $i <= 3 ? 9000 : 1500,
+            'speed' => 1_000_000,
+            'untagged_vlan' => ['vid' => 10],
+        ];
+        if ($i === 1) {
+            $row['lag'] = ['name' => 'Po10'];
+            $row['tagged_vlans'] = [['vid' => 40]];
+            // depth=1 shape: peer device has ONLY id (no name!)
+            $row['connected_endpoint'] = ['id' => 'ep-1', 'name' => '1/1/1', 'device' => ['id' => $d1Uuid, 'object_type' => 'dcim.device']];
+        } elseif ($i === 2) {
+            $row['lag'] = ['name' => 'Po10'];
+        }
+        $pc500NbIfs[] = $row;
+    }
+    $pc500NbIfs[] = ['id' => 'nb500-po10', 'name' => 'Po10', 'enabled' => true, 'mtu' => 1500, 'speed' => 2_000_000, 'untagged_vlan' => ['vid' => 10]];
+
+    $pc500Urls = [];
+    $pc500Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-pc500.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($pc500NbIfs, $d1Uuid, &$pc500Urls) {
+        $pc500Urls[] = $req->url();
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/' && str_contains($req->url(), 'id=')) {
+            if (str_contains($req->url(), 'id%5B') || str_contains($req->url(), 'id[')) {
+                return Http::response(['detail' => 'Invalid PHP array query syntax'], 400);
+            }
+
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha']]], 200);
+        }
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => '55550000-0000-4000-8000-000000000500', 'name' => 'sw-pc-500', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+            $off = (int) ($q['offset'] ?? 0);
+            $lim = (int) ($q['limit'] ?? 250);
+            $slice = array_slice($pc500NbIfs, $off, $lim);
+            $next = ($off + $lim) < count($pc500NbIfs) ? 'https://nb-pc500.test/api/dcim/interfaces/?limit='.$lim.'&offset='.($off + $lim) : null;
+
+            return Http::response(['count' => count($pc500NbIfs), 'next' => $next, 'results' => $slice], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    // Record DB query counts strictly for loadLibreNmsPortData() (bulk load) and full forDevice() (500 ports + LAG + VLANs + LLDP).
+    $pc500Queries = 0;
+    $pc500Counting = true;
+    DB::listen(function () use (&$pc500Counting, &$pc500Queries): void {
+        if ($pc500Counting) {
+            $pc500Queries++;
+        }
+    });
+    $pc500LoadT0 = microtime(true);
+    $pc500Live = \LibreNMS\Plugins\Nautobot\Services\PortCheckService::loadLibreNmsPortData((int) $pc500Dev->device_id);
+    $pc500LoadQueries = $pc500Queries;
+    $pc500LoadMs = round((microtime(true) - $pc500LoadT0) * 1000, 1);
+
+    $pc500Queries = 0;
+    $pc500T0 = microtime(true);
+    $pc500Res = (new \LibreNMS\Plugins\Nautobot\Services\PortCheckService())->forDevice($pc500Dev, $pc500Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pc500Client), true);
+    $pc500Ms = round((microtime(true) - $pc500T0) * 1000, 1);
+    $pc500Counting = false;
+
+    $pc500P1Diffs = array_values(array_filter($pc500Res['rows'] ?? [], static fn (array $r): bool => ($r['port'] ?? '') === '1/1/1' && ($r['status'] ?? '') === 'different'));
+    $pc500P1DiffAttrs = array_column($pc500P1Diffs, 'checked');
+
+    DB::table('links')->where('local_device_id', $pc500Dev->device_id)->delete();
+    DB::table('ports_stack')->where('device_id', $pc500Dev->device_id)->delete();
+    DB::table('ports_vlans')->where('device_id', $pc500Dev->device_id)->delete();
+    DB::table('ports')->where('device_id', $pc500Dev->device_id)->delete();
+    echo "INFO pr4b-500-ports: load_queries={$pc500LoadQueries} load_ms={$pc500LoadMs} total_queries={$pc500Queries} total_ms={$pc500Ms} diff=".($pc500Res['summary']['different'] ?? -1).' matched='.($pc500Res['summary']['matched'] ?? -1).' lag_ok='.json_encode($pc500Live['lag_ok']).' vlans_ok='.json_encode($pc500Live['vlans_ok'])."\n";
+    $check(
+        ! empty($pc500Res['ok'])
+        && ! empty($pc500Live['lag_ok']) && ! empty($pc500Live['vlans_ok']) && ! empty($pc500Live['links_ok'])
+        && ($pc500Live['lag_by_port'][$pc500P1Id] ?? '') === 'Po10'
+        && ($pc500Live['lag_by_port'][$pc500P2Id] ?? '') === 'Po10'
+        && ! in_array('Cable Peer', $pc500P1DiffAttrs, true)
+        && ! in_array('LAG Membership', $pc500P1DiffAttrs, true)
+        && ! in_array('Tagged VLANs', $pc500P1DiffAttrs, true)
+        && ($pc500Res['summary']['could_not_check'] ?? -1) === 0
+        && $pc500LoadQueries <= 7
+        && $pc500Queries <= 35
+        && ($pc500Res['summary']['different'] ?? -1) === 3
+        && ($pc500Res['summary']['matched'] ?? -1) === 498
+        && ($pc500Res['title'] ?? '') === '3 ports are different from Nautobot',
+        'pr4b-500-ports: checks 500 ports + real ports_stack/ports_vlans/depth=1 LLDP peer in fixed queries',
+        "load_queries={$pc500LoadQueries} total_queries={$pc500Queries} links_ok=".json_encode($pc500Live['links_ok']).' lag1='.json_encode($pc500Live['lag_by_port'][$pc500P1Id] ?? null).' lag2='.json_encode($pc500Live['lag_by_port'][$pc500P2Id] ?? null).' p1Diffs='.json_encode($pc500P1DiffAttrs).' cnc='.json_encode($pc500Res['could_not_check'] ?? []).' urls='.json_encode($pc500Urls).' summary='.json_encode($pc500Res['summary'] ?? null)
+    );
+
+    // pr4d-r1-alias: Shared LLDP alias resolver — unique vs duplicate sysName for IP-only peers + pinned binding on port page.
+    $r1PinnedUuid = '66660000-0000-4000-8000-000000000601';
+    $r1Local = new Device();
+    $r1Local->hostname = 'sw-r1-local';
+    $r1Local->sysName = 'sw-r1-local';
+    $r1Local->status = 1;
+    $r1Local->status_reason = '';
+    $r1Local->disabled = 0;
+    $r1Local->save();
+    $pr1CreatedDeviceIds[] = $r1Local->device_id;
+
+    $r1IpUniq = new Device();
+    $r1IpUniq->hostname = '10.250.0.10';
+    $r1IpUniq->sysName = 'sw-uniq-ip-peer';
+    $r1IpUniq->status = 1;
+    $r1IpUniq->status_reason = '';
+    $r1IpUniq->disabled = 0;
+    $r1IpUniq->save();
+    $pr1CreatedDeviceIds[] = $r1IpUniq->device_id;
+
+    $r1IpDupA = new Device();
+    $r1IpDupA->hostname = '10.250.0.11';
+    $r1IpDupA->sysName = 'dup-sysname-peer';
+    $r1IpDupA->status = 1;
+    $r1IpDupA->status_reason = '';
+    $r1IpDupA->disabled = 0;
+    $r1IpDupA->save();
+    $pr1CreatedDeviceIds[] = $r1IpDupA->device_id;
+
+    $r1IpDupB = new Device();
+    $r1IpDupB->hostname = '10.250.0.12';
+    $r1IpDupB->sysName = 'dup-sysname-peer';
+    $r1IpDupB->status = 1;
+    $r1IpDupB->status_reason = '';
+    $r1IpDupB->disabled = 0;
+    $r1IpDupB->save();
+    $pr1CreatedDeviceIds[] = $r1IpDupB->device_id;
+
+    $r1Pinned = new Device();
+    $r1Pinned->hostname = 'sw-old-pinned-name';
+    $r1Pinned->sysName = 'sw-old-pinned-name';
+    $r1Pinned->status = 1;
+    $r1Pinned->status_reason = '';
+    $r1Pinned->disabled = 0;
+    $r1Pinned->save();
+    $pr1CreatedDeviceIds[] = $r1Pinned->device_id;
+    SettingsStore::setDeviceBinding($r1Pinned->device_id, $r1PinnedUuid);
+
+    $r1P1Id = (int) DB::table('ports')->insertGetId([
+        'device_id' => $r1Local->device_id, 'ifIndex' => 1, 'ifName' => '1/1/1', 'ifDescr' => '1/1/1',
+        'ifType' => 'ethernetCsmacd', 'ifAdminStatus' => 'up', 'ifOperStatus' => 'up', 'ifSpeed' => 1_000_000_000, 'ifMtu' => 1500, 'ifVlan' => 0, 'deleted' => 0,
+    ]);
+    $r1P2Id = (int) DB::table('ports')->insertGetId([
+        'device_id' => $r1Local->device_id, 'ifIndex' => 2, 'ifName' => '1/1/2', 'ifDescr' => '1/1/2',
+        'ifType' => 'ethernetCsmacd', 'ifAdminStatus' => 'up', 'ifOperStatus' => 'up', 'ifSpeed' => 1_000_000_000, 'ifMtu' => 1500, 'ifVlan' => 0, 'deleted' => 0,
+    ]);
+    $r1P3Id = (int) DB::table('ports')->insertGetId([
+        'device_id' => $r1Local->device_id, 'ifIndex' => 3, 'ifName' => '1/1/3', 'ifDescr' => '1/1/3',
+        'ifType' => 'ethernetCsmacd', 'ifAdminStatus' => 'up', 'ifOperStatus' => 'up', 'ifSpeed' => 1_000_000_000, 'ifMtu' => 1500, 'ifVlan' => 0, 'deleted' => 0,
+    ]);
+
+    foreach ([
+        [$r1P1Id, $r1IpUniq->device_id, '10.250.0.10', 'Gi1/0/1'],
+        [$r1P2Id, $r1IpDupA->device_id, '10.250.0.11', 'Gi1/0/1'],
+        [$r1P3Id, $r1Pinned->device_id, 'sw-old-pinned-name', 'Gi1/0/1'],
+    ] as [$lpId, $rdId, $rHost, $rPort]) {
+        $lnk = new Link();
+        $lnk->local_device_id = $r1Local->device_id;
+        $lnk->local_port_id = $lpId;
+        $lnk->remote_device_id = $rdId;
+        $lnk->remote_hostname = $rHost;
+        $lnk->remote_port = $rPort;
+        $lnk->remote_version = '1.0';
+        $lnk->protocol = 'lldp';
+        $lnk->active = 1;
+        $lnk->save();
+    }
+
+    $r1Live = \LibreNMS\Plugins\Nautobot\Services\PortCheckService::loadLibreNmsPortData((int) $r1Local->device_id);
+    $r1Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r1.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($r1PinnedUuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => '66660000-0000-4000-8000-000000000600', 'name' => 'sw-r1-local', 'status' => ['name' => 'Active']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                'id' => '66660000-0000-4000-8000-000000000613',
+                'name' => '1/1/3',
+                'enabled' => true,
+                'mtu' => 1500,
+                'connected_endpoint' => ['id' => 'ep-r1', 'name' => 'Gi1/0/1', 'device' => ['id' => $r1PinnedUuid, 'name' => 'nb-renamed-peer']],
+            ]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r1PortObj = (object) ['port_id' => $r1P3Id, 'device_id' => $r1Local->device_id, 'ifName' => '1/1/3', 'ifDescr' => '1/1/3', 'ifOperStatus' => 'up', 'ifMtu' => 1500];
+    $r1PortRes = (new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r1Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r1Client)))->forPort($r1Local, $r1PortObj, true);
+    $r1CablePeerRows = array_values(array_filter($r1PortRes['portReconciliation'] ?? [], static fn (array $r): bool => ($r['attribute'] ?? '') === 'Cable Peer'));
+
+    SettingsStore::clearDeviceBinding($r1Pinned->device_id);
+    DB::table('links')->where('local_device_id', $r1Local->device_id)->delete();
+    DB::table('ports')->where('device_id', $r1Local->device_id)->delete();
+
+    $check(
+        ($r1Live['link_aliases_by_port'][$r1P1Id]['name'] ?? '') === 'sw-uniq-ip-peer'
+        && empty($r1Live['link_aliases_by_port'][$r1P1Id]['explicit'])
+        && ! isset($r1Live['link_aliases_by_port'][$r1P2Id])
+        && ($r1Live['link_aliases_by_port'][$r1P3Id]['uuid'] ?? '') === strtolower($r1PinnedUuid)
+        && ! empty($r1Live['link_aliases_by_port'][$r1P3Id]['explicit'])
+        && count($r1CablePeerRows) === 1
+        && ($r1CablePeerRows[0]['status'] ?? '') === 'match',
+        'pr4d-r1-alias: unique sysName resolves IP peer, duplicate sysName fails closed, and port page honors pinned UUID binding',
+        'aliases='.json_encode($r1Live['link_aliases_by_port'] ?? null).' cablePeer='.json_encode($r1CablePeerRows)
+    );
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();

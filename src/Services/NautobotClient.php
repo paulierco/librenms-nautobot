@@ -256,15 +256,16 @@ class NautobotClient
 
             $t0 = microtime(true);
             try {
-                $resp = Http::connectTimeout($reqConnectTimeout)
+                $httpReq = Http::connectTimeout($reqConnectTimeout)
                     ->timeout($reqTimeout)
                     ->withOptions(['verify' => $this->effectiveVerifyOption()])
                     ->withHeaders([
                         'Authorization' => 'Token '.$this->token,
                         'Accept' => 'application/json',
                         'X-Request-ID' => $reqId,
-                    ])
-                    ->get($url, $query);
+                    ]);
+                // Omit the 2nd argument when $query is empty so Laravel/Guzzle preserves any query string in $url (e.g. repeated id=...).
+                $resp = $query === [] ? $httpReq->get($url) : $httpReq->get($url, $query);
 
                 $elapsedMs = (int) round((microtime(true) - $t0) * 1000);
                 $lastStatus = $resp->status();

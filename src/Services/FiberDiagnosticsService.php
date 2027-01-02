@@ -76,27 +76,34 @@ final class FiberDiagnosticsService
     {
         $canon = static function (string $s): string {
             $s = strtolower(trim($s));
+            // Longest prefix first with word boundary so TenGigabitEthernet never collides with GigabitEthernet.
             $map = [
+                'twentyfivegigabitethernet' => 'twe',
                 'twentyfivegige' => 'twe',
+                'hundredgigabitethernet' => 'hu',
                 'hundredgige' => 'hu',
+                'fortygigabitethernet' => 'fo',
                 'fortygige' => 'fo',
                 'tengigabitethernet' => 'te',
                 'gigabitethernet' => 'gi',
                 'fastethernet' => 'fa',
-                'ethernet' => 'et',
+                'ethernet' => 'eth',
             ];
             foreach ($map as $long => $short) {
-                $s = str_replace($long, $short, $s);
+                $s = preg_replace('/(?<![a-z0-9])'.$long.'(?=\s*\d)/i', $short, $s) ?? $s;
             }
+            $s = preg_replace('/\b(twe|hu|fo|te|gi|fa|eth|et|ge|xe)\s+(?=\d)/i', '$1', $s) ?? $s;
+            $s = preg_replace('/(?<![a-z0-9])et(?=\d)/i', 'eth', $s) ?? $s;
 
-            return preg_replace('/\s+/', '', $s) ?? $s;
+            return $s;
         };
 
         $needle = strtolower(trim($ifName));
         if ($needle === '' || $sensors === []) {
             return null;
         }
-        $normNeedle = $canon($needle);
+        $normNeedle = trim($canon($needle));
+        $variants = array_values(array_unique(array_filter([$needle, $normNeedle], static fn (string $v): bool => $v !== '')));
         $tx = null;
         $rx = null;
         $status = 'ok';
@@ -106,21 +113,29 @@ final class FiberDiagnosticsService
             if ($descr === '') {
                 continue;
             }
-            $firstTok = preg_split('/\s+/', $descr)[0] ?? '';
-            $matches = str_contains($descr, $needle)
-                || ($normNeedle !== '' && str_contains($canon($descr), $normNeedle))
-                || ($normNeedle !== '' && $firstTok !== '' && $canon($firstTok) === $normNeedle);
+            $normDescr = $canon($descr);
+            $matches = false;
+            foreach ($variants as $v) {
+                // Whole port name with boundaries on both sides (so 1/1/1 never matches 1/1/10, 11/1/1, or 1/1/1.5).
+                $pattern = '/(?<![a-z0-9\/:.\-])'.preg_quote($v, '/').'(?![a-z0-9\/:.\-])/i';
+                if (preg_match($pattern, $descr) === 1 || preg_match($pattern, $normDescr) === 1) {
+                    $matches = true;
+                    break;
+                }
+            }
             if (! $matches) {
                 continue;
             }
             $val = round((float) $s['current'], 1);
             $isTx = (bool) preg_match('/\b(tx|transmit|output)\b/i', $descr);
             $isRx = (bool) preg_match('/\b(rx|receive|input)\b/i', $descr);
+            // If direction is unclear (neither TX nor RX, or both), do not guess RX.
+            if ($isTx === $isRx) {
+                continue;
+            }
             if ($isTx && $tx === null) {
                 $tx = $val;
             } elseif ($isRx && $rx === null) {
-                $rx = $val;
-            } elseif ($rx === null) {
                 $rx = $val;
             }
 
@@ -128,10 +143,13 @@ final class FiberDiagnosticsService
                 $status = 'crit';
             } elseif ($s['low_warn'] !== null && $val <= (float) $s['low_warn'] && $status !== 'crit') {
                 $status = 'warn';
-            } elseif ($val <= -25.0) {
-                $status = 'crit';
-            } elseif ($val <= -18.0 && $status !== 'crit') {
-                $status = 'warn';
+            } elseif ($isRx && $s['low_limit'] === null && $s['low_warn'] === null) {
+                // Fallback RX thresholds apply only when LibreNMS provides no limits.
+                if ($val <= -25.0) {
+                    $status = 'crit';
+                } elseif ($val <= -18.0 && $status !== 'crit') {
+                    $status = 'warn';
+                }
             }
         }
 
