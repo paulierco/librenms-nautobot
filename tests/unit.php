@@ -3269,8 +3269,8 @@ $safeUrlBlock = $safeUrlStart !== false ? substr($devScripts, $safeUrlStart, 900
 $lldpDocStart2 = strpos($devScripts, "const docBtn = e.target.closest ? e.target.closest('[data-nb-lldp-doc]')");
 $lldpDocBlock2 = $lldpDocStart2 !== false ? substr($devScripts, $lldpDocStart2, 1800) : '';
 ok($safeUrlBlock !== ''
-    && str_contains($safeUrlBlock, "protocol === 'http:'")
-    && str_contains($safeUrlBlock, "protocol === 'https:'")
+    && str_contains($safeUrlBlock, "protocol !== 'http:'")
+    && str_contains($safeUrlBlock, "protocol !== 'https:'")
     && $appendLinkBlock !== ''
     && str_contains($appendLinkBlock, "createElement('a')")
     && str_contains($appendLinkBlock, 'noopener noreferrer')
