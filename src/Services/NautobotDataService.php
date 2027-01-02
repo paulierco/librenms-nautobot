@@ -8440,19 +8440,28 @@ GQL;
         $cveExposure = $cveExposureMeta['findings'];
 
         $remainingBudget = $this->client->remainingBudgetSeconds();
-        $partial = ($remainingBudget !== null && $remainingBudget <= 0.1)
-            || ($truncatedDatasets !== [])
-            || $termsFailed
-            || ($devicesRes['state'] ?? 'ok') === 'failed'
-            || ($circuitsRes['state'] ?? 'ok') === 'failed'
-            || ($gcAll['state'] ?? 'ok') === 'failed'
-            || ($hwNotices['state'] ?? 'ok') === 'failed'
-            || ($cvesRes['state'] ?? 'ok') === 'failed'
-            || ($maintenances['state'] ?? 'ok') === 'failed'
-            || ($circuitImpacts['state'] ?? 'ok') === 'failed'
-            || ($locRes['state'] ?? 'ok') === 'failed'
-            || ($caRes['state'] ?? 'ok') === 'failed'
-            || ($validatedSwRes['state'] ?? 'ok') === 'failed';
+        $partial = ($remainingBudget !== null && $remainingBudget <= 0.1) || $termsFailed;
+        if (! $partial) {
+            // Only interrupted pagination (error !== null) or failed requests mark a load partial;
+            // fixed pagination caps (truncated=true, error=null, state='ok') remain cacheable and stay in truncatedDatasets.
+            foreach ([
+                $devicesRes,
+                $circuitsRes,
+                $gcAll,
+                $hwNotices,
+                $cvesRes,
+                $maintenances,
+                $circuitImpacts,
+                $locRes,
+                $caRes,
+                $validatedSwRes,
+            ] as $dsRes) {
+                if (($dsRes['state'] ?? 'ok') === 'failed' || (! empty($dsRes['truncated']) && ! empty($dsRes['error']))) {
+                    $partial = true;
+                    break;
+                }
+            }
+        }
 
         return [
             'configured' => true,
@@ -8536,7 +8545,7 @@ GQL;
         $termsByCircuit = [];
         $tRes = $this->client->listAll('/api/circuits/circuit-terminations/', ['depth' => 1, 'limit' => 250], 10, 2500);
         if ($tRes['available']) {
-            if (! empty($tRes['truncated']) || ($tRes['state'] ?? 'ok') === 'failed') {
+            if (($tRes['state'] ?? 'ok') === 'failed' || (! empty($tRes['truncated']) && ! empty($tRes['error']))) {
                 $termsFailed = true;
             }
             foreach ($tRes['items'] as $t) {
