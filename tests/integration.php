@@ -7498,6 +7498,7 @@ try {
     });
 
     $setPluginSettings(['enable_write_actions' => true, 'write_cables' => true, 'enable_cables' => true]);
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
     $lmSvc = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class);
     $lmHttpHits = 0;
     $lmAudit = $lmSvc->buildLldpCableAudit($d1, [
@@ -7596,6 +7597,7 @@ try {
         'remote_port' => '1/1/12',
     ]), $admin);
     $setPluginSettings(['enable_write_actions' => true, 'write_cables' => true, 'enable_cables' => true]);
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
     $check(
         $rUpdRead->getStatusCode() === 403
         && $rUpdOff->getStatusCode() === 403
