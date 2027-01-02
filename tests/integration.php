@@ -7402,12 +7402,14 @@ try {
     $lmCableUuid = '33333333-3333-4333-8333-333333333333';
     $lmCableMode = 'normal';
     $lmRemoteOcc = false;
+    $lmNbVersion = '3.2.11';
+    $lmDecoyDevice = null;
     $lmWrites = [];
     $lmPeer2 = $nbDeviceB;
     $lmPeer2IfUuid = '44444444-4444-4444-8444-444444444444';
     $lmLocalIfUuid = '55555555-5555-4555-8555-555555555555';
     Http::fake(function (ClientRequest $req) use (
-        &$lmHttpHits, &$lmCableMode, &$lmRemoteOcc, &$lmWrites,
+        &$lmHttpHits, &$lmCableMode, &$lmRemoteOcc, &$lmNbVersion, &$lmDecoyDevice, &$lmWrites,
         $nbDeviceA, $lmPeer2, $d1Uuid, $d2Uuid, $lmCableUuid, $lmLocalIfUuid, $lmPeer2IfUuid, $d2IfUuid
     ) {
         $lmHttpHits++;
@@ -7418,7 +7420,10 @@ try {
             $lmWrites[] = ['method' => $method, 'path' => $path, 'data' => $req->data()];
         }
         if ($path === '/api/status/') {
-            return Http::response(['nautobot-version' => '3.2.11'], 200);
+            return Http::response(['nautobot-version' => $lmNbVersion], 200);
+        }
+        if (str_contains($path, '/api/dcim/cables-to-cable-terminations/') && $method !== 'GET') {
+            return Http::response(['detail' => 'Bogus through-model write rejected by strict mock'], 400);
         }
         if ($path === '/api/dcim/devices/') {
             $name = (string) ($qs['name'] ?? '');
@@ -7427,6 +7432,9 @@ try {
             }
             if ($name === 'sw-beta' || $name === 'sw-beta.example.com') {
                 return Http::response(['count' => 1, 'next' => null, 'results' => [$lmPeer2]], 200);
+            }
+            if ($lmDecoyDevice !== null && $name === (string) ($lmDecoyDevice['name'] ?? '')) {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [$lmDecoyDevice]], 200);
             }
 
             return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
@@ -7460,19 +7468,39 @@ try {
         }
         if ($path === "/api/dcim/cables/{$lmCableUuid}/") {
             if ($method === 'PATCH') {
+                $body = $req->data();
+                $terms = $body['terminations'] ?? null;
+                if (! is_array($terms) || count($terms) !== 1 || count($body) !== 1) {
+                    return Http::response(['detail' => 'Strict 3.2.11 mock rejected non-terminations PATCH payload'], 400);
+                }
+                $slotKey = array_key_first($terms);
+                $val = $terms[$slotKey] ?? null;
+                if (! is_string($slotKey) || preg_match('/^[ab]\d+$/', $slotKey) !== 1 || ! is_array($val)
+                    || ($val['object_type'] ?? '') !== 'dcim.interface' || empty($val['id']) || isset($val['object_id'])) {
+                    return Http::response(['detail' => 'Strict 3.2.11 mock rejected invalid termination key/object'], 400);
+                }
+
                 return Http::response(['id' => $lmCableUuid], 200);
             }
-            if ($lmCableMode === 'breakout') {
+            if ($lmCableMode === 'breakout' || $lmCableMode === 'breakout_b1') {
+                $aObj = $lmCableMode === 'breakout_b1'
+                    ? ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]
+                    : ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']];
+                $b1Obj = $lmCableMode === 'breakout_b1'
+                    ? ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]
+                    : ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']];
+
                 return Http::response([
                     'id' => $lmCableUuid,
-                    'label' => 'BO-LM',
+                    'label' => '',
+                    'cable_type' => ['id' => 'ct-custom', 'name' => 'Custom-Unlabelled', 'a_connectors' => 1, 'b_connectors' => 4, 'total_lanes' => 4],
                     'status' => ['name' => 'Connected'],
                     'terminations' => [
-                        'a' => ['1' => ['object_type' => 'dcim.interface', 'object_id' => $lmLocalIfUuid, 'object' => ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]]],
-                        'b' => [
-                            '1' => ['object_type' => 'dcim.interface', 'object_id' => $d2IfUuid, 'object' => ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]],
-                            '2' => ['object_type' => 'dcim.interface', 'object_id' => 'if-bo-2', 'object' => ['id' => 'if-bo-2', 'name' => '1/1/11', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]],
-                        ],
+                        'a1' => ['object_type' => 'dcim.interface', 'id' => (string) $aObj['id'], 'object' => $aObj],
+                        'b1' => ['object_type' => 'dcim.interface', 'id' => (string) $b1Obj['id'], 'object' => $b1Obj],
+                        'b2' => ['object_type' => 'dcim.interface', 'id' => 'if-bo-2', 'object' => ['id' => 'if-bo-2', 'name' => '1/1/11', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]],
+                        'b3' => null,
+                        'b4' => null,
                     ],
                 ], 200);
             }
@@ -7485,12 +7513,11 @@ try {
                 'length' => 10,
                 'length_unit' => 'm',
                 'status' => ['name' => 'Connected'],
-                'termination_a_type' => 'dcim.interface',
-                'termination_a_id' => $lmLocalIfUuid,
-                'termination_a' => ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']],
-                'termination_b_type' => 'dcim.interface',
-                'termination_b_id' => $d2IfUuid,
-                'termination_b' => ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']],
+                'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 1],
+                'terminations' => [
+                    'a1' => ['object_type' => 'dcim.interface', 'id' => $lmLocalIfUuid, 'object' => ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]],
+                    'b1' => ['object_type' => 'dcim.interface', 'id' => $d2IfUuid, 'object' => ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]],
+                ],
             ], 200);
         }
 
@@ -7563,10 +7590,17 @@ try {
         "status={$rUpdOcc->getStatusCode()} writes=".count($lmWrites).' body='.$rUpdOcc->getContent()
     );
 
-    // 3. Breakout cable -> HTTP 422, zero writes!
+    // 3. Real Nautobot 3.2.11 flat breakout cable (both A1-local and B1-local) -> HTTP 422, zero writes!
     $lmCableMode = 'breakout';
     $lmWrites = [];
     $rUpdBo = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $lmCableMode = 'breakout_b1';
+    $rUpdBoB = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
         'local_interface' => '2/1/13',
         'cable_id' => $lmCableUuid,
         'remote_device' => '192.168.4.3',
@@ -7576,9 +7610,11 @@ try {
     $check(
         $rUpdBo->getStatusCode() === 422
         && str_contains(strtolower((string) $rUpdBo->getContent()), 'breakout')
+        && $rUpdBoB->getStatusCode() === 422
+        && str_contains(strtolower((string) $rUpdBoB->getContent()), 'breakout')
         && count($lmWrites) === 0,
-        'lldp-update-endpoint: breakout cable is refused with zero writes',
-        "status={$rUpdBo->getStatusCode()} writes=".count($lmWrites).' body='.$rUpdBo->getContent()
+        'lldp-update-endpoint: 3.2.11 flat breakout cable (A1 and B1) is refused with zero writes',
+        "a1={$rUpdBo->getStatusCode()} b1={$rUpdBoB->getStatusCode()} writes=".count($lmWrites).' body='.$rUpdBo->getContent()
     );
 
     // 4. Non-writer -> 403; write_cables=false -> 403!
@@ -7676,6 +7712,62 @@ try {
             'readBtn' => $lmBtnRead,
         ])
     );
+
+    // 8. Pinned HOSTNAME peer with a same-named decoy device in Nautobot MUST resolve to pinned UUID ($d2Uuid), never decoy!
+    $lmDecoyUuid = '66666666-6666-4666-8666-666666666666';
+    $lmDecoyDevice = [
+        'id' => $lmDecoyUuid,
+        'name' => 'sw-pinned-peer',
+        'status' => ['name' => 'Active'],
+        'serial' => 'SN-DECOY',
+    ];
+    DB::table('devices')->where('device_id', $lmPeer1->device_id)->update(['hostname' => 'sw-pinned-peer', 'sysName' => 'sw-pinned-peer']);
+    DB::table('links')->where('local_device_id', $d1->device_id)->where('local_port_id', $lmPortLocal2->port_id)->update(['remote_hostname' => 'sw-pinned-peer']);
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
+    $lmWrites = [];
+    $rUpdPinHost = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => 'sw-pinned-peer',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $pinHostBody = json_decode((string) $rUpdPinHost->getContent(), true) ?: [];
+    $check(
+        $rUpdPinHost->getStatusCode() === 200
+        && ($pinHostBody['after']['remote_device_id'] ?? '') === $d2Uuid
+        && ($pinHostBody['after']['remote_device_id'] ?? '') !== $lmDecoyUuid
+        && count($lmWrites) === 1
+        && ($lmWrites[0]['data'] ?? null) === ['terminations' => ['b1' => ['object_type' => 'dcim.interface', 'id' => $lmPeer2IfUuid]]],
+        'lldp-update-pinned-hostname: pinned hostname peer ignores same-named decoy and patches pinned UUID interface',
+        "status={$rUpdPinHost->getStatusCode()} body=".$rUpdPinHost->getContent().' writes='.json_encode($lmWrites)
+    );
+    $lmDecoyDevice = null;
+
+    // 9. Nautobot < 3.2 (3.1.8) refuses updates with unsupported_version and hides the button!
+    $lmNbVersion = '3.1.8';
+    Cache::forget('nautobot.version.'.sha1($nbUrl));
+    $lmSvc->forgetDeviceCache((int) $d1->device_id);
+    $lmWrites = [];
+    $rUpdOld = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => 'sw-pinned-peer',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $oldBody = json_decode((string) $rUpdOld->getContent(), true) ?: [];
+    $lmHtmlOld = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $admin);
+    $lmBtnOld = (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/is', (string) $lmHtmlOld->getContent());
+    $check(
+        $rUpdOld->getStatusCode() === 422
+        && ! empty($oldBody['unsupported_version'])
+        && count($lmWrites) === 0
+        && $lmHtmlOld->getStatusCode() === 200
+        && ! $lmBtnOld,
+        'lldp-update-version-gate: Nautobot 3.1.8 refuses updates before writing and hides the button',
+        "status={$rUpdOld->getStatusCode()} btnOld=".($lmBtnOld ? 'true' : 'false').' body='.$rUpdOld->getContent()
+    );
+    $lmNbVersion = '3.2.11';
+    Cache::forget('nautobot.version.'.sha1($nbUrl));
 
     // Clean up temporary LLDP mismatch rows.
     SettingsStore::clearDeviceBinding($lmPeer1->device_id);

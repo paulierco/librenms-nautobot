@@ -869,7 +869,10 @@ final class NautobotDataService
             return null;
         }
         $cab = $cRes['data'];
-        $cableTypeLabel = self::choiceLabel($cab['cable_type'] ?? null);
+        $rawCableType = $cab['cable_type'] ?? null;
+        $cableTypeLabel = is_array($rawCableType)
+            ? trim((string) ($rawCableType['name'] ?? $rawCableType['label'] ?? $rawCableType['value'] ?? ''))
+            : self::choiceLabel($rawCableType);
         $typeLabel = self::choiceLabel($cab['type'] ?? null);
         $cableKind = $cableTypeLabel !== '' ? $cableTypeLabel : $typeLabel;
         $cableColor = ltrim((string) ($cab['color'] ?? ''), '#');
@@ -877,11 +880,27 @@ final class NautobotDataService
         $lenVal = $cab['length'] ?? null;
         $lenUnit = self::choiceLabel($cab['length_unit'] ?? null);
 
-        // Determine expected Side B lane count from cable metadata (e.g. lane_count, side_b_lanes, or '1x4 Breakout').
+        // Determine expected Side A / Side B connector counts from Nautobot 3.2+ `cable_type` metadata or legacy fields.
         $expectedLanes = 0;
+        $aConnectors = 0;
+        $bConnectors = 0;
+        if (is_array($rawCableType)) {
+            if (isset($rawCableType['a_connectors']) && is_numeric($rawCableType['a_connectors'])) {
+                $aConnectors = max(0, (int) $rawCableType['a_connectors']);
+            }
+            if (isset($rawCableType['b_connectors']) && is_numeric($rawCableType['b_connectors'])) {
+                $bConnectors = max(0, (int) $rawCableType['b_connectors']);
+            }
+            if (isset($rawCableType['total_lanes']) && is_numeric($rawCableType['total_lanes']) && (int) $rawCableType['total_lanes'] > 1) {
+                $expectedLanes = max($expectedLanes, (int) $rawCableType['total_lanes']);
+            }
+        }
+        if ($aConnectors > 1 || $bConnectors > 1) {
+            $expectedLanes = max($expectedLanes, max($aConnectors, $bConnectors));
+        }
         foreach (['side_b_lane_count', 'b_lane_count', 'lane_count', 'lanes'] as $lk) {
             if (isset($cab[$lk]) && is_numeric($cab[$lk]) && (int) $cab[$lk] > 1) {
-                $expectedLanes = (int) $cab[$lk];
+                $expectedLanes = max($expectedLanes, (int) $cab[$lk]);
                 break;
             }
         }
@@ -889,24 +908,42 @@ final class NautobotDataService
             $expectedLanes = max(2, (int) $m[1]);
         }
 
-        // 1. Try Nautobot 3.2 structured `terminations: { a: { "1": ... }, b: { "1": ..., "2": ..., "4": null } }` on the cable object.
+        // 1. Parse Nautobot 3.2+ `terminations`:
+        //    - Real 3.2+ flat keys: {"a1": {...}|null, "b1": {...}|null, "b2": {...}|null}
+        //    - Legacy nested shape: {"a": {"1": ...}, "b": {"1": ...}}
         $aBySlot = [];
         $bBySlot = [];
         $terms = $cab['terminations'] ?? null;
-        if (is_array($terms) && (isset($terms['a']) || isset($terms['b']) || isset($terms['A']) || isset($terms['B']))) {
-            $rawA = is_array($terms['a'] ?? $terms['A'] ?? null) ? ($terms['a'] ?? $terms['A']) : [];
-            $rawB = is_array($terms['b'] ?? $terms['B'] ?? null) ? ($terms['b'] ?? $terms['B']) : [];
-            foreach ($rawA as $slotKey => $val) {
-                $slotNum = max(1, (int) $slotKey);
-                $aBySlot[$slotNum] = is_array($val)
-                    ? $this->resolveCableTerminationSlot($val, 'A', $slotNum)
-                    : self::emptyTerminationSlot('A', $slotNum);
+        if (is_array($terms)) {
+            foreach ($terms as $slotKey => $val) {
+                if (is_string($slotKey) && preg_match('/^([ab])(\d+)$/i', $slotKey, $sm) === 1) {
+                    $side = strtoupper($sm[1]);
+                    $slotNum = max(1, (int) $sm[2]);
+                    $parsed = is_array($val)
+                        ? $this->resolveCableTerminationSlot($val, $side, $slotNum)
+                        : self::emptyTerminationSlot($side, $slotNum);
+                    if ($side === 'A') {
+                        $aBySlot[$slotNum] = $parsed;
+                    } else {
+                        $bBySlot[$slotNum] = $parsed;
+                    }
+                }
             }
-            foreach ($rawB as $slotKey => $val) {
-                $slotNum = max(1, (int) $slotKey);
-                $bBySlot[$slotNum] = is_array($val)
-                    ? $this->resolveCableTerminationSlot($val, 'B', $slotNum)
-                    : self::emptyTerminationSlot('B', $slotNum);
+            if ($aBySlot === [] && $bBySlot === [] && (isset($terms['a']) || isset($terms['b']) || isset($terms['A']) || isset($terms['B']))) {
+                $rawA = is_array($terms['a'] ?? $terms['A'] ?? null) ? ($terms['a'] ?? $terms['A']) : [];
+                $rawB = is_array($terms['b'] ?? $terms['B'] ?? null) ? ($terms['b'] ?? $terms['B']) : [];
+                foreach ($rawA as $slotKey => $val) {
+                    $slotNum = max(1, (int) $slotKey);
+                    $aBySlot[$slotNum] = is_array($val)
+                        ? $this->resolveCableTerminationSlot($val, 'A', $slotNum)
+                        : self::emptyTerminationSlot('A', $slotNum);
+                }
+                foreach ($rawB as $slotKey => $val) {
+                    $slotNum = max(1, (int) $slotKey);
+                    $bBySlot[$slotNum] = is_array($val)
+                        ? $this->resolveCableTerminationSlot($val, 'B', $slotNum)
+                        : self::emptyTerminationSlot('B', $slotNum);
+                }
             }
             $expectedLanes = max($expectedLanes, count($bBySlot));
         }
@@ -969,8 +1006,9 @@ final class NautobotDataService
             $bBySlot[1] = $this->resolveCableTerminationSlot($bRow, 'B', 1);
         }
 
-        $maxB = max($expectedLanes, count($bBySlot) > 0 ? max(array_keys($bBySlot)) : 1);
-        $isBreakout = $maxB > 1 || count($aBySlot) > 1 || str_contains(strtolower($cableKind), 'breakout');
+        $maxA = max($aConnectors, count($aBySlot) > 0 ? max(array_keys($aBySlot)) : 1);
+        $maxB = max($expectedLanes, $bConnectors, count($bBySlot) > 0 ? max(array_keys($bBySlot)) : 1);
+        $isBreakout = $maxA > 1 || $maxB > 1 || count($aBySlot) > 1 || count($bBySlot) > 1 || str_contains(strtolower($cableKind), 'breakout');
         $sideB = [];
         for ($i = 1; $i <= max(1, $maxB); $i++) {
             $sideB[] = $bBySlot[$i] ?? self::emptyTerminationSlot('B', $i);
@@ -1026,7 +1064,7 @@ final class NautobotDataService
     {
         $linkId = isset($row['cable']) ? (string) ($row['id'] ?? '') : '';
         $termType = self::normalizeContentType($row['termination_type'] ?? $row['object_type'] ?? $row['content_type'] ?? '');
-        $termId = (string) ($row['termination_id'] ?? $row['object_id'] ?? '');
+        $termId = (string) ($row['termination_id'] ?? $row['object_id'] ?? (! isset($row['cable']) ? ($row['id'] ?? '') : ''));
 
         $ep = null;
         foreach (['termination', 'object'] as $k) {
@@ -1926,6 +1964,7 @@ final class NautobotDataService
             'allowedJobs' => self::allowedJobs(),
             'circuits' => $circuits,
             'cables' => $cables,
+            'supportsCableReconcile' => self::versionSupportsCableTerminationUpdate($this->client->detectVersion()),
             'lldpAudit' => ! empty($cables['enabled']) ? $this->buildLldpCableAudit($lnmsDevice, $cables['items']) : ['enabled' => false, 'matched' => 0, 'undocumented' => [], 'mismatches' => [], 'history' => []],
             'hardwareReplacement' => self::detectHardwareReplacement($nb, $lnmsDevice, $vcPeers, $vcReconciliation),
             'resilienceChecks' => self::evaluateDeviceResilience($cables['items'] ?? [], $powerPorts, $lnmsDevice),
@@ -4417,30 +4456,6 @@ GQL;
         // 2. Connect / reassign using the active Nautobot v2/v3 adapter payload.
         $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $patchPayload);
 
-        // 3. Fallback for Nautobot 3.0-3.1 flat fields (connector 1) or explicit CableToCableTermination row.
-        if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $slot === 1) {
-            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
-                'termination_'.$sideLower.'_type' => $cleanType,
-                'termination_'.$sideLower.'_id' => $cleanId,
-            ]);
-        }
-        if (! $res['ok'] && $adapter->supportsStructuredBreakout()) {
-            if ($cleanLinkId !== '') {
-                $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode($cleanLinkId).'/', [
-                    'termination_type' => $cleanType,
-                    'termination_id' => $cleanId,
-                ]);
-            } else {
-                $res = $this->client->post('/api/dcim/cables-to-cable-terminations/', [
-                    'cable' => $cableId,
-                    'side' => $sideUpper,
-                    'connector' => $slot,
-                    'termination_type' => $cleanType,
-                    'termination_id' => $cleanId,
-                ]);
-            }
-        }
-
         if (! $res['ok']) {
             return ['ok' => false, 'message' => $res['error'] ?? 'Failed to update cable termination'];
         }
@@ -5182,9 +5197,25 @@ GQL;
     }
 
     /**
+     * Nautobot only permits modifying cable terminations in place starting in 3.2.0.
+     * Versions 2.x, 3.0.x, and 3.1.x always reject termination changes in `Cable.clean`.
+     */
+    public static function versionSupportsCableTerminationUpdate(string $version): bool
+    {
+        $clean = ltrim(trim($version), 'vV');
+        if (preg_match('/^(\d+)\.(\d+)/', $clean, $m) !== 1) {
+            return false;
+        }
+        $major = (int) $m[1];
+        $minor = (int) $m[2];
+
+        return $major > 3 || ($major === 3 && $minor >= 2);
+    }
+
+    /**
      * Reconcile an existing Nautobot cable on `$localIfName` to match the live LLDP/CDP neighbor.
-     * Updates the remote termination in place via PATCH (preserving cable UUID, label, type, color,
-     * length, status, comments, and tags). Never deletes the existing cable.
+     * Updates the remote termination in place via Nautobot 3.2+ structured PATCH (preserving cable UUID,
+     * label, type, color, length, status, comments, and tags). Never deletes the existing cable.
      *
      * @return array<string, mixed>
      */
@@ -5205,6 +5236,15 @@ GQL;
         }
         if ($expectedCableId !== '' && ! DeviceMatcher::isUuid($expectedCableId)) {
             return ['ok' => false, 'message' => 'Invalid cable ID.'];
+        }
+        $nbVersion = $this->client->detectVersion();
+        if (! self::versionSupportsCableTerminationUpdate($nbVersion)) {
+            return [
+                'ok' => false,
+                'unsupported_version' => true,
+                'nautobot_version' => $nbVersion,
+                'message' => "In-place cable termination updates require Nautobot 3.2 or newer (detected {$nbVersion}). On earlier versions, delete and recreate the cable in Nautobot manually.",
+            ];
         }
 
         $localMatch = $this->matcher->find($lnmsDevice);
@@ -5296,15 +5336,15 @@ GQL;
             'ip' => $remoteIsIp ? $remoteDeviceName : '',
             'serial' => '',
         ];
-        if ($remoteIsIp) {
-            $peerLookup = $this->resolveRemoteLldpPeerByIp($lnmsDevice, $localIfName, $remoteDeviceName, $remotePortName);
-            if ($peerLookup['error'] !== null) {
-                return ['ok' => false, 'cable_id' => $cableId, 'message' => str_replace('Refusing to create cable:', 'Refusing to update cable:', $peerLookup['error'])];
-            }
-            if ($peerLookup['device'] !== null) {
-                $remoteStub = $peerLookup['device'];
-                $resolvedRemoteLnms = $peerLookup['device'];
-            }
+        // Resolve the live link's LibreNMS device for BOTH hostnames and IPs so pinned UUID bindings
+        // and device_id-keyed device_map entries always win over same-named decoy devices in Nautobot.
+        $peerLookup = $this->resolveRemoteLldpPeer($lnmsDevice, $localIfName, $remoteDeviceName, $remotePortName);
+        if ($peerLookup['error'] !== null) {
+            return ['ok' => false, 'cable_id' => $cableId, 'message' => $peerLookup['error']];
+        }
+        if ($peerLookup['device'] !== null) {
+            $remoteStub = $peerLookup['device'];
+            $resolvedRemoteLnms = $peerLookup['device'];
         }
         $remoteMatch = $this->matcher->find($remoteStub);
         $remoteLabel = trim((string) ($remoteMatch['device']['name'] ?? $remoteDeviceName));
@@ -5392,32 +5432,22 @@ GQL;
             ];
         }
 
-        // Update the remote termination in place via adapter PATCH (preserves cable UUID & all metadata).
+        // Update the remote termination in place via Nautobot 3.2+ structured PATCH (preserves cable UUID & metadata).
         $adapter = $this->client->adapter();
         $patchPayload = $adapter->cableTerminationPatch($peerSide, 1, 'dcim.interface', $remoteIfId);
         $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', $patchPayload);
-        if (! $res['ok'] && $adapter->supportsStructuredBreakout()) {
-            $res = $this->client->patch('/api/dcim/cables/'.rawurlencode($cableId).'/', [
-                'termination_'.$peerSide.'_type' => 'dcim.interface',
-                'termination_'.$peerSide.'_id' => $remoteIfId,
-            ]);
-        }
-        $peerLinkId = trim((string) ($peerSlot['link_id'] ?? ''));
-        if (! $res['ok'] && $adapter->supportsStructuredBreakout() && $peerLinkId !== '') {
-            $linkCheck = $this->assertLinkBelongsToCable($peerLinkId, $cableId);
-            if ($linkCheck['ok']) {
-                $res = $this->client->patch('/api/dcim/cables-to-cable-terminations/'.rawurlencode($peerLinkId).'/', [
-                    'termination_type' => 'dcim.interface',
-                    'termination_id' => $remoteIfId,
-                ]);
-            }
-        }
         if (! $res['ok']) {
+            $status = (int) ($res['status'] ?? 0);
+            $err = (string) ($res['error'] ?? 'unknown error');
+            $suffix = ($status >= 400 && $status < 500)
+                ? 'Existing cable was left unchanged.'
+                : 'Outcome is unknown; refresh and check the cable in Nautobot before retrying.';
+
             return [
                 'ok' => false,
-                'conflict' => ((int) ($res['status'] ?? 0) === 409),
+                'conflict' => ($status === 409),
                 'cable_id' => $cableId,
-                'message' => 'Failed to update cable termination in Nautobot: '.($res['error'] ?? 'unknown error').'. Existing cable was left unchanged.',
+                'message' => "Failed to update cable termination in Nautobot: {$err}. {$suffix}",
                 'before' => $before,
             ];
         }
@@ -5510,6 +5540,129 @@ GQL;
         }
 
         return "{$side} device '{$label}' not found in Nautobot.";
+    }
+
+    /**
+     * Resolve an LLDP remote neighbor (hostname or IP) to a single LibreNMS Device record so pinned UUID
+     * bindings, device_map entries keyed by device_id, sysName, and serial checks are honored.
+     * Fails closed when multiple LibreNMS devices match.
+     *
+     * @return array{device:?object,error:?string}
+     */
+    private function resolveRemoteLldpPeer(
+        object $lnmsDevice,
+        string $localIfName,
+        string $remoteDeviceName,
+        string $remotePortName
+    ): array {
+        $cols = ['device_id', 'hostname', 'sysName', 'ip', 'serial'];
+        $localDeviceId = (int) ($lnmsDevice->device_id ?? 0);
+        $isIp = filter_var($remoteDeviceName, FILTER_VALIDATE_IP) !== false;
+        $kind = $isIp ? 'IP' : 'neighbor';
+
+        if ($localDeviceId > 0 && class_exists(\App\Models\Link::class) && class_exists(\App\Models\Device::class)) {
+            try {
+                $links = \App\Models\Link::query()
+                    ->where('local_device_id', $localDeviceId)
+                    ->where('active', 1)
+                    ->where('remote_device_id', '>', 0)
+                    ->with([
+                        'port:port_id,ifName,ifDescr',
+                        'remoteDevice:device_id,hostname,sysName,ip,serial',
+                        'remotePort:port_id,ifName,ifDescr',
+                    ])
+                    ->get();
+                $byId = [];
+                foreach ($links as $lnk) {
+                    $lPort = trim((string) ($lnk->port?->ifName ?: $lnk->port?->ifDescr ?: ''));
+                    $rHost = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
+                    $rSys = trim((string) ($lnk->remoteDevice?->sysName ?? ''));
+                    $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remotePort?->ifDescr ?: $lnk->remote_port ?: ''));
+                    if (
+                        strcasecmp($lPort, $localIfName) === 0
+                        && strcasecmp($rPort, $remotePortName) === 0
+                        && (
+                            strcasecmp($rHost, $remoteDeviceName) === 0
+                            || ($rSys !== '' && strcasecmp($rSys, $remoteDeviceName) === 0)
+                            || strcasecmp(trim((string) ($lnk->remote_hostname ?? '')), $remoteDeviceName) === 0
+                        )
+                        && $lnk->remoteDevice !== null
+                    ) {
+                        $byId[(int) $lnk->remoteDevice->device_id] = $lnk->remoteDevice;
+                    }
+                }
+                if (count($byId) === 1) {
+                    return ['device' => array_values($byId)[0], 'error' => null];
+                }
+                if (count($byId) > 1) {
+                    return [
+                        'device' => null,
+                        'error' => "Refusing to update cable: remote {$kind} '{$remoteDeviceName}' matches multiple LibreNMS devices (".implode(', ', array_keys($byId)).').',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (! class_exists(\App\Models\Device::class)) {
+            return ['device' => null, 'error' => null];
+        }
+
+        $ids = [];
+        try {
+            $hostIds = \App\Models\Device::query()->where('hostname', $remoteDeviceName)->limit(2)->pluck('device_id')->all();
+            foreach ($hostIds as $id) {
+                if ((int) $id > 0) {
+                    $ids[(int) $id] = true;
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        if ($isIp && class_exists(\Illuminate\Support\Facades\DB::class)) {
+            $packed = @inet_pton($remoteDeviceName);
+            if ($packed !== false) {
+                try {
+                    $ipIds = \Illuminate\Support\Facades\DB::table('devices')->where('ip', $packed)->limit(2)->pluck('device_id')->all();
+                    foreach ($ipIds as $id) {
+                        if ((int) $id > 0) {
+                            $ids[(int) $id] = true;
+                        }
+                    }
+                } catch (Throwable) {
+                }
+            }
+        }
+
+        if ($ids === [] && ! $isIp) {
+            try {
+                $sysIds = \App\Models\Device::query()->where('sysName', $remoteDeviceName)->limit(2)->pluck('device_id')->all();
+                foreach ($sysIds as $id) {
+                    if ((int) $id > 0) {
+                        $ids[(int) $id] = true;
+                    }
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (count($ids) > 1) {
+            return [
+                'device' => null,
+                'error' => "Refusing to update cable: remote {$kind} '{$remoteDeviceName}' matches multiple LibreNMS devices (".implode(', ', array_keys($ids)).').',
+            ];
+        }
+        if (count($ids) === 1) {
+            try {
+                $dev = \App\Models\Device::query()->where('device_id', (int) array_key_first($ids))->first($cols);
+                if ($dev !== null) {
+                    return ['device' => $dev, 'error' => null];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return ['device' => null, 'error' => null];
     }
 
     /**

@@ -1058,7 +1058,8 @@ $v2 = \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter::forVersion('2.4.7')
 $v3 = \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter::forVersion('3.2.11');
 ok($v2->majorVersion() === 2 && ! $v2->supportsStructuredBreakout() && $v2->ipLookupSpec('10.0.0.1')['endpoint'] === '/api/dcim/devices/'
     && $v3->majorVersion() === 3 && $v3->supportsStructuredBreakout() && $v3->ipLookupSpec('10.0.0.1')['endpoint'] === '/api/ipam/ip-addresses/'
-    && isset($v3->cableTerminationPatch('b', 2, 'dcim.interface', 'uuid-2')['terminations']['b']['2']),
+    && $v3->cableTerminationPatch('b', 2, 'dcim.interface', 'uuid-2') === ['terminations' => ['b2' => ['object_type' => 'dcim.interface', 'id' => 'uuid-2']]]
+    && $v3->cableTerminationPatch('b', 2, 'dcim.interface', null) === ['terminations' => ['b2' => null]],
     'NautobotV2Adapter & NautobotV3Adapter encapsulate version-specific REST API differences cleanly');
 
 // 11b: Scale & Performance benchmark with 10,000 simulated devices (< 3.0s).
@@ -3621,9 +3622,9 @@ ok(($gqlAlias['cables'][0]['remote_device_id'] ?? '') === 'uuid-sw8'
     && ($gqlAlias['cables'][0]['cable_id'] ?? '') === 'cab-a1',
     'lldp-alias-gql: normalizeGraphQlDeviceBundle preserves remote_device_id and cable_id');
 
-// reconcileCableFromLldp: happy path (v3 + v2), noop, metadata preservation, and safety refusals.
-$makeReconcileClient = static function (int $majorVer = 3) {
-    return new class('https://nb.example.com', 'tok', $majorVer) extends NautobotClient {
+// reconcileCableFromLldp: strict Nautobot 3.2.11 flat terminations mock, version gate (<3.2), breakout A1/B1/null-slot/cable_type, timeout safety.
+$makeReconcileClient = static function (string $version = '3.2.11') {
+    return new class('https://nb.example.com', 'tok', $version) extends NautobotClient {
         public array $patches = [];
         public array $posts = [];
         public array $deletes = [];
@@ -3631,37 +3632,77 @@ $makeReconcileClient = static function (int $majorVer = 3) {
         public string $remoteIfMode = 'free';
         public string $remoteDevMode = 'safe';
         public string $remoteListMode = 'complete';
-        public bool $patchShouldFail = false;
-        private int $majorVer;
-        public function __construct(string $baseUrl, string $readToken, int $majorVer)
+        public string $patchFailMode = 'none'; // 'none' | '400' | 'timeout'
+        private string $serverVer;
+        public function __construct(string $baseUrl, string $readToken, string $serverVer)
         {
             parent::__construct($baseUrl, $readToken, true);
-            $this->majorVer = $majorVer;
+            $this->serverVer = $serverVer;
+        }
+        public function detectVersion(): string
+        {
+            return $this->serverVer;
         }
         public function adapter(): \LibreNMS\Plugins\Nautobot\Adapters\NautobotAdapterInterface
         {
-            return $this->majorVer === 2
-                ? new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV2Adapter()
-                : new \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter();
+            return \LibreNMS\Plugins\Nautobot\Adapters\NautobotV3Adapter::forVersion($this->serverVer);
         }
         public function get(string $path, array $query = []): array
         {
             if ($path === '/api/dcim/cables/11111111-1111-4111-8111-111111111111/') {
-                if ($this->cableMode === 'breakout') {
+                // Real Nautobot 3.2.11 flat breakout shape: local on A1, unlabelled custom cable_type.
+                if ($this->cableMode === 'breakout_a1') {
                     return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
                         'id' => '11111111-1111-4111-8111-111111111111',
-                        'label' => 'BO-1',
-                        'type' => 'mmf-om4',
-                        'color' => '00ffff',
-                        'length' => 5,
-                        'length_unit' => 'm',
+                        'label' => 'CAB-CUSTOM',
+                        'cable_type' => ['id' => 'ct-custom', 'name' => 'Custom-MP', 'a_connectors' => 1, 'b_connectors' => 4, 'total_lanes' => 4],
+                        'status' => ['name' => 'Connected'],
+                        'termination_a_type' => 'dcim.interface',
+                        'termination_a_id' => 'if-loc-211',
+                        'termination_a' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']],
+                        'termination_b_type' => 'dcim.interface',
+                        'termination_b_id' => 'if-old-1',
+                        'termination_b' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']],
+                        'terminations' => [
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                            'b1' => ['object_type' => 'dcim.interface', 'id' => 'if-old-1', 'object' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
+                            'b2' => ['object_type' => 'dcim.interface', 'id' => 'if-old-2', 'object' => ['id' => 'if-old-2', 'name' => '1/1/10', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
+                            'b3' => null,
+                            'b4' => null,
+                        ],
+                    ]];
+                }
+                // Real Nautobot 3.2.11 flat breakout shape: local on B1 (must NOT rewrite shared A1 trunk!).
+                if ($this->cableMode === 'breakout_b1') {
+                    return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
+                        'id' => '11111111-1111-4111-8111-111111111111',
+                        'label' => '',
+                        'cable_type' => ['id' => 'ct-custom', 'name' => 'Unlabelled', 'a_connectors' => 1, 'b_connectors' => 2, 'total_lanes' => 2],
+                        'status' => ['name' => 'Connected'],
+                        'termination_a_type' => 'dcim.interface',
+                        'termination_a_id' => 'if-old-1',
+                        'termination_a' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']],
+                        'termination_b_type' => 'dcim.interface',
+                        'termination_b_id' => 'if-loc-211',
+                        'termination_b' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']],
+                        'terminations' => [
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-old-1', 'object' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
+                            'b1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                            'b2' => null,
+                        ],
+                    ]];
+                }
+                // Multi-connector on Side A (`a_connectors: 2`, `a2: null`).
+                if ($this->cableMode === 'breakout_side_a') {
+                    return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
+                        'id' => '11111111-1111-4111-8111-111111111111',
+                        'label' => '',
+                        'cable_type' => ['id' => 'ct-rev', 'name' => 'Custom-Rev', 'a_connectors' => 2, 'b_connectors' => 1, 'total_lanes' => 2],
                         'status' => ['name' => 'Connected'],
                         'terminations' => [
-                            'a' => ['1' => ['object_type' => 'dcim.interface', 'object_id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]]],
-                            'b' => [
-                                '1' => ['object_type' => 'dcim.interface', 'object_id' => 'if-old-1', 'object' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
-                                '2' => ['object_type' => 'dcim.interface', 'object_id' => 'if-old-2', 'object' => ['id' => 'if-old-2', 'name' => '1/1/10', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
-                            ],
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                            'a2' => null,
+                            'b1' => ['object_type' => 'dcim.interface', 'id' => 'if-old-1', 'object' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
                         ],
                     ]];
                 }
@@ -3670,12 +3711,10 @@ $makeReconcileClient = static function (int $majorVer = 3) {
                         'id' => '11111111-1111-4111-8111-111111111111',
                         'label' => 'CIR-CAB-1',
                         'status' => ['name' => 'Connected'],
-                        'termination_a_type' => 'dcim.interface',
-                        'termination_a_id' => 'if-loc-211',
-                        'termination_a' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']],
-                        'termination_b_type' => 'circuits.circuittermination',
-                        'termination_b_id' => 'ct-1',
-                        'termination_b' => ['id' => 'ct-1', 'term_side' => 'A', 'circuit' => ['cid' => 'ISP-01']],
+                        'terminations' => [
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                            'b1' => ['object_type' => 'circuits.circuittermination', 'id' => 'ct-1', 'object' => ['id' => 'ct-1', 'term_side' => 'A', 'circuit' => ['cid' => 'ISP-01']]],
+                        ],
                     ]];
                 }
                 if ($this->cableMode === 'frontport') {
@@ -3683,12 +3722,10 @@ $makeReconcileClient = static function (int $majorVer = 3) {
                         'id' => '11111111-1111-4111-8111-111111111111',
                         'label' => 'PP-CAB-1',
                         'status' => ['name' => 'Connected'],
-                        'termination_a_type' => 'dcim.interface',
-                        'termination_a_id' => 'if-loc-211',
-                        'termination_a' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']],
-                        'termination_b_type' => 'dcim.frontport',
-                        'termination_b_id' => 'fp-1',
-                        'termination_b' => ['id' => 'fp-1', 'name' => 'FP1', 'device' => ['id' => 'pp-uuid', 'name' => 'patch-01']],
+                        'terminations' => [
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                            'b1' => ['object_type' => 'dcim.frontport', 'id' => 'fp-1', 'object' => ['id' => 'fp-1', 'name' => 'FP1', 'device' => ['id' => 'pp-uuid', 'name' => 'patch-01']]],
+                        ],
                     ]];
                 }
                 if ($this->cableMode === 'foreign') {
@@ -3696,12 +3733,10 @@ $makeReconcileClient = static function (int $majorVer = 3) {
                         'id' => '11111111-1111-4111-8111-111111111111',
                         'label' => 'FOR-1',
                         'status' => ['name' => 'Connected'],
-                        'termination_a_type' => 'dcim.interface',
-                        'termination_a_id' => 'if-other-a',
-                        'termination_a' => ['id' => 'if-other-a', 'name' => '1/1/1', 'device' => ['id' => 'other-uuid', 'name' => 'other-a']],
-                        'termination_b_type' => 'dcim.interface',
-                        'termination_b_id' => 'if-other-b',
-                        'termination_b' => ['id' => 'if-other-b', 'name' => '1/1/2', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']],
+                        'terminations' => [
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-other-a', 'object' => ['id' => 'if-other-a', 'name' => '1/1/1', 'device' => ['id' => 'other-uuid', 'name' => 'other-a']]],
+                            'b1' => ['object_type' => 'dcim.interface', 'id' => 'if-other-b', 'object' => ['id' => 'if-other-b', 'name' => '1/1/2', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
+                        ],
                     ]];
                 }
                 if ($this->cableMode === 'side_b_local') {
@@ -3713,12 +3748,10 @@ $makeReconcileClient = static function (int $majorVer = 3) {
                         'length' => 3,
                         'length_unit' => 'm',
                         'status' => ['name' => 'Connected'],
-                        'termination_a_type' => 'dcim.interface',
-                        'termination_a_id' => 'if-old-1',
-                        'termination_a' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']],
-                        'termination_b_type' => 'dcim.interface',
-                        'termination_b_id' => 'if-loc-211',
-                        'termination_b' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']],
+                        'terminations' => [
+                            'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-old-1', 'object' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
+                            'b1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                        ],
                     ]];
                 }
                 return ['ok' => true, 'status' => 200, 'error' => null, 'data' => [
@@ -3729,12 +3762,11 @@ $makeReconcileClient = static function (int $majorVer = 3) {
                     'length' => 10,
                     'length_unit' => 'm',
                     'status' => ['name' => 'Connected'],
-                    'termination_a_type' => 'dcim.interface',
-                    'termination_a_id' => 'if-loc-211',
-                    'termination_a' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']],
-                    'termination_b_type' => 'dcim.interface',
-                    'termination_b_id' => 'if-old-1',
-                    'termination_b' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']],
+                    'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2 1:1', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 1],
+                    'terminations' => [
+                        'a1' => ['object_type' => 'dcim.interface', 'id' => 'if-loc-211', 'object' => ['id' => 'if-loc-211', 'name' => '2/1/11', 'device' => ['id' => 'loc-rec-uuid', 'name' => 'sw-local']]],
+                        'b1' => ['object_type' => 'dcim.interface', 'id' => 'if-old-1', 'object' => ['id' => 'if-old-1', 'name' => '1/1/9', 'device' => ['id' => 'old-rem-uuid', 'name' => 'switch0-8']]],
+                    ],
                 ]];
             }
             return ['ok' => false, 'status' => 404, 'error' => 'Not found', 'data' => null];
@@ -3802,20 +3834,37 @@ $makeReconcileClient = static function (int $majorVer = 3) {
         public function patch(string $path, array $payload = []): array
         {
             $this->patches[] = ['path' => $path, 'payload' => $payload];
-            if ($this->patchShouldFail) {
+            if ($this->patchFailMode === 'timeout') {
+                return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'cURL error 28: Operation timed out'];
+            }
+            if ($this->patchFailMode === '400') {
                 return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'Simulated PATCH rejection'];
+            }
+            // Strict Nautobot 3.2.11 payload validator: reject wrong endpoint, nested keys, object_id, or flat termination_* fields!
+            if ($path !== '/api/dcim/cables/11111111-1111-4111-8111-111111111111/') {
+                return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'Invalid termination PATCH endpoint'];
+            }
+            $terms = $payload['terminations'] ?? null;
+            if (! is_array($terms) || count($terms) !== 1 || count($payload) !== 1) {
+                return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'Expected only terminations with a single flat key'];
+            }
+            $slotKey = array_key_first($terms);
+            $val = $terms[$slotKey] ?? null;
+            if (! is_string($slotKey) || preg_match('/^[ab]\d+$/', $slotKey) !== 1 || ! is_array($val)
+                || ($val['object_type'] ?? '') !== 'dcim.interface' || empty($val['id']) || isset($val['object_id'])) {
+                return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'Invalid Nautobot 3.2.11 termination payload'];
             }
             return ['ok' => true, 'status' => 200, 'data' => ['id' => '11111111-1111-4111-8111-111111111111'], 'error' => null];
         }
         public function post(string $path, array $payload = [], bool $useWriteToken = true): array
         {
             $this->posts[] = ['path' => $path, 'payload' => $payload];
-            return ['ok' => true, 'status' => 201, 'data' => [], 'error' => null];
+            return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'Unexpected POST in reconcile test'];
         }
         public function delete(string $path): array
         {
             $this->deletes[] = ['path' => $path];
-            return ['ok' => true, 'status' => 204, 'data' => null, 'error' => null];
+            return ['ok' => false, 'status' => 400, 'data' => null, 'error' => 'Unexpected DELETE in reconcile test'];
         }
     };
 };
@@ -3823,8 +3872,8 @@ $makeReconcileClient = static function (int $majorVer = 3) {
 $lnmsRecLocal = (object) ['device_id' => 10, 'hostname' => 'sw-local.example.com', 'sysName' => 'sw-local', 'serial' => 'SN-LOC-REC', 'ip' => ''];
 $cabRecUuid = '11111111-1111-4111-8111-111111111111';
 
-// Happy path: Nautobot 3.x structured termination PATCH on side B, preserves metadata, zero DELETE/POST.
-$recV3 = $makeReconcileClient(3);
+// Happy path: Nautobot 3.2.11 real flat termination PATCH on b1, preserves metadata, zero DELETE/POST.
+$recV3 = $makeReconcileClient('3.2.11');
 $recV3Svc = new NautobotDataService($recV3, new DeviceMatcher($recV3));
 $rRecV3 = $recV3Svc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
 ok($rRecV3['ok'] === true
@@ -3833,36 +3882,60 @@ ok($rRecV3['ok'] === true
     && count($recV3->deletes) === 0
     && count($recV3->posts) === 0
     && ($recV3->patches[0]['path'] ?? '') === "/api/dcim/cables/{$cabRecUuid}/"
-    && ($recV3->patches[0]['payload']['terminations']['b']['1']['object_id'] ?? '') === 'if-new-112'
+    && ($recV3->patches[0]['payload'] ?? null) === ['terminations' => ['b1' => ['object_type' => 'dcim.interface', 'id' => 'if-new-112']]]
     && ($rRecV3['before']['label'] ?? '') === 'CAB-211'
     && ($rRecV3['before']['remote_device'] ?? '') === 'switch0-8'
     && ($rRecV3['after']['label'] ?? '') === 'CAB-211'
     && ($rRecV3['after']['remote_device'] ?? '') === 'switch0-9'
     && ($rRecV3['after']['remote_port'] ?? '') === '1/1/12',
-    'lldp-reconcile-v3: updates remote termination in place on Nautobot 3.x, preserves metadata, zero DELETE/POST');
+    'lldp-reconcile-v3: updates b1 with exact Nautobot 3.2.11 flat payload, preserves metadata, zero DELETE/POST');
 
-// Happy path: Nautobot 2.x flat PATCH when local interface is on Side B (updates Side A).
-$recV2 = $makeReconcileClient(2);
-$recV2->cableMode = 'side_b_local';
-$recV2Svc = new NautobotDataService($recV2, new DeviceMatcher($recV2));
-$rRecV2 = $recV2Svc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
-ok($rRecV2['ok'] === true
-    && count($recV2->patches) === 1
-    && count($recV2->deletes) === 0
-    && ($recV2->patches[0]['payload']['termination_a_type'] ?? '') === 'dcim.interface'
-    && ($recV2->patches[0]['payload']['termination_a_id'] ?? '') === 'if-new-112',
-    'lldp-reconcile-v2: updates Side A flat termination on Nautobot 2.x when local device is on Side B');
+// Happy path: local on Side B1 updates a1 with exact Nautobot 3.2.11 flat payload.
+$recV3B = $makeReconcileClient('3.3.2');
+$recV3B->cableMode = 'side_b_local';
+$recV3BSvc = new NautobotDataService($recV3B, new DeviceMatcher($recV3B));
+$rRecV3B = $recV3BSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+ok($rRecV3B['ok'] === true
+    && count($recV3B->patches) === 1
+    && ($recV3B->patches[0]['payload'] ?? null) === ['terminations' => ['a1' => ['object_type' => 'dcim.interface', 'id' => 'if-new-112']]],
+    'lldp-reconcile-v3-side-b: updates a1 with exact Nautobot 3.2+ flat payload when local device is on B1');
 
-// Safety refusals (all ZERO writes!).
-$recRef = $makeReconcileClient(3);
+// Versions < 3.2 (2.4.49, 3.0.0, 3.1.8, unknown 3.x) refuse cleanly BEFORE any write.
+$recV2 = $makeReconcileClient('2.4.49');
+$rVer24 = (new NautobotDataService($recV2, new DeviceMatcher($recV2)))->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+$recV30 = $makeReconcileClient('3.0.0');
+$rVer30 = (new NautobotDataService($recV30, new DeviceMatcher($recV30)))->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+$recV31 = $makeReconcileClient('3.1.8');
+$rVer31 = (new NautobotDataService($recV31, new DeviceMatcher($recV31)))->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+$recV3x = $makeReconcileClient('3.x');
+$rVer3x = (new NautobotDataService($recV3x, new DeviceMatcher($recV3x)))->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+ok($rVer24['ok'] === false && ! empty($rVer24['unsupported_version']) && count($recV2->patches) === 0
+    && $rVer30['ok'] === false && ! empty($rVer30['unsupported_version']) && count($recV30->patches) === 0
+    && $rVer31['ok'] === false && ! empty($rVer31['unsupported_version']) && count($recV31->patches) === 0
+    && $rVer3x['ok'] === false && ! empty($rVer3x['unsupported_version']) && count($recV3x->patches) === 0
+    && NautobotDataService::versionSupportsCableTerminationUpdate('3.2.0') === true
+    && NautobotDataService::versionSupportsCableTerminationUpdate('3.2.11') === true
+    && NautobotDataService::versionSupportsCableTerminationUpdate('3.3.2') === true
+    && NautobotDataService::versionSupportsCableTerminationUpdate('2.4.49') === false
+    && NautobotDataService::versionSupportsCableTerminationUpdate('3.1.8') === false,
+    'lldp-reconcile-version-gate: refuses Nautobot < 3.2 and unknown version before writing');
+
+// Safety refusals (all ZERO writes!), including real 3.2.11 flat breakout shapes for A1, B1, and Side A.
+$recRef = $makeReconcileClient('3.2.11');
 $recRefSvc = new NautobotDataService($recRef, new DeviceMatcher($recRef));
 
 $recRef->remoteIfMode = 'occupied';
 $rOcc = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
 $recRef->remoteIfMode = 'free';
 
-$recRef->cableMode = 'breakout';
-$rBo = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+$recRef->cableMode = 'breakout_a1';
+$rBoA = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+
+$recRef->cableMode = 'breakout_b1';
+$rBoB = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+
+$recRef->cableMode = 'breakout_side_a';
+$rBoSideA = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
 
 $recRef->cableMode = 'circuit';
 $rCir = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
@@ -3891,7 +3964,9 @@ $recRef->remoteListMode = 'truncated';
 $rTrunc = $recRefSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
 
 ok($rOcc['ok'] === false && ! empty($rOcc['conflict']) && str_contains($rOcc['message'], 'OCC-99') && str_contains($rOcc['message'], 'sw-other')
-    && $rBo['ok'] === false && str_contains(strtolower($rBo['message']), 'breakout')
+    && $rBoA['ok'] === false && str_contains(strtolower($rBoA['message']), 'breakout')
+    && $rBoB['ok'] === false && str_contains(strtolower($rBoB['message']), 'breakout')
+    && $rBoSideA['ok'] === false && str_contains(strtolower($rBoSideA['message']), 'breakout')
     && $rCir['ok'] === false && str_contains(strtolower($rCir['message']), 'interface')
     && $rFp['ok'] === false && str_contains(strtolower($rFp['message']), 'interface')
     && $rFor['ok'] === false && ! empty($rFor['forbidden'])
@@ -3904,23 +3979,32 @@ ok($rOcc['ok'] === false && ! empty($rOcc['conflict']) && str_contains($rOcc['me
     && count($recRef->patches) === 0
     && count($recRef->deletes) === 0
     && count($recRef->posts) === 0,
-    'lldp-reconcile-safety: refuses occupied (409), breakout, circuit, frontport, foreign, stale cable, remote_not_found, ambiguous, API error, weak match, and truncated list with zero writes');
+    'lldp-reconcile-safety: refuses occupied (409), 3.2.11 flat breakout (A1, B1, Side A), circuit, frontport, foreign, stale cable, remote_not_found, ambiguous, API error, weak match, and truncated list with zero writes');
 
-// PATCH failure never deletes the existing cable.
-$recFail = $makeReconcileClient(3);
-$recFail->patchShouldFail = true;
-$recFailSvc = new NautobotDataService($recFail, new DeviceMatcher($recFail));
-$rPatchFail = $recFailSvc->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
-ok($rPatchFail['ok'] === false
-    && str_contains(strtolower($rPatchFail['message']), 'unchanged')
+// PATCH 400 vs timeout (status=0): 400 may say unchanged; timeout must say outcome is unknown.
+$recFail = $makeReconcileClient('3.2.11');
+$recFail->patchFailMode = '400';
+$rPatch400 = (new NautobotDataService($recFail, new DeviceMatcher($recFail)))->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+$recTimeout = $makeReconcileClient('3.2.11');
+$recTimeout->patchFailMode = 'timeout';
+$rPatchTimeout = (new NautobotDataService($recTimeout, new DeviceMatcher($recTimeout)))->reconcileCableFromLldp($lnmsRecLocal, '2/1/11', 'switch0-9', '1/1/12', 'LLDP', $cabRecUuid);
+ok($rPatch400['ok'] === false
+    && str_contains(strtolower($rPatch400['message']), 'unchanged')
+    && count($recFail->patches) === 1
     && count($recFail->deletes) === 0
-    && count($recFail->posts) === 0,
-    'lldp-reconcile-patch-fail: PATCH failure leaves existing cable untouched with zero DELETE/POST');
+    && $rPatchTimeout['ok'] === false
+    && ! str_contains(strtolower($rPatchTimeout['message']), 'unchanged')
+    && str_contains(strtolower($rPatchTimeout['message']), 'unknown')
+    && count($recTimeout->patches) === 1
+    && count($recTimeout->deletes) === 0,
+    'lldp-reconcile-patch-fail: single PATCH attempt; 400 reports unchanged while timeout reports unknown outcome');
 
 // Frontend UI checks for Mismatched Links "Update in Nautobot" button & safe DOM feedback.
 $lldpUpdStart = strpos($devScripts, "const updBtn = e.target.closest ? e.target.closest('[data-nb-lldp-update]')");
 $lldpUpdBlock = $lldpUpdStart !== false ? substr($devScripts, $lldpUpdStart, 2200) : '';
 ok(str_contains($devBlade, 'data-nb-lldp-update')
+    && str_contains($devBlade, '$wLldpUpdate')
+    && str_contains($devBlade, 'supportsCableReconcile')
     && str_contains($devBlade, 'Update in Nautobot')
     && str_contains($devBlade, 'data-nb-cable-id=')
     && str_contains($devScripts, 'const lldpUpdateEndpoint =')
@@ -3931,6 +4015,6 @@ ok(str_contains($devBlade, 'data-nb-lldp-update')
     && str_contains($lldpUpdBlock, "showLldpRowFeedback(updBtn, 'err', errText, data)")
     && str_contains($lldpUpdBlock, 'parseJsonSafe')
     && ! str_contains($lldpUpdBlock, 'innerHTML'),
-    'lldp-update-ui: Mismatched Links button shows Before->After confirm and safe inline DOM feedback (zero innerHTML)');
+    'lldp-update-ui: Mismatched Links button is version-gated, shows Before->After confirm, and uses safe inline DOM feedback (zero innerHTML)');
 
 echo "All librenms-nautobot PHP unit tests passed.\n";

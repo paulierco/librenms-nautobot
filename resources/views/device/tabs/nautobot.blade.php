@@ -39,6 +39,7 @@
     $u = auth()->user();
     $isAdmin = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin($u);
     $wCables = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'cables');
+    $wLldpUpdate = $wCables && ! empty($data['supportsCableReconcile']);
     $wDevice = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack');
     $wContacts = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contacts');
     $wCircuits = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'circuits');
@@ -1836,14 +1837,14 @@
                                         <div style="font-size:11px;font-weight:700;color:var(--nb-err);text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
                                         <div class="table-responsive">
                                             <table class="nb-table">
-                                                <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
+                                                <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th>@if($wLldpUpdate)<th class="text-right">Action</th>@endif</tr></thead>
                                                 <tbody>
                                                     @foreach($lldpMis as $ml)
                                                         <tr data-nb-lldp-row>
                                                             <td><code>{{ $ml['local_port'] }}</code></td>
                                                             <td>{{ $ml['nautobot_remote'] ?? '—' }}</td>
                                                             <td><strong>{{ $ml['remote_device'] }}</strong> : <code>{{ $ml['remote_port'] }}</code> <span class="label label-default" style="font-size:11px">{{ $ml['protocol'] }}</span></td>
-                                                            @if($wCables)
+                                                            @if($wLldpUpdate)
                                                                 <td class="text-right text-nowrap">
                                                                     <button type="button" class="btn btn-warning btn-xs"
                                                                         data-nb-lldp-update
