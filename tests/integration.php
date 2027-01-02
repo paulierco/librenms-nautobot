@@ -7661,10 +7661,8 @@ try {
     $lmHtmlRead = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $globalRead);
     $lmAdminBody = (string) $lmHtmlAdmin->getContent();
     $lmReadBody = (string) $lmHtmlRead->getContent();
-    $lmBtnAdmin = str_contains($lmAdminBody, 'data-nb-cable-id="'.$lmCableUuid.'"')
-        && (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/i', $lmAdminBody);
-    $lmBtnRead = str_contains($lmReadBody, 'data-nb-cable-id="'.$lmCableUuid.'"')
-        || (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/i', $lmReadBody);
+    $lmBtnAdmin = (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*\bdata-nb-cable-id="'.preg_quote($lmCableUuid, '/').'"[^>]*>/is', $lmAdminBody);
+    $lmBtnRead = (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/is', $lmReadBody);
     $check(
         $lmHtmlAdmin->getStatusCode() === 200
         && $lmBtnAdmin
