@@ -7590,6 +7590,9 @@ GQL;
                 Cache::forget('nautobot.device.'.$deviceId.'.stale');
                 Cache::forget($devKey);
                 Cache::forget($devKey.'.stale');
+                $pcKey = PortCheckService::cacheKey($deviceId);
+                Cache::forget($pcKey);
+                Cache::forget($pcKey.'.stale');
                 $pv = (int) Cache::get('nautobot.port_ver.'.$deviceId, 1);
                 Cache::put('nautobot.port_ver.'.$deviceId, $pv + 1, 86400 * 30);
             }

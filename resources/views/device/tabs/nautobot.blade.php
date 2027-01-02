@@ -86,6 +86,11 @@
             </div>
 
             <div class="panel-body">
+                <div class="nb-subtabs" role="tablist" aria-label="Nautobot device views">
+                    <button type="button" class="nb-subtab is-active" role="tab" aria-selected="true" aria-controls="nb-overview-panel" id="nb-tab-btn-overview" data-nb-subtab="overview">Overview</button>
+                    <button type="button" class="nb-subtab" role="tab" aria-selected="false" aria-controls="nb-ports" id="nb-tab-btn-ports" data-nb-subtab="ports">Port check</button>
+                </div>
+                <div id="nb-overview-panel" role="tabpanel" aria-labelledby="nb-tab-btn-overview">
                 @if(!$configured)
                     @include('nautobot::partials._empty', ['icon' => 'fa-plug', 'title' => 'Nautobot is not configured yet', 'body' => 'Set the Nautobot URL and API token in the plugin settings, or as NAUTOBOT_URL and NAUTOBOT_TOKEN in /opt/librenms/.env.', 'settings' => true])
                 @elseif($error)
@@ -2131,6 +2136,10 @@
                     @endif
                     </div>
                 @endif
+                </div>
+                <div id="nb-ports" role="tabpanel" aria-labelledby="nb-tab-btn-ports" data-nb-port-check-url="{{ route('device.nautobot.port_check', ['device' => $device->device_id]) }}" hidden>
+                    <p class="text-muted" style="font-size:13px;margin:0">Open this tab to run a read-only port check against Nautobot.</p>
+                </div>
             </div>
         </div>
     </div>

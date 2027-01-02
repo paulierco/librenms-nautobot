@@ -190,4 +190,20 @@ a.nb-action-card:hover { background:var(--nb-hover); color:var(--nb-ink); text-d
 .nbp-vt-seg { display:flex; align-items:center; justify-content:center; width:100%; max-width:540px; min-height:64px; position:relative; }
 .nbp-vt-line { width:6px; min-height:64px; border-radius:3px; border:1px solid rgba(0,0,0,.2); }
 .nbp-vt-meta { position:absolute; left:calc(50% + 14px); text-align:left; font-size:11px; line-height:1.35; max-width:230px; }
+.nb-subtabs { display:flex; gap:6px; border-bottom:1px solid var(--nb-border); margin-bottom:14px; padding-bottom:0; flex-wrap:wrap; }
+.nb-subtab { border:1px solid transparent; border-bottom:0; background:transparent; color:var(--nb-muted); padding:7px 12px; font-size:13px; font-weight:600; border-radius:6px 6px 0 0; cursor:pointer; }
+.nb-subtab:hover { color:var(--nb-ink); }
+.nb-subtab.is-active { background:var(--nb-card); color:var(--nb-ink); border-color:var(--nb-border); margin-bottom:-1px; padding-bottom:8px; }
+.nb-fp-group { border:1px solid var(--nb-border); border-radius:6px; padding:10px; margin-bottom:10px; background:var(--nb-stripe); overflow-x:auto; }
+.nb-fp-title { font-size:12px; font-weight:600; color:var(--nb-muted); margin-bottom:6px; }
+.nb-fp-row { display:flex; gap:4px; margin-bottom:4px; }
+.nb-fp-cell { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; min-width:34px; height:34px; padding:2px 4px; border-radius:4px; border:2px solid var(--nb-border); font-size:11px; font-weight:700; line-height:1; text-decoration:none; color:var(--nb-ink); background:var(--nb-card); }
+.nb-fp-cell:hover { text-decoration:none; opacity:.9; }
+.nb-fp-cell.is-different { background:#dc2626; border-color:#991b1b; color:#fff; }
+.nb-fp-cell.is-not_in_nautobot { background:var(--nb-card); border-color:#d97706; color:#b45309; }
+.nb-fp-cell.is-same { background:#dcfce7; border-color:#15803d; color:#14532d; }
+.nb-fp-cell.is-not_checked { background:var(--nb-stripe); border-color:#64748b; color:#475569; }
+.nb-fp-cell.is-down { border-style:dashed; }
+.nb-fp-mark { font-size:9px; font-weight:700; margin-top:2px; }
+.nb-fp-legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--nb-muted); margin:6px 0 12px; }
 </style>

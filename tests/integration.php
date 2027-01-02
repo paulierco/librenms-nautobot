@@ -7839,6 +7839,142 @@ try {
     DB::table('links')->where('local_device_id', $d1->device_id)->whereIn('local_port_id', [$lmPortLocal1->port_id, $lmPortLocal2->port_id])->delete();
     DB::table('ports')->whereIn('port_id', [$lmPortLocal1->port_id, $lmPortLocal2->port_id, $lmPortPeer1->port_id, $lmPortPeer2->port_id])->delete();
 
+    echo "\n=== PR 4: Port check (#nb-ports) ===\n";
+
+    // pr4b-route-auth + stale fallback + CSV export.
+    $setPluginSettings(['cache_ttl' => 60]);
+    $pcMode = 'ok';
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use (&$pcMode, $d1Uuid) {
+        if ($pcMode === 'down') {
+            return Http::response(['detail' => 'boom'], 500);
+        }
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => $d1Uuid, 'name' => 'sw-alpha', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-pc-1', 'name' => '1/1/1', 'description' => '=CMD()', 'mtu' => 1500, 'enabled' => true]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $pcPrevAlias = (string) (DB::table('ports')->where('port_id', $p1->port_id)->value('ifAlias') ?? '');
+    DB::table('ports')->where('port_id', $p1->port_id)->update(['ifAlias' => 'live-desc']);
+    $pcUnauthRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check", ['Accept' => 'application/json'], null, $restricted);
+    $pcOkRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?refresh=1", ['Accept' => 'application/json'], null, $admin);
+    $pcOkJson = json_decode((string) $pcOkRes->getContent(), true) ?: [];
+    $pcCsvRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?format=csv&include_matching=1", [], null, $admin);
+    $pcMode = 'down';
+    Cache::forget('nautobot.circuit_breaker');
+    $pcStaleRes = $send('GET', "/device/{$d1->device_id}/nautobot/port-check?refresh=1", ['Accept' => 'application/json'], null, $admin);
+    $pcStaleJson = json_decode((string) $pcStaleRes->getContent(), true) ?: [];
+    $pcTabHtml = $send('GET', "/device/{$d1->device_id}/nautobot", [], null, $admin);
+    $pcTabBody = (string) $pcTabHtml->getContent();
+    DB::table('ports')->where('port_id', $p1->port_id)->update(['ifAlias' => $pcPrevAlias]);
+    $check(
+        $pcUnauthRes->getStatusCode() === 403
+        && $pcOkRes->getStatusCode() === 200
+        && ! empty($pcOkJson['ok'])
+        && str_contains((string) $pcCsvRes->headers->get('Content-Type', ''), 'text/csv')
+        && str_contains((string) $pcCsvRes->getContent(), "\"'=CMD()\"")
+        && ! empty($pcStaleJson['stale'])
+        && ! empty($pcStaleJson['ok'])
+        && str_contains($pcTabBody, 'id="nb-ports"')
+        && str_contains($pcTabBody, 'data-nb-port-check-url=')
+        && str_contains($pcTabBody, 'Port check'),
+        'pr4b-route-auth-stale-csv: enforces 403 on restricted user, serves JSON/formula-safe CSV, falls back to stale on 500, and embeds lazy #nb-ports tab',
+        json_encode(['unauth' => $pcUnauthRes->getStatusCode(), 'ok' => $pcOkRes->getStatusCode(), 'stale' => $pcStaleJson['stale'] ?? null, 'csvHas' => str_contains((string) $pcCsvRes->getContent(), "'=CMD()")])
+    );
+    Cache::forget('nautobot.circuit_breaker');
+
+    // pr4b-500-ports: Fixed DB query count and timing with 500 physical ports (+ VLANs untagged=0/1 and LAG stack).
+    $pc500Dev = new Device();
+    $pc500Dev->hostname = 'sw-pc-500';
+    $pc500Dev->sysName = 'sw-pc-500';
+    $pc500Dev->status = 1;
+    $pc500Dev->status_reason = '';
+    $pc500Dev->disabled = 0;
+    $pc500Dev->save();
+    $pr1CreatedDeviceIds[] = $pc500Dev->device_id;
+    $pc500PortRows = [];
+    for ($i = 1; $i <= 500; $i++) {
+        $slot = intdiv($i - 1, 48) + 1;
+        $num = (($i - 1) % 48) + 1;
+        $pc500PortRows[] = [
+            'device_id' => $pc500Dev->device_id,
+            'ifIndex' => $i,
+            'ifName' => "1/{$slot}/{$num}",
+            'ifDescr' => "1/{$slot}/{$num}",
+            'ifType' => 'ethernetCsmacd',
+            'ifAdminStatus' => 'up',
+            'ifOperStatus' => $i % 10 === 0 ? 'down' : 'up',
+            'ifSpeed' => 1_000_000_000,
+            'ifMtu' => 1500,
+            'ifVlan' => 10,
+            'deleted' => 0,
+        ];
+    }
+    foreach (array_chunk($pc500PortRows, 100) as $chunk) {
+        DB::table('ports')->insert($chunk);
+    }
+    $pc500FirstPorts = DB::table('ports')->where('device_id', $pc500Dev->device_id)->orderBy('ifIndex')->limit(2)->pluck('port_id')->all();
+    $pc500NbIfs = [];
+    for ($i = 1; $i <= 500; $i++) {
+        $slot = intdiv($i - 1, 48) + 1;
+        $num = (($i - 1) % 48) + 1;
+        $pc500NbIfs[] = [
+            'id' => 'nb500-'.$i,
+            'name' => "1/{$slot}/{$num}",
+            'enabled' => true,
+            'mtu' => $i <= 3 ? 9000 : 1500,
+            'speed' => 1_000_000,
+            'untagged_vlan' => ['vid' => 10],
+        ];
+    }
+    $pc500Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-pc500.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($pc500NbIfs) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => '55550000-0000-4000-8000-000000000500', 'name' => 'sw-pc-500', 'status' => ['name' => 'Active'], 'role' => ['name' => 'Switch']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+            $off = (int) ($q['offset'] ?? 0);
+            $lim = (int) ($q['limit'] ?? 250);
+            $slice = array_slice($pc500NbIfs, $off, $lim);
+            $next = ($off + $lim) < 500 ? 'https://nb-pc500.test/api/dcim/interfaces/?limit='.$lim.'&offset='.($off + $lim) : null;
+
+            return Http::response(['count' => 500, 'next' => $next, 'results' => $slice], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    // Record query count strictly for loadLibreNmsPortData() + comparison.
+    $pc500Queries = 0;
+    $pc500Counting = true;
+    DB::listen(function () use (&$pc500Counting, &$pc500Queries): void {
+        if ($pc500Counting) {
+            $pc500Queries++;
+        }
+    });
+    $pc500T0 = microtime(true);
+    $pc500Res = (new \LibreNMS\Plugins\Nautobot\Services\PortCheckService())->forDevice($pc500Dev, $pc500Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pc500Client), true);
+    $pc500Ms = round((microtime(true) - $pc500T0) * 1000, 1);
+    $pc500Counting = false;
+    DB::table('ports')->where('device_id', $pc500Dev->device_id)->delete();
+    echo "INFO pr4b-500-ports: queries={$pc500Queries} elapsed_ms={$pc500Ms} diff=".($pc500Res['summary']['different'] ?? -1).' matched='.($pc500Res['summary']['matched'] ?? -1)."\n";
+    $check(
+        ! empty($pc500Res['ok'])
+        && $pc500Queries <= 15
+        && ($pc500Res['summary']['different'] ?? -1) === 3
+        && ($pc500Res['summary']['matched'] ?? -1) === 497
+        && ($pc500Res['title'] ?? '') === '3 ports are different from Nautobot',
+        'pr4b-500-ports: checks 500 ports in fixed query count with exact diff/match counts',
+        "queries={$pc500Queries} elapsed_ms={$pc500Ms} summary=".json_encode($pc500Res['summary'] ?? null)
+    );
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();

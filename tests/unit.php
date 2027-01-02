@@ -4147,4 +4147,78 @@ ok(($p4RecMap['Mode']['status'] ?? '') === 'match'
     && ($p4RecMap['Native VLAN']['librenms'] ?? '') === '20',
     'pr4a-vlans-mode: reconcilePort compares mode and uses untagged_vlans when ifVlan is 0');
 
+// === PR 4 Part B: PortCheckService pure tests ===
+require_once __DIR__.'/../src/Services/PortCheckService.php';
+$pcClass = \LibreNMS\Plugins\Nautobot\Services\PortCheckService::class;
+$pcPorts = [
+    (object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifDescr' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifVlan' => 10, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 2, 'ifName' => '1/1/2', 'ifDescr' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifVlan' => 10, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 3, 'ifName' => '1/1/3', 'ifDescr' => '1/1/3', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'down', 'ifAdminStatus' => 'up', 'ifVlan' => 0, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 4, 'ifName' => '1/1/4', 'ifDescr' => '1/1/4', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifVlan' => 0, 'ifMtu' => 1500, 'ifSpeed' => 1_000_000_000],
+    (object) ['port_id' => 5, 'ifName' => 'Vlan10', 'ifDescr' => 'Vlan10', 'ifType' => 'l2vlan', 'ifOperStatus' => 'up'],
+    (object) ['port_id' => 6, 'ifName' => 'Loopback0', 'ifDescr' => 'Loopback0', 'ifType' => 'softwareLoopback', 'ifOperStatus' => 'up'],
+    (object) ['port_id' => 7, 'ifName' => 'Tunnel0', 'ifDescr' => 'Tunnel0', 'ifType' => 'tunnel', 'ifOperStatus' => 'up'],
+];
+$pcNbIfs = [
+    ['id' => 'nb-1', 'name' => '1/1/1', 'enabled' => true, 'mtu' => 1500, 'speed' => 1_000_000, 'untagged_vlan' => ['vid' => 10], 'tagged_vlans' => [['vid' => 10], ['vid' => 40]]],
+    ['id' => 'nb-2', 'name' => '1/1/2', 'enabled' => true, 'mtu' => 1500, 'speed' => 1_000_000, 'untagged_vlan' => ['vid' => 10], 'connected_endpoint' => ['device' => ['name' => 'printer-1'], 'name' => 'eth0']],
+    ['id' => 'nb-4a', 'name' => '1/1/4', 'enabled' => true],
+    ['id' => 'nb-4b', 'name' => '1/1/4', 'enabled' => true],
+];
+$pcOut = $pcClass::comparePorts(
+    $pcPorts,
+    $pcNbIfs,
+    [1 => ['tagged' => [10], 'untagged' => []]],
+    [],
+    [],
+    true,
+    '2027-01-02 12:00:00 UTC',
+    '2027-01-02 12:00:05 UTC',
+    ['device_id' => 42]
+);
+$pcDiffRows = array_values(array_filter($pcOut['rows'], static fn (array $r): bool => $r['status'] === 'different'));
+$pcNotSeen = array_values(array_filter($pcOut['rows'], static fn (array $r): bool => $r['status'] === 'not_seen'));
+ok($pcOut['title'] === '1 port is different from Nautobot'
+    && $pcOut['summary']['different'] === 1
+    && $pcOut['summary']['matched'] === 1
+    && $pcOut['summary']['not_in_nautobot'] === 1
+    && $pcOut['summary']['could_not_check'] === 1
+    && $pcOut['summary']['skipped_virtual'] === 3
+    && count($pcDiffRows) === 1
+    && str_contains($pcDiffRows[0]['meaning'], 'VLAN 40 is missing on the switch')
+    && count($pcNotSeen) === 1
+    && $pcNotSeen[0]['port'] === '1/1/2'
+    && count($pcOut['faceplate']) === 1
+    && array_column($pcOut['faceplate'][0]['top'], 'num') === [1, 3]
+    && array_column($pcOut['faceplate'][0]['bottom'], 'num') === [2, 4]
+    && $pcOut['faceplate'][0]['top'][1]['down'] === true,
+    'pr4b-portcheck-pure: skips virtuals, flags VLAN 40 missing, Not seen informational, ambiguous unchecked, odd-top/even-bottom faceplate');
+
+$pcAllMatch = $pcClass::comparePorts(
+    [(object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500]],
+    [['id' => 'nb-1', 'name' => '1/1/1', 'mtu' => 1500]],
+    [],
+    [],
+    [],
+    true,
+    '2027-01-02 12:00:00 UTC',
+    '2027-01-02 12:00:05 UTC'
+);
+$pcCsvDiffOnly = $pcClass::toCsv(['rows' => [['port' => '1/1/1', 'checked' => 'Description', 'nautobot' => '=CMD()', 'librenms' => '+evil', 'meaning' => '@formula', 'status' => 'different'], ['port' => '1/1/2', 'checked' => 'MTU', 'nautobot' => '1500', 'librenms' => '1500', 'meaning' => 'Same', 'status' => 'same']], 'could_not_check' => []], false);
+$pcCsvAll = $pcClass::toCsv(['rows' => [['port' => '1/1/1', 'checked' => 'Description', 'nautobot' => '=CMD()', 'librenms' => '+evil', 'meaning' => '@formula', 'status' => 'different'], ['port' => '1/1/2', 'checked' => 'MTU', 'nautobot' => '1500', 'librenms' => '1500', 'meaning' => 'Same', 'status' => 'same']], 'could_not_check' => []], true);
+$pcAmbFp = $pcClass::buildFaceplateGroups([
+    ['name' => '1/1/1', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+    ['name' => '1/1/1', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+    ['name' => '1/1/2', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+    ['name' => '1/1/3', 'url' => '', 'status' => 'same', 'down' => false, 'summary' => ''],
+]);
+ok($pcAllMatch['title'] === 'All 1 port matches Nautobot'
+    && $pcAmbFp === []
+    && str_contains($pcCsvDiffOnly, "\"'=CMD()\"")
+    && str_contains($pcCsvDiffOnly, "\"'+evil\"")
+    && str_contains($pcCsvDiffOnly, "\"'@formula\"")
+    && ! str_contains($pcCsvDiffOnly, '1/1/2')
+    && str_contains($pcCsvAll, '1/1/2'),
+    'pr4b-csv-faceplate: escapes spreadsheet formulas, respects include_matching, and hides unclear faceplate');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
