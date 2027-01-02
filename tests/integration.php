@@ -7466,7 +7466,19 @@ try {
 
             return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
         }
+        if ($path === "/api/dcim/interfaces/{$lmLocalIfUuid}/") {
+            return Http::response(['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']], 200);
+        }
+        if ($path === "/api/dcim/interfaces/{$d2IfUuid}/") {
+            return Http::response(['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']], 200);
+        }
+        if ($path === '/api/dcim/interfaces/if-bo-2/') {
+            return Http::response(['id' => 'if-bo-2', 'name' => '1/1/11', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']], 200);
+        }
         if ($path === "/api/dcim/cables/{$lmCableUuid}/") {
+            if ($method === 'DELETE') {
+                return Http::response(null, 204);
+            }
             if ($method === 'PATCH') {
                 $body = $req->data();
                 $terms = $body['terminations'] ?? null;
@@ -7482,13 +7494,22 @@ try {
 
                 return Http::response(['id' => $lmCableUuid], 200);
             }
+            $mkIntIf = static fn (string $id, string $name, string $devId): array => [
+                'id' => $id,
+                'object_type' => 'dcim.interface',
+                'name' => $name,
+                'display' => $name,
+                'device' => ['id' => $devId, 'object_type' => 'dcim.device', 'url' => "https://nautobot.example.test/api/dcim/devices/{$devId}/"],
+                'cable' => ['id' => $lmCableUuid, 'object_type' => 'dcim.cable', 'url' => "https://nautobot.example.test/api/dcim/cables/{$lmCableUuid}/"],
+                'generic_foreign_key' => true,
+            ];
             if ($lmCableMode === 'breakout' || $lmCableMode === 'breakout_b1') {
-                $aObj = $lmCableMode === 'breakout_b1'
-                    ? ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]
-                    : ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']];
-                $b1Obj = $lmCableMode === 'breakout_b1'
-                    ? ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]
-                    : ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']];
+                $aIf = $lmCableMode === 'breakout_b1'
+                    ? $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid)
+                    : $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid);
+                $b1If = $lmCableMode === 'breakout_b1'
+                    ? $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid)
+                    : $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid);
 
                 return Http::response([
                     'id' => $lmCableUuid,
@@ -7496,11 +7517,27 @@ try {
                     'cable_type' => ['id' => 'ct-custom', 'name' => 'Custom-Unlabelled', 'a_connectors' => 1, 'b_connectors' => 4, 'total_lanes' => 4],
                     'status' => ['name' => 'Connected'],
                     'terminations' => [
-                        'a1' => ['object_type' => 'dcim.interface', 'id' => (string) $aObj['id'], 'object' => $aObj],
-                        'b1' => ['object_type' => 'dcim.interface', 'id' => (string) $b1Obj['id'], 'object' => $b1Obj],
-                        'b2' => ['object_type' => 'dcim.interface', 'id' => 'if-bo-2', 'object' => ['id' => 'if-bo-2', 'name' => '1/1/11', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]],
+                        'a1' => $aIf,
+                        'b1' => $b1If,
+                        'b2' => $mkIntIf('if-bo-2', '1/1/11', $d2Uuid),
                         'b3' => null,
                         'b4' => null,
+                    ],
+                ], 200);
+            }
+            if ($lmCableMode === 'side_b_local') {
+                return Http::response([
+                    'id' => $lmCableUuid,
+                    'label' => 'CAB-LM-SIDEB',
+                    'type' => 'smf-os2',
+                    'color' => 'ffff00',
+                    'length' => 10,
+                    'length_unit' => 'm',
+                    'status' => ['name' => 'Connected'],
+                    'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 4],
+                    'terminations' => [
+                        'a1' => $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid),
+                        'b1' => $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid),
                     ],
                 ], 200);
             }
@@ -7513,10 +7550,10 @@ try {
                 'length' => 10,
                 'length_unit' => 'm',
                 'status' => ['name' => 'Connected'],
-                'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 1],
+                'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 4],
                 'terminations' => [
-                    'a1' => ['object_type' => 'dcim.interface', 'id' => $lmLocalIfUuid, 'object' => ['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']]],
-                    'b1' => ['object_type' => 'dcim.interface', 'id' => $d2IfUuid, 'object' => ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']]],
+                    'a1' => $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid),
+                    'b1' => $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid),
                 ],
             ], 200);
         }
@@ -7768,6 +7805,34 @@ try {
     );
     $lmNbVersion = '3.2.11';
     Cache::forget('nautobot.version.'.sha1($nbUrl));
+
+    // 10. Real 3.2.11 depth=1 1:1 cable: local on B1 updates a1, fetchCableDetail succeeds, and DELETE ownership succeeds.
+    $lmCableMode = 'side_b_local';
+    $lmWrites = [];
+    $rUpdB1 = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => 'sw-pinned-peer',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $lmCableMode = 'normal';
+    $rCabShow = $send('GET', "/device/{$d1->device_id}/nautobot/cable/{$lmCableUuid}", ['Accept' => 'application/json'], null, $admin);
+    $cabShowBody = json_decode((string) $rCabShow->getContent(), true) ?: [];
+    $rCabDel = $send('DELETE', "/device/{$d1->device_id}/nautobot/cable/{$lmCableUuid}", ['Accept' => 'application/json'], null, $admin);
+    $lmDels10 = array_values(array_filter($lmWrites, static fn (array $w): bool => $w['method'] === 'DELETE' && $w['path'] === "/api/dcim/cables/{$lmCableUuid}/"));
+    $check(
+        $rUpdB1->getStatusCode() === 200
+        && ($lmWrites[0]['data'] ?? null) === ['terminations' => ['a1' => ['object_type' => 'dcim.interface', 'id' => $lmPeer2IfUuid]]]
+        && $rCabShow->getStatusCode() === 200
+        && ! empty($cabShowBody['ok'])
+        && ($cabShowBody['cable']['is_breakout'] ?? true) === false
+        && ($cabShowBody['cable']['side_a']['device'] ?? '') === 'sw-alpha'
+        && ($cabShowBody['cable']['side_b'][0]['device'] ?? '') === 'sw-beta'
+        && $rCabDel->getStatusCode() === 200
+        && count($lmDels10) === 1,
+        'lldp-3211-depth1-cable-ops: B1-local update, fetchCableDetail, and DELETE ownership all work on real 3.2.11 depth=1 shape',
+        json_encode(['updB1' => $rUpdB1->getStatusCode(), 'show' => $rCabShow->getStatusCode(), 'showBody' => $cabShowBody, 'del' => $rCabDel->getStatusCode(), 'writes' => $lmWrites])
+    );
 
     // Clean up temporary LLDP mismatch rows.
     SettingsStore::clearDeviceBinding($lmPeer1->device_id);

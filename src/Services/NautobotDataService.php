@@ -891,7 +891,8 @@ final class NautobotDataService
             if (isset($rawCableType['b_connectors']) && is_numeric($rawCableType['b_connectors'])) {
                 $bConnectors = max(0, (int) $rawCableType['b_connectors']);
             }
-            if (isset($rawCableType['total_lanes']) && is_numeric($rawCableType['total_lanes']) && (int) $rawCableType['total_lanes'] > 1) {
+            $hasConnectorCounts = ($aConnectors > 0 || $bConnectors > 0);
+            if (! $hasConnectorCounts && isset($rawCableType['total_lanes']) && is_numeric($rawCableType['total_lanes']) && (int) $rawCableType['total_lanes'] > 1) {
                 $expectedLanes = max($expectedLanes, (int) $rawCableType['total_lanes']);
             }
         }
@@ -920,7 +921,11 @@ final class NautobotDataService
                     $side = strtoupper($sm[1]);
                     $slotNum = max(1, (int) $sm[2]);
                     $parsed = is_array($val)
-                        ? $this->resolveCableTerminationSlot($val, $side, $slotNum)
+                        ? $this->resolveCableTerminationSlot([
+                            'object_type' => $val['object_type'] ?? '',
+                            'id' => $val['id'] ?? '',
+                            'object' => $val,
+                        ], $side, $slotNum)
                         : self::emptyTerminationSlot($side, $slotNum);
                     if ($side === 'A') {
                         $aBySlot[$slotNum] = $parsed;
