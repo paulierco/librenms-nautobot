@@ -35,7 +35,7 @@ final class NautobotDeviceOverview extends \App\Plugins\Hooks\DeviceOverviewHook
         if ($deviceId > 0) {
             try {
                 $cached = Cache::get(NautobotDataService::deviceCacheKey($deviceId));
-                if (is_array($cached)) {
+                if (is_array($cached) && NautobotDataService::cachedMatchesBaseUrl($cached, (string) SettingsStore::get('url', ''))) {
                     $summary = NautobotDataService::summarizeForOverviewWidget($cached);
                 }
             } catch (Throwable) {

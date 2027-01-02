@@ -33,15 +33,23 @@ final class NautobotSettingsController
         $oldUrl = rtrim(trim((string) ($current['url'] ?? '')), '/');
         $newUrl = rtrim(trim((string) $request->input('url', '')), '/');
         $newToken = trim((string) $request->input('token', ''));
+        $clearToken = filter_var($request->input('clear_token'), FILTER_VALIDATE_BOOL);
         $originChanged = $oldUrl !== '' && $newUrl !== '' && ! NautobotClient::matchesOrigin($oldUrl, $newUrl);
 
-        if ($originChanged && $newToken === '') {
+        if ($originChanged && $newToken === '' && ! $clearToken) {
+            $msg = ! empty($current['has_db_token'])
+                ? 'Settings were not saved. Enter an API token when changing the Nautobot URL (the saved token is never reused for a different host, scheme, or port), or check "Clear saved DB token" to fall back to NAUTOBOT_TOKEN from .env.'
+                : 'Settings were not saved. Enter an API token when changing the Nautobot URL (a token from .env is never automatically sent to a different host, scheme, or port). To use .env only, update NAUTOBOT_URL in .env and clear the URL in Settings.';
+
             return redirect()
                 ->route('nautobot.settings')
-                ->with('nb_err', 'Enter an API token when changing the Nautobot URL (the saved token is never reused for a different host/scheme/port).');
+                ->with('nb_err', $msg);
         }
 
         $payload = $request->all();
+        if ($originChanged && $newToken === '' && $clearToken) {
+            $payload['clear_token'] = true;
+        }
         if ($originChanged && trim((string) ($payload['write_token'] ?? '')) === '') {
             // Never keep an old host's write token after changing the Nautobot origin.
             $payload['clear_write_token'] = true;
@@ -49,9 +57,11 @@ final class NautobotSettingsController
 
         $saved = SettingsStore::save($payload);
         if ($saved) {
+            $effectiveNewUrl = rtrim(trim((string) SettingsStore::get('url', '')), '/');
+            $urlChanged = $oldUrl !== '' && $oldUrl !== $effectiveNewUrl;
             try {
                 NautobotDataService::forgetFleetCache();
-                if ($originChanged) {
+                if ($originChanged || $urlChanged) {
                     $oldHash = sha1($oldUrl);
                     Cache::forget('nautobot.version.'.$oldHash);
                     Cache::forget('nautobot.apps.'.$oldHash);
@@ -81,9 +91,13 @@ final class NautobotSettingsController
             }
         }
 
+        $okMsg = ($originChanged && $newToken === '' && $clearToken)
+            ? 'Nautobot settings saved. Saved DB token cleared; falling back to NAUTOBOT_TOKEN from .env.'
+            : 'Nautobot settings saved.';
+
         return redirect()
             ->route('nautobot.settings')
-            ->with($saved ? 'nb_ok' : 'nb_err', $saved ? 'Nautobot settings saved.' : 'Could not save settings to plugins table.');
+            ->with($saved ? 'nb_ok' : 'nb_err', $saved ? $okMsg : 'Could not save settings to plugins table.');
     }
 
     /** Test connection using submitted form values (only reuses saved token when URL matches configured origin). */
@@ -163,7 +177,7 @@ final class NautobotSettingsController
         $unresolvedCount = 0;
         try {
             $fleet = Cache::get(NautobotDataService::fleetCacheKey());
-            if (is_array($fleet) && is_array($fleet['audit'] ?? null)) {
+            if (is_array($fleet) && NautobotDataService::cachedMatchesBaseUrl($fleet, $client->baseUrl()) && is_array($fleet['audit'] ?? null)) {
                 $unresolvedCount = count($fleet['audit']['shadowDevices'] ?? []) + count($fleet['audit']['ambiguousDevices'] ?? []);
             }
         } catch (\Throwable) {
