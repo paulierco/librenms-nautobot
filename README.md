@@ -34,7 +34,7 @@ Run as the `librenms` user in `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-nautobot '{"type":"vcs","url":"https://github.com/paulierco/librenms-nautobot.git","no-api":true}'
-./lnms plugin:add community/librenms-nautobot 1.30.0
+./lnms plugin:add community/librenms-nautobot 1.30.1
 ./lnms migrate
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
