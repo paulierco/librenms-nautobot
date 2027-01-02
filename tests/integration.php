@@ -7325,6 +7325,520 @@ try {
     DB::table('links')->where('local_device_id', $d1->device_id)->where('remote_device_id', $rdPeerDev->device_id)->delete();
     DB::table('ports')->whereIn('port_id', [$rdPortLocal->port_id, $rdPortPeer->port_id])->delete();
 
+    // -----------------------------------------------------------------
+    // LLDP false mismatch fix (buildLldpCableAudit) + updateLldpCable endpoint
+    // -----------------------------------------------------------------
+    $lmPeer1 = new Device();
+    $lmPeer1->hostname = '192.168.4.3';
+    $lmPeer1->sysName = '192.168.4.3';
+    $lmPeer1->os = 'aos';
+    $lmPeer1->serial = 'SN-B1';
+    $lmPeer1->hardware = 'OS6860N';
+    $lmPeer1->version = '8.10.93.R03';
+    $lmPeer1->ip = '192.168.4.3';
+    $lmPeer1->status = 1;
+    $lmPeer1->status_reason = '';
+    $lmPeer1->disabled = 0;
+    $lmPeer1->disable_notify = 1;
+    $lmPeer1->last_discovered = '2026-12-28 06:00:00';
+    $lmPeer1->save();
+    $pr1CreatedDeviceIds[] = $lmPeer1->device_id;
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
+
+    $lmPortLocal1 = new Port();
+    $lmPortLocal1->device_id = $d1->device_id;
+    $lmPortLocal1->ifName = '2/1/11';
+    $lmPortLocal1->ifDescr = '2/1/11';
+    $lmPortLocal1->ifIndex = 911;
+    $lmPortLocal1->save();
+
+    $lmPortLocal2 = new Port();
+    $lmPortLocal2->device_id = $d1->device_id;
+    $lmPortLocal2->ifName = '2/1/13';
+    $lmPortLocal2->ifDescr = '2/1/13';
+    $lmPortLocal2->ifIndex = 913;
+    $lmPortLocal2->save();
+
+    $lmPortPeer1 = new Port();
+    $lmPortPeer1->device_id = $lmPeer1->device_id;
+    $lmPortPeer1->ifName = '1/1/9';
+    $lmPortPeer1->ifDescr = '1/1/9';
+    $lmPortPeer1->ifIndex = 909;
+    $lmPortPeer1->save();
+
+    $lmPortPeer2 = new Port();
+    $lmPortPeer2->device_id = $lmPeer1->device_id;
+    $lmPortPeer2->ifName = '1/1/12';
+    $lmPortPeer2->ifDescr = '1/1/12';
+    $lmPortPeer2->ifIndex = 912;
+    $lmPortPeer2->save();
+
+    $lmLink1 = new Link();
+    $lmLink1->local_device_id = $d1->device_id;
+    $lmLink1->local_port_id = $lmPortLocal1->port_id;
+    $lmLink1->remote_device_id = $lmPeer1->device_id;
+    $lmLink1->remote_port_id = $lmPortPeer1->port_id;
+    $lmLink1->remote_hostname = '192.168.4.3';
+    $lmLink1->remote_port = '1/1/9';
+    $lmLink1->remote_version = '1.0';
+    $lmLink1->protocol = 'lldp';
+    $lmLink1->active = 1;
+    $lmLink1->save();
+
+    $lmLink2 = new Link();
+    $lmLink2->local_device_id = $d1->device_id;
+    $lmLink2->local_port_id = $lmPortLocal2->port_id;
+    $lmLink2->remote_device_id = $lmPeer1->device_id;
+    $lmLink2->remote_port_id = $lmPortPeer2->port_id;
+    $lmLink2->remote_hostname = '192.168.4.3';
+    $lmLink2->remote_port = '1/1/12';
+    $lmLink2->remote_version = '1.0';
+    $lmLink2->protocol = 'lldp';
+    $lmLink2->active = 1;
+    $lmLink2->save();
+
+    $lmHttpHits = 0;
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    $lmCableUuid = '33333333-3333-4333-8333-333333333333';
+    $lmCableMode = 'normal';
+    $lmRemoteOcc = false;
+    $lmNbVersion = '3.2.11';
+    $lmDecoyDevice = null;
+    $lmWrites = [];
+    $lmPeer2 = $nbDeviceB;
+    $lmPeer2IfUuid = '44444444-4444-4444-8444-444444444444';
+    $lmLocalIfUuid = '55555555-5555-4555-8555-555555555555';
+    Http::fake(function (ClientRequest $req) use (
+        &$lmHttpHits, &$lmCableMode, &$lmRemoteOcc, &$lmNbVersion, &$lmDecoyDevice, &$lmWrites,
+        $nbDeviceA, $lmPeer2, $d1Uuid, $d2Uuid, $lmCableUuid, $lmLocalIfUuid, $lmPeer2IfUuid, $d2IfUuid
+    ) {
+        $lmHttpHits++;
+        $method = strtoupper($req->method());
+        $path = (string) (parse_url($req->url(), PHP_URL_PATH) ?? '');
+        parse_str((string) (parse_url($req->url(), PHP_URL_QUERY) ?? ''), $qs);
+        if (in_array($method, ['POST', 'PATCH', 'PUT', 'DELETE'], true)) {
+            $lmWrites[] = ['method' => $method, 'path' => $path, 'data' => $req->data()];
+        }
+        if ($path === '/api/status/') {
+            return Http::response(['nautobot-version' => $lmNbVersion], 200);
+        }
+        if (str_contains($path, '/api/dcim/cables-to-cable-terminations/') && $method !== 'GET') {
+            return Http::response(['detail' => 'Bogus through-model write rejected by strict mock'], 400);
+        }
+        if ($path === '/api/dcim/devices/') {
+            $name = (string) ($qs['name'] ?? '');
+            if ($name === 'sw-alpha' || $name === 'sw-alpha.example.com') {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [$nbDeviceA]], 200);
+            }
+            if ($name === 'sw-beta' || $name === 'sw-beta.example.com') {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [$lmPeer2]], 200);
+            }
+            if ($lmDecoyDevice !== null && $name === (string) ($lmDecoyDevice['name'] ?? '')) {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [$lmDecoyDevice]], 200);
+            }
+
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
+        if ($path === "/api/dcim/devices/{$d1Uuid}/") {
+            return Http::response($nbDeviceA, 200);
+        }
+        if ($path === "/api/dcim/devices/{$d2Uuid}/") {
+            return Http::response($lmPeer2, 200);
+        }
+        if ($path === '/api/dcim/interfaces/') {
+            $dev = (string) ($qs['device_id'] ?? $qs['device'] ?? '');
+            if ($dev === $d1Uuid) {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                    'id' => $lmLocalIfUuid,
+                    'name' => '2/1/13',
+                    'cable' => ['id' => $lmCableUuid, 'label' => 'CAB-LM-1'],
+                    'connected_endpoint' => ['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']],
+                ]]], 200);
+            }
+            if ($dev === $d2Uuid) {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                    'id' => $lmPeer2IfUuid,
+                    'name' => '1/1/12',
+                    'cable' => $lmRemoteOcc ? ['id' => 'cab-occ-lm', 'label' => 'OCC-LM'] : null,
+                    'connected_endpoint' => $lmRemoteOcc ? ['name' => 'Gi1/0/9', 'device' => ['name' => 'sw-busy']] : null,
+                ]]], 200);
+            }
+
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
+        if ($path === "/api/dcim/interfaces/{$lmLocalIfUuid}/") {
+            return Http::response(['id' => $lmLocalIfUuid, 'name' => '2/1/13', 'device' => ['id' => $d1Uuid, 'name' => 'sw-alpha']], 200);
+        }
+        if ($path === "/api/dcim/interfaces/{$d2IfUuid}/") {
+            return Http::response(['id' => $d2IfUuid, 'name' => '1/1/10', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']], 200);
+        }
+        if ($path === '/api/dcim/interfaces/if-bo-2/') {
+            return Http::response(['id' => 'if-bo-2', 'name' => '1/1/11', 'device' => ['id' => $d2Uuid, 'name' => 'sw-beta']], 200);
+        }
+        if ($path === "/api/dcim/cables/{$lmCableUuid}/") {
+            if ($method === 'DELETE') {
+                return Http::response(null, 204);
+            }
+            if ($method === 'PATCH') {
+                $body = $req->data();
+                $terms = $body['terminations'] ?? null;
+                if (! is_array($terms) || count($terms) !== 1 || count($body) !== 1) {
+                    return Http::response(['detail' => 'Strict 3.2.11 mock rejected non-terminations PATCH payload'], 400);
+                }
+                $slotKey = array_key_first($terms);
+                $val = $terms[$slotKey] ?? null;
+                if (! is_string($slotKey) || preg_match('/^[ab]\d+$/', $slotKey) !== 1 || ! is_array($val)
+                    || ($val['object_type'] ?? '') !== 'dcim.interface' || empty($val['id']) || isset($val['object_id'])) {
+                    return Http::response(['detail' => 'Strict 3.2.11 mock rejected invalid termination key/object'], 400);
+                }
+
+                return Http::response(['id' => $lmCableUuid], 200);
+            }
+            $mkIntIf = static fn (string $id, string $name, string $devId): array => [
+                'id' => $id,
+                'object_type' => 'dcim.interface',
+                'name' => $name,
+                'display' => $name,
+                'device' => ['id' => $devId, 'object_type' => 'dcim.device', 'url' => "https://nautobot.example.test/api/dcim/devices/{$devId}/"],
+                'cable' => ['id' => $lmCableUuid, 'object_type' => 'dcim.cable', 'url' => "https://nautobot.example.test/api/dcim/cables/{$lmCableUuid}/"],
+                'generic_foreign_key' => true,
+            ];
+            if ($lmCableMode === 'breakout' || $lmCableMode === 'breakout_b1') {
+                $aIf = $lmCableMode === 'breakout_b1'
+                    ? $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid)
+                    : $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid);
+                $b1If = $lmCableMode === 'breakout_b1'
+                    ? $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid)
+                    : $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid);
+
+                return Http::response([
+                    'id' => $lmCableUuid,
+                    'label' => '',
+                    'cable_type' => ['id' => 'ct-custom', 'name' => 'Custom-Unlabelled', 'a_connectors' => 1, 'b_connectors' => 4, 'total_lanes' => 4],
+                    'status' => ['name' => 'Connected'],
+                    'terminations' => [
+                        'a1' => $aIf,
+                        'b1' => $b1If,
+                        'b2' => $mkIntIf('if-bo-2', '1/1/11', $d2Uuid),
+                        'b3' => null,
+                        'b4' => null,
+                    ],
+                ], 200);
+            }
+            if ($lmCableMode === 'side_b_local') {
+                return Http::response([
+                    'id' => $lmCableUuid,
+                    'label' => 'CAB-LM-SIDEB',
+                    'type' => 'smf-os2',
+                    'color' => 'ffff00',
+                    'length' => 10,
+                    'length_unit' => 'm',
+                    'status' => ['name' => 'Connected'],
+                    'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 4],
+                    'terminations' => [
+                        'a1' => $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid),
+                        'b1' => $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid),
+                    ],
+                ], 200);
+            }
+
+            return Http::response([
+                'id' => $lmCableUuid,
+                'label' => 'CAB-LM-1',
+                'type' => 'smf-os2',
+                'color' => 'ffff00',
+                'length' => 10,
+                'length_unit' => 'm',
+                'status' => ['name' => 'Connected'],
+                'cable_type' => ['id' => 'ct-1to1', 'name' => 'SMF OS2', 'a_connectors' => 1, 'b_connectors' => 1, 'total_lanes' => 4],
+                'terminations' => [
+                    'a1' => $mkIntIf($lmLocalIfUuid, '2/1/13', $d1Uuid),
+                    'b1' => $mkIntIf($d2IfUuid, '1/1/10', $d2Uuid),
+                ],
+            ], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+
+    $setPluginSettings(['enable_write_actions' => true, 'write_cables' => true, 'enable_cables' => true]);
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
+    $lmSvc = app(\LibreNMS\Plugins\Nautobot\Services\NautobotDataService::class);
+    $lmHttpHits = 0;
+    $lmAudit = $lmSvc->buildLldpCableAudit($d1, [
+        ['name' => '2/1/11', 'remote' => 'sw-beta : 1/1/9', 'remote_device_id' => $d2Uuid, 'cable_id' => 'cab-ok-211'],
+        ['name' => '2/1/13', 'remote' => 'sw-beta : 1/1/10', 'remote_device_id' => $d2Uuid, 'cable_id' => $lmCableUuid],
+    ]);
+    $check(
+        $lmAudit['matched'] === 1
+        && ($lmAudit['matched_via_alias'] ?? 0) === 1
+        && count($lmAudit['mismatches']) === 1
+        && ($lmAudit['mismatches'][0]['local_port'] ?? '') === '2/1/13'
+        && ($lmAudit['mismatches'][0]['cable_id'] ?? '') === $lmCableUuid
+        && $lmHttpHits === 0,
+        'lldp-alias-audit: buildLldpCableAudit matches pinned IP peer with zero HTTP calls and flags port mismatch',
+        json_encode(['audit' => $lmAudit, 'httpHits' => $lmHttpHits])
+    );
+
+    // 1. Happy path PATCH update via HTTP endpoint + WriteAuditStore entry.
+    $lmWrites = [];
+    $rUpdOk = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+        'protocol' => 'LLDP',
+    ]), $admin);
+    $updOkBody = json_decode((string) $rUpdOk->getContent(), true) ?: [];
+    $lmPatches = array_values(array_filter($lmWrites, static fn (array $w): bool => $w['method'] === 'PATCH' && $w['path'] === "/api/dcim/cables/{$lmCableUuid}/"));
+    $lmDels = array_values(array_filter($lmWrites, static fn (array $w): bool => $w['method'] === 'DELETE'));
+    $lmAuditEntries = \LibreNMS\Plugins\Nautobot\Services\WriteAuditStore::recentForDevice((int) $d1->device_id, 20);
+    $lmAuditMatches = array_values(array_filter($lmAuditEntries, static fn (array $e): bool => ($e['action'] ?? '') === 'update_lldp_cable'));
+    $lmAuditEntry = $lmAuditMatches[0] ?? null;
+    $check(
+        $rUpdOk->getStatusCode() === 200
+        && ! empty($updOkBody['ok'])
+        && count($lmPatches) === 1
+        && count($lmDels) === 0
+        && $lmAuditEntry !== null
+        && ($lmAuditEntry['before']['remote_port'] ?? '') === '1/1/10'
+        && ($lmAuditEntry['after']['remote_port'] ?? '') === '1/1/12'
+        && ($lmAuditEntry['before']['label'] ?? '') === 'CAB-LM-1'
+        && ($lmAuditEntry['after']['label'] ?? '') === 'CAB-LM-1',
+        'lldp-update-endpoint: happy path PATCHes cable in place, zero DELETE, records before/after audit log',
+        "status={$rUpdOk->getStatusCode()} patches=".count($lmPatches).' dels='.count($lmDels).' audit='.json_encode($lmAuditEntry).' body='.$rUpdOk->getContent()
+    );
+
+    // 2. Occupied target remote interface -> HTTP 409, zero writes!
+    $lmRemoteOcc = true;
+    $lmWrites = [];
+    $rUpdOcc = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $lmRemoteOcc = false;
+    $check(
+        $rUpdOcc->getStatusCode() === 409
+        && str_contains((string) $rUpdOcc->getContent(), 'OCC-LM')
+        && count($lmWrites) === 0,
+        'lldp-update-endpoint: occupied target interface returns 409 with zero writes',
+        "status={$rUpdOcc->getStatusCode()} writes=".count($lmWrites).' body='.$rUpdOcc->getContent()
+    );
+
+    // 3. Real Nautobot 3.2.11 flat breakout cable (both A1-local and B1-local) -> HTTP 422, zero writes!
+    $lmCableMode = 'breakout';
+    $lmWrites = [];
+    $rUpdBo = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $lmCableMode = 'breakout_b1';
+    $rUpdBoB = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $lmCableMode = 'normal';
+    $check(
+        $rUpdBo->getStatusCode() === 422
+        && str_contains(strtolower((string) $rUpdBo->getContent()), 'breakout')
+        && $rUpdBoB->getStatusCode() === 422
+        && str_contains(strtolower((string) $rUpdBoB->getContent()), 'breakout')
+        && count($lmWrites) === 0,
+        'lldp-update-endpoint: 3.2.11 flat breakout cable (A1 and B1) is refused with zero writes',
+        "a1={$rUpdBo->getStatusCode()} b1={$rUpdBoB->getStatusCode()} writes=".count($lmWrites).' body='.$rUpdBo->getContent()
+    );
+
+    // 4. Non-writer -> 403; write_cables=false -> 403!
+    $lmWrites = [];
+    $rUpdRead = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $globalRead);
+    $setPluginSettings(['enable_write_actions' => true, 'write_cables' => false, 'enable_cables' => true]);
+    $rUpdOff = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $setPluginSettings(['enable_write_actions' => true, 'write_cables' => true, 'enable_cables' => true]);
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
+    $check(
+        $rUpdRead->getStatusCode() === 403
+        && $rUpdOff->getStatusCode() === 403
+        && count($lmWrites) === 0,
+        'lldp-update-endpoint: non-writer and write_cables=false both return 403 with zero writes',
+        "read={$rUpdRead->getStatusCode()} off={$rUpdOff->getStatusCode()} writes=".count($lmWrites)
+    );
+
+    // 5. Unmatched peer in LibreNMS -> 422 with remote_not_found + remote_device_url!
+    SettingsStore::clearDeviceBinding($lmPeer1->device_id);
+    $lmWrites = [];
+    $rUpdNf = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => '192.168.4.3',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $updNfBody = json_decode((string) $rUpdNf->getContent(), true) ?: [];
+    $check(
+        $rUpdNf->getStatusCode() === 422
+        && ($updNfBody['code'] ?? '') === 'remote_not_found'
+        && ($updNfBody['remote_device_id'] ?? 0) === (int) $lmPeer1->device_id
+        && str_contains((string) ($updNfBody['remote_device_url'] ?? ''), "/device/device={$lmPeer1->device_id}/tab=nautobot")
+        && count($lmWrites) === 0,
+        'lldp-update-endpoint: unmatched peer returns structured remote_not_found with Resolve device link',
+        "status={$rUpdNf->getStatusCode()} body=".$rUpdNf->getContent()
+    );
+
+    // 6. Ambiguous IP (two LibreNMS devices share 192.168.4.3, remote_device_id=0) stays Mismatched!
+    $lmPeerDup = new Device();
+    $lmPeerDup->hostname = 'dup-192-168-4-3.example.com';
+    $lmPeerDup->sysName = 'dup-peer';
+    $lmPeerDup->os = 'aos';
+    $lmPeerDup->serial = 'SN-DUP-LM';
+    $lmPeerDup->hardware = 'OS6860N';
+    $lmPeerDup->version = '8.10.93.R03';
+    $lmPeerDup->ip = '192.168.4.3';
+    $lmPeerDup->status = 1;
+    $lmPeerDup->status_reason = '';
+    $lmPeerDup->disabled = 0;
+    $lmPeerDup->disable_notify = 1;
+    $lmPeerDup->last_discovered = '2026-12-28 06:00:00';
+    $lmPeerDup->save();
+    $pr1CreatedDeviceIds[] = $lmPeerDup->device_id;
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
+    DB::table('links')->where('local_device_id', $d1->device_id)->where('local_port_id', $lmPortLocal1->port_id)->update(['remote_device_id' => 0]);
+    $lmAuditAmb = $lmSvc->buildLldpCableAudit($d1, [
+        ['name' => '2/1/11', 'remote' => 'sw-beta : 1/1/9', 'remote_device_id' => $d2Uuid, 'cable_id' => 'cab-ok-211'],
+    ]);
+    $check(
+        $lmAuditAmb['matched'] === 0
+        && count($lmAuditAmb['mismatches']) === 1
+        && ($lmAuditAmb['mismatches'][0]['local_port'] ?? '') === '2/1/11',
+        'lldp-alias-audit: ambiguous IP with remote_device_id=0 stays Mismatched (fails closed)',
+        json_encode($lmAuditAmb)
+    );
+
+    // 7. HTML rendering: Update in Nautobot button shown to writer, hidden from non-writer.
+    $lmSvc->forgetDeviceCache((int) $d1->device_id);
+    $lmHtmlAdmin = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $admin);
+    $lmHtmlRead = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $globalRead);
+    $lmAdminBody = (string) $lmHtmlAdmin->getContent();
+    $lmReadBody = (string) $lmHtmlRead->getContent();
+    $lmBtnAdmin = (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*\bdata-nb-cable-id="'.preg_quote($lmCableUuid, '/').'"[^>]*>/is', $lmAdminBody);
+    $lmBtnRead = (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/is', $lmReadBody);
+    $check(
+        $lmHtmlAdmin->getStatusCode() === 200
+        && $lmBtnAdmin
+        && $lmHtmlRead->getStatusCode() === 200
+        && ! $lmBtnRead,
+        'lldp-update-ui: mismatched links render Update in Nautobot button only for cable writers',
+        json_encode([
+            'adminStatus' => $lmHtmlAdmin->getStatusCode(),
+            'readStatus' => $lmHtmlRead->getStatusCode(),
+            'adminBtn' => $lmBtnAdmin,
+            'readBtn' => $lmBtnRead,
+        ])
+    );
+
+    // 8. Pinned HOSTNAME peer with a same-named decoy device in Nautobot MUST resolve to pinned UUID ($d2Uuid), never decoy!
+    $lmDecoyUuid = '66666666-6666-4666-8666-666666666666';
+    $lmDecoyDevice = [
+        'id' => $lmDecoyUuid,
+        'name' => 'sw-pinned-peer',
+        'status' => ['name' => 'Active'],
+        'serial' => 'SN-DECOY',
+    ];
+    DB::table('devices')->where('device_id', $lmPeer1->device_id)->update(['hostname' => 'sw-pinned-peer', 'sysName' => 'sw-pinned-peer']);
+    DB::table('links')->where('local_device_id', $d1->device_id)->where('local_port_id', $lmPortLocal2->port_id)->update(['remote_hostname' => 'sw-pinned-peer']);
+    SettingsStore::setDeviceBinding($lmPeer1->device_id, $d2Uuid);
+    $lmWrites = [];
+    $rUpdPinHost = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => 'sw-pinned-peer',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $pinHostBody = json_decode((string) $rUpdPinHost->getContent(), true) ?: [];
+    $check(
+        $rUpdPinHost->getStatusCode() === 200
+        && ($pinHostBody['after']['remote_device_id'] ?? '') === $d2Uuid
+        && ($pinHostBody['after']['remote_device_id'] ?? '') !== $lmDecoyUuid
+        && count($lmWrites) === 1
+        && ($lmWrites[0]['data'] ?? null) === ['terminations' => ['b1' => ['object_type' => 'dcim.interface', 'id' => $lmPeer2IfUuid]]],
+        'lldp-update-pinned-hostname: pinned hostname peer ignores same-named decoy and patches pinned UUID interface',
+        "status={$rUpdPinHost->getStatusCode()} body=".$rUpdPinHost->getContent().' writes='.json_encode($lmWrites)
+    );
+    $lmDecoyDevice = null;
+
+    // 9. Nautobot < 3.2 (3.1.8) refuses updates with unsupported_version and hides the button!
+    $lmNbVersion = '3.1.8';
+    Cache::forget('nautobot.version.'.sha1($nbUrl));
+    $lmSvc->forgetDeviceCache((int) $d1->device_id);
+    $lmWrites = [];
+    $rUpdOld = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => 'sw-pinned-peer',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $oldBody = json_decode((string) $rUpdOld->getContent(), true) ?: [];
+    $lmHtmlOld = $send('GET', "/device/{$d1->device_id}/nautobot", ['Accept' => 'text/html'], null, $admin);
+    $lmBtnOld = (bool) preg_match('/<button\b[^>]*\bdata-nb-lldp-update\b[^>]*>/is', (string) $lmHtmlOld->getContent());
+    $check(
+        $rUpdOld->getStatusCode() === 422
+        && ! empty($oldBody['unsupported_version'])
+        && count($lmWrites) === 0
+        && $lmHtmlOld->getStatusCode() === 200
+        && ! $lmBtnOld,
+        'lldp-update-version-gate: Nautobot 3.1.8 refuses updates before writing and hides the button',
+        "status={$rUpdOld->getStatusCode()} btnOld=".($lmBtnOld ? 'true' : 'false').' body='.$rUpdOld->getContent()
+    );
+    $lmNbVersion = '3.2.11';
+    Cache::forget('nautobot.version.'.sha1($nbUrl));
+
+    // 10. Real 3.2.11 depth=1 1:1 cable: local on B1 updates a1, fetchCableDetail succeeds, and DELETE ownership succeeds.
+    $lmCableMode = 'side_b_local';
+    $lmWrites = [];
+    $rUpdB1 = $send('POST', "/device/{$d1->device_id}/nautobot/lldp-cable/update", ['Content-Type' => 'application/json', 'Accept' => 'application/json'], json_encode([
+        'local_interface' => '2/1/13',
+        'cable_id' => $lmCableUuid,
+        'remote_device' => 'sw-pinned-peer',
+        'remote_port' => '1/1/12',
+    ]), $admin);
+    $lmCableMode = 'normal';
+    $rCabShow = $send('GET', "/device/{$d1->device_id}/nautobot/cable/{$lmCableUuid}", ['Accept' => 'application/json'], null, $admin);
+    $cabShowBody = json_decode((string) $rCabShow->getContent(), true) ?: [];
+    $rCabDel = $send('DELETE', "/device/{$d1->device_id}/nautobot/cable/{$lmCableUuid}", ['Accept' => 'application/json'], null, $admin);
+    $lmDels10 = array_values(array_filter($lmWrites, static fn (array $w): bool => $w['method'] === 'DELETE' && $w['path'] === "/api/dcim/cables/{$lmCableUuid}/"));
+    $check(
+        $rUpdB1->getStatusCode() === 200
+        && ($lmWrites[0]['data'] ?? null) === ['terminations' => ['a1' => ['object_type' => 'dcim.interface', 'id' => $lmPeer2IfUuid]]]
+        && $rCabShow->getStatusCode() === 200
+        && ! empty($cabShowBody['ok'])
+        && ($cabShowBody['cable']['is_breakout'] ?? true) === false
+        && ($cabShowBody['cable']['side_a']['device'] ?? '') === 'sw-alpha'
+        && ($cabShowBody['cable']['side_b'][0]['device'] ?? '') === 'sw-beta'
+        && $rCabDel->getStatusCode() === 200
+        && count($lmDels10) === 1,
+        'lldp-3211-depth1-cable-ops: B1-local update, fetchCableDetail, and DELETE ownership all work on real 3.2.11 depth=1 shape',
+        json_encode(['updB1' => $rUpdB1->getStatusCode(), 'show' => $rCabShow->getStatusCode(), 'showBody' => $cabShowBody, 'del' => $rCabDel->getStatusCode(), 'writes' => $lmWrites])
+    );
+
+    // Clean up temporary LLDP mismatch rows.
+    SettingsStore::clearDeviceBinding($lmPeer1->device_id);
+    DB::table('links')->where('local_device_id', $d1->device_id)->whereIn('local_port_id', [$lmPortLocal1->port_id, $lmPortLocal2->port_id])->delete();
+    DB::table('ports')->whereIn('port_id', [$lmPortLocal1->port_id, $lmPortLocal2->port_id, $lmPortPeer1->port_id, $lmPortPeer2->port_id])->delete();
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();

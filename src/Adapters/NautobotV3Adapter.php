@@ -32,16 +32,14 @@ final class NautobotV3Adapter implements NautobotAdapterInterface
     public function cableTerminationPatch(string $side, int $connector, ?string $termType, ?string $termId): array
     {
         $s = strtolower($side) === 'a' ? 'a' : 'b';
-        $slot = (string) max(1, $connector);
+        $key = $s.max(1, $connector);
         $entry = ($termId === null || trim($termId) === '')
             ? null
-            : ['object_type' => $termType ?? 'dcim.interface', 'object_id' => trim($termId)];
+            : ['object_type' => $termType ?? 'dcim.interface', 'id' => trim($termId)];
 
         return [
             'terminations' => [
-                $s => [
-                    $slot => $entry,
-                ],
+                $key => $entry,
             ],
         ];
     }

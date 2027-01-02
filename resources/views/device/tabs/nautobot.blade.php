@@ -39,6 +39,7 @@
     $u = auth()->user();
     $isAdmin = \LibreNMS\Plugins\Nautobot\Services\SettingsStore::isAdmin($u);
     $wCables = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'cables');
+    $wLldpUpdate = $wCables && ! empty($data['supportsCableReconcile']);
     $wDevice = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack');
     $wContacts = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'contacts');
     $wCircuits = $writeSafe && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'circuits');
@@ -1741,7 +1742,8 @@
                             <h4 style="margin-bottom:0">
                                 <span><i class="fa fa-code-fork"></i> LLDP / CDP vs. Nautobot Cable Audit</span>
                                 <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                                    <span class="label label-success">{{ $lldpMatched }} matched</span>
+                                    @php $lldpAliasMatched = (int) ($lldpAudit['matched_via_alias'] ?? 0); @endphp
+                                    <span class="label label-success" @if($lldpAliasMatched > 0) title="{{ $lldpAliasMatched }} resolved via device binding / IP alias" @endif>{{ $lldpMatched }} matched</span>
                                     @if(count($lldpUndoc) > 0)<span class="label label-warning">{{ count($lldpUndoc) }} undocumented</span>@endif
                                     @if(count($lldpMis) > 0)<span class="label label-danger">{{ count($lldpMis) }} mismatched</span>@endif
                                     @if($lldpIssues > 0)
@@ -1835,13 +1837,27 @@
                                         <div style="font-size:11px;font-weight:700;color:var(--nb-err);text-transform:uppercase;margin-bottom:4px">Mismatched Links (Nautobot cable differs from live LLDP/CDP)</div>
                                         <div class="table-responsive">
                                             <table class="nb-table">
-                                                <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th></tr></thead>
+                                                <thead><tr><th>Local Interface</th><th>Nautobot Documented</th><th>Live LLDP/CDP Sees</th>@if($wLldpUpdate)<th class="text-right">Action</th>@endif</tr></thead>
                                                 <tbody>
                                                     @foreach($lldpMis as $ml)
                                                         <tr data-nb-lldp-row>
                                                             <td><code>{{ $ml['local_port'] }}</code></td>
                                                             <td>{{ $ml['nautobot_remote'] ?? '—' }}</td>
                                                             <td><strong>{{ $ml['remote_device'] }}</strong> : <code>{{ $ml['remote_port'] }}</code> <span class="label label-default" style="font-size:11px">{{ $ml['protocol'] }}</span></td>
+                                                            @if($wLldpUpdate)
+                                                                <td class="text-right text-nowrap">
+                                                                    <button type="button" class="btn btn-warning btn-xs"
+                                                                        data-nb-lldp-update
+                                                                        data-nb-local-if="{{ $ml['local_port'] }}"
+                                                                        data-nb-nb-remote="{{ $ml['nautobot_remote'] ?? '—' }}"
+                                                                        data-nb-cable-id="{{ $ml['cable_id'] ?? '' }}"
+                                                                        data-nb-remote-dev="{{ $ml['remote_device'] }}"
+                                                                        data-nb-remote-port="{{ $ml['remote_port'] }}"
+                                                                        data-nb-proto="{{ $ml['protocol'] }}">
+                                                                        <i class="fa fa-refresh"></i> Update in Nautobot
+                                                                    </button>
+                                                                </td>
+                                                            @endif
                                                         </tr>
                                                     @endforeach
                                                 </tbody>
