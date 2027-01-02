@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Hooks;
 
 use App\Models\Port;
-use App\Models\User;
+use Illuminate\Contracts\Auth\Authenticatable;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
@@ -19,7 +19,7 @@ final class NautobotPortTab extends \App\Plugins\Hooks\PortTabHook
 {
     public $view = 'hooks.port-cable';
 
-    public function authorize(User $user, Port $port): bool
+    public function authorize(?Authenticatable $user, Port $port): bool
     {
         return NautobotServiceProvider::isEnabled()
             && (bool) SettingsStore::get('enable_port_tab', true);

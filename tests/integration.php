@@ -59,7 +59,10 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use LibreNMS\Plugins\Nautobot\Hooks\NautobotDeviceOverview;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotMenu;
+use LibreNMS\Plugins\Nautobot\Hooks\NautobotPortTab;
+use LibreNMS\Plugins\Nautobot\Hooks\NautobotSettingsMenu;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\IssueHistoryStore;
 use LibreNMS\Plugins\Nautobot\Services\SettingsStore;
@@ -940,17 +943,125 @@ $check($rBad->getStatusCode() === 200 && ! str_contains($htmlBad, 'data-nb-run-j
     "status={$rBad->getStatusCode()}");
 $setPluginSettings();
 
-echo "\n=== ITEM 9: NautobotMenu authorization ===\n";
-$menu = new NautobotMenu();
+echo "\n=== ITEM 9: Hook authorization via PluginManager::call() (DI user resolution) ===\n";
+$pm = new \App\Plugins\PluginManager();
+$pubMenu = $pm->publishHook('nautobot', \LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class, NautobotMenu::class);
+$pubSettings = $pm->publishHook('nautobot', \LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class, NautobotSettingsMenu::class);
+$pubPort = $pm->publishHook('nautobot', \LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class, NautobotPortTab::class);
+$pubOverview = $pm->publishHook('nautobot', \LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class, NautobotDeviceOverview::class);
+$check($pubMenu && $pubSettings && $pubPort && $pubOverview,
+    'item9: PluginManager::publishHook registers all 4 Nautobot hooks');
+
+$renderMenuViews = static function (array $entries): array {
+    $out = [];
+    foreach ($entries as [$viewName, $data]) {
+        $out[$viewName] = view($viewName, $data)->render();
+    }
+
+    return $out;
+};
+
+// Regression proof: old authorize(User $user) signature fails under app()->call() even for admin.
+$oldStyleHook = new class extends \App\Plugins\Hooks\MenuEntryHook {
+    public function authorize(User $user): bool
+    {
+        return NautobotServiceProvider::isEnabled() && SettingsStore::canViewFleet($user);
+    }
+};
 $app->make('auth')->guard('web')->setUser($admin);
-$mAdmin = $menu->authorize($admin);
+$oldStyleRes = (bool) $app->call([$oldStyleHook, 'authorize'], ['pluginName' => 'nautobot', 'settings' => []]);
+$check($oldStyleRes === false,
+    'item9: old authorize(User $user) signature fails under app()->call() (DI injects empty User)',
+    'got='.var_export($oldStyleRes, true));
+
+// Direct call sanity check (kept alongside PluginManager::call tests below).
+$menu = new NautobotMenu();
+$settingsMenu = new NautobotSettingsMenu();
+$check($menu->authorize($admin) === true && $menu->authorize($globalRead) === true && $menu->authorize($restricted) === false && $menu->authorize(null) === false,
+    'item9: NautobotMenu::authorize allows admin & global-read, hides from restricted & null');
+$check($settingsMenu->authorize($admin) === true && $settingsMenu->authorize($globalRead) === false && $settingsMenu->authorize($restricted) === false && $settingsMenu->authorize(null) === false,
+    'item9: NautobotSettingsMenu::authorize allows admin only');
+
+// Admin via PluginManager::call(): sees both Nautobot — Overview and Nautobot — Settings.
+$app->make('auth')->guard('web')->setUser($admin);
+$menuAdmin = $pm->call(\LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class, [], 'nautobot');
+$menuAdminHtml = $renderMenuViews($menuAdmin);
+$check(
+    array_keys($menuAdminHtml) === ['nautobot::hooks.menu-nautobot', 'nautobot::hooks.menu-nautobot-settings']
+    && str_contains($menuAdminHtml['nautobot::hooks.menu-nautobot'], 'Nautobot — Overview')
+    && str_contains($menuAdminHtml['nautobot::hooks.menu-nautobot-settings'], 'Nautobot — Settings')
+    && str_contains($menuAdminHtml['nautobot::hooks.menu-nautobot'], route('nautobot.overview'))
+    && str_contains($menuAdminHtml['nautobot::hooks.menu-nautobot-settings'], route('nautobot.settings')),
+    'item9: PluginManager::call(MenuEntryHook) shows Overview and Settings for admin',
+    'views='.json_encode(array_keys($menuAdminHtml))
+);
+
+// Global-read via PluginManager::call(): sees Overview only, not Settings.
 $app->make('auth')->guard('web')->setUser($globalRead);
-$mGlobal = $menu->authorize($globalRead);
+$menuGlobal = $pm->call(\LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class, [], 'nautobot');
+$menuGlobalHtml = $renderMenuViews($menuGlobal);
+$check(
+    array_keys($menuGlobalHtml) === ['nautobot::hooks.menu-nautobot']
+    && str_contains($menuGlobalHtml['nautobot::hooks.menu-nautobot'], 'Nautobot — Overview'),
+    'item9: PluginManager::call(MenuEntryHook) shows Overview only for global-read',
+    'views='.json_encode(array_keys($menuGlobalHtml))
+);
+
+// Restricted user via PluginManager::call(): sees neither.
 $app->make('auth')->guard('web')->setUser($restricted);
-$mRestricted = $menu->authorize($restricted);
-$check($mAdmin === true && $mGlobal === true && $mRestricted === false,
-    'item9: NautobotMenu::authorize allows admin & global-read, hides from restricted user',
-    'admin='.var_export($mAdmin, true).' global='.var_export($mGlobal, true).' restricted='.var_export($mRestricted, true));
+$menuRestricted = $pm->call(\LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class, [], 'nautobot');
+$check($menuRestricted === [],
+    'item9: PluginManager::call(MenuEntryHook) hides both entries from restricted user',
+    'count='.count($menuRestricted));
+
+// Unauthenticated / logged out via PluginManager::call(): sees neither (no TypeError/exception).
+$app->make('auth')->guard('web')->logout();
+$menuGuest = $pm->call(\LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class, [], 'nautobot');
+$check(auth()->user() === null && $menuGuest === [],
+    'item9: PluginManager::call(MenuEntryHook) hides both entries when logged out',
+    'count='.count($menuGuest));
+
+// PortTabHook & DeviceOverviewHook resolve ?Authenticatable $user cleanly via PluginManager::hasHooks() & call().
+foreach (['admin' => $admin, 'global' => $globalRead, 'restricted' => $restricted, 'guest' => null] as $label => $u) {
+    if ($u !== null) {
+        $app->make('auth')->guard('web')->setUser($u);
+    } else {
+        $app->make('auth')->guard('web')->logout();
+    }
+    $hasPort = $pm->hasHooks(\LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class, ['port' => $p1], 'nautobot');
+    $hasOverview = $pm->hasHooks(\LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class, ['device' => $d1], 'nautobot');
+    $portViews = $pm->call(\LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class, ['port' => $p1], 'nautobot');
+    $overviewViews = $pm->call(\LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class, ['device' => $d1], 'nautobot');
+    $check($hasPort === true && $hasOverview === true && count($portViews) === 1 && count($overviewViews) === 1,
+        "item9: PortTabHook & DeviceOverviewHook resolve cleanly via PluginManager for {$label}",
+        'hasPort='.var_export($hasPort, true).' hasOv='.var_export($hasOverview, true).' portCount='.count($portViews).' ovCount='.count($overviewViews));
+}
+
+// Verify NautobotServiceProvider::boot() publishes both MenuEntryHook entries alongside PortTab and DeviceOverview.
+$bootPm = new class extends \App\Plugins\PluginManager {
+    /** @var array<string, list<string>> */
+    public array $published = [];
+
+    public function publishHook(string $pluginName, string $hookType, string $implementationClass): bool
+    {
+        $this->published[$hookType][] = $implementationClass;
+
+        return true;
+    }
+
+    public function pluginEnabled(string $pluginName): bool
+    {
+        return true;
+    }
+};
+(new NautobotServiceProvider($app))->boot($bootPm);
+$check(
+    ($bootPm->published[\LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook::class] ?? []) === [NautobotMenu::class, NautobotSettingsMenu::class]
+    && ($bootPm->published[\LibreNMS\Interfaces\Plugins\Hooks\PortTabHook::class] ?? []) === [NautobotPortTab::class]
+    && ($bootPm->published[\LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook::class] ?? []) === [NautobotDeviceOverview::class],
+    'item9: NautobotServiceProvider::boot() publishes Menu, SettingsMenu, PortTab, and DeviceOverview hooks',
+    json_encode($bootPm->published)
+);
 
 echo "\n=== ITEM 11: Full page authorization matrix ===\n";
 $matrix = [

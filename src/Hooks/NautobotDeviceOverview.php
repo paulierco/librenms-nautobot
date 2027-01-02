@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\Nautobot\Hooks;
 
 use App\Models\Device;
-use App\Models\User;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\Nautobot\NautobotServiceProvider;
 use LibreNMS\Plugins\Nautobot\Services\NautobotDataService;
@@ -22,7 +22,7 @@ final class NautobotDeviceOverview extends \App\Plugins\Hooks\DeviceOverviewHook
 {
     public string $view = 'hooks.device-overview';
 
-    public function authorize(User $user, Device $device): bool
+    public function authorize(?Authenticatable $user, Device $device): bool
     {
         return NautobotServiceProvider::isEnabled()
             && (bool) SettingsStore::get('enable_overview_widget', true);

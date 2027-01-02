@@ -20,6 +20,7 @@ use LibreNMS\Plugins\Nautobot\Console\SyncStatusCommand;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotDeviceOverview;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotMenu;
 use LibreNMS\Plugins\Nautobot\Hooks\NautobotPortTab;
+use LibreNMS\Plugins\Nautobot\Hooks\NautobotSettingsMenu;
 use LibreNMS\Plugins\Nautobot\Tabs\NautobotTab;
 
 final class NautobotServiceProvider extends ServiceProvider
@@ -46,6 +47,7 @@ final class NautobotServiceProvider extends ServiceProvider
 
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, NautobotMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, NautobotSettingsMenu::class);
         }
 
         if (class_exists(\App\Plugins\Hooks\PortTabHook::class) && interface_exists(PortTabHook::class)) {

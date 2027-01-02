@@ -110,6 +110,9 @@ namespace Illuminate\Support\Facades {
 namespace Illuminate\Routing\Middleware {
     class SubstituteBindings {}
 }
+namespace Illuminate\Contracts\Auth {
+    interface Authenticatable {}
+}
 namespace Illuminate\Container {
     class Container { public static function getInstance(): self { return new self(); } public function bound(string $k): bool { return false; } public function make(string $k): mixed { return null; } }
 }
@@ -121,7 +124,7 @@ namespace App\Models {
     class Sensor { public static function query(): mixed { return null; } }
     class Plugin { public static function query(): mixed { return null; } }
     class AlertSchedule { public static function query(): mixed { return null; } public int $schedule_id = 0; public string $title = ''; public string $notes = ''; public int $recurring = 0; public mixed $start; public mixed $end; public function save(): bool { return true; } }
-    class User { public function can(string $p): bool { return false; } public function hasRole(string $r): bool { return false; } }
+    class User implements \Illuminate\Contracts\Auth\Authenticatable { public function can(string $p): bool { return false; } public function hasRole(string $r): bool { return false; } }
 }
 namespace App\Plugins\Hooks {
     class DeviceOverviewHook {}
