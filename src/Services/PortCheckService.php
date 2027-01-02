@@ -627,6 +627,11 @@ final class PortCheckService
                 }
             }
 
+            $nbModeRaw = is_array($nbIface['mode'] ?? null)
+                ? strtolower(trim((string) ($nbIface['mode']['value'] ?? $nbIface['mode']['label'] ?? '')))
+                : strtolower(trim((string) ($nbIface['mode'] ?? '')));
+            $skipModeNoVlanData = $vlansOk && ! $hasDeviceTaggedData && in_array($nbModeRaw, ['tagged', 'tagged-all'], true);
+
             $aliasMeta = is_array($meta['link_aliases_by_port'][$portId] ?? null) ? $meta['link_aliases_by_port'][$portId] : [];
 
             $liveExtra = [
@@ -654,9 +659,15 @@ final class PortCheckService
             if (! $linksOk) {
                 $portUncheckedReasons[] = 'Could not read LLDP/CDP links from LibreNMS';
             }
+            if ($skipModeNoVlanData) {
+                $portUncheckedReasons[] = 'No VLAN data collected by LibreNMS for this device';
+            }
             foreach ($attrs as $a) {
                 $attrName = $a['attribute'];
                 if (! $vlansOk && ($attrName === 'Tagged VLANs' || $attrName === 'Mode' || ($attrName === 'Native VLAN' && ! $hasPortIfVlan))) {
+                    continue;
+                }
+                if ($skipModeNoVlanData && $attrName === 'Mode') {
                     continue;
                 }
                 if ($attrName === 'LAG Membership' && ! $lagOk) {

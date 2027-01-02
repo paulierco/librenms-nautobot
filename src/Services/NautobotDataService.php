@@ -4921,10 +4921,6 @@ GQL;
     }
 
     /**
-     * Resolve an IP or hostname string to a single unambiguous local LibreNMS Device row.
-     * Fails closed (returns null) when 0 or >1 devices match across hostname and binary IP.
-     */
-    /**
      * Resolve an LLDP/CDP peer device to its authoritative Nautobot alias (pinned UUID binding,
      * explicit device_map entry, non-IP LibreNMS hostname, or unique non-IP sysName).
      * Shared across buildLldpCableAudit(), collectPortLiveContext(), and PortCheckService.
@@ -5003,6 +4999,10 @@ GQL;
         return $out;
     }
 
+    /**
+     * Resolve an IP or hostname string to a single unambiguous local LibreNMS Device row.
+     * Fails closed (returns null) when 0 or >1 devices match across hostname and binary IP.
+     */
     public static function resolveLocalDeviceByIpOrHost(string $remoteStr): ?object
     {
         $needle = trim($remoteStr);

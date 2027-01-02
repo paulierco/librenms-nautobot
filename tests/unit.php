@@ -4315,6 +4315,45 @@ ok($pcR3FailVlans['summary']['different'] === 0 && $pcR3FailVlans['summary']['ma
     && $pcR3FailLinks['summary']['different'] === 0 && $pcR3FailLinks['summary']['matched'] === 0 && $pcR3FailLinks['summary']['could_not_check'] === 1 && ! str_contains($pcR3FailLinks['title'], 'All '),
     'pr4d-r3-failed-queries: failed vlans/lag/links queries mark ports unchecked and skip Mode guess even when Nautobot is empty');
 
+// === PR 4 Round 4: R2b (no ports_vlans rows + ifVlan > 0 must not falsely flag tagged/tagged-all Mode as access) ===
+$pcR2bTaggedWithVlan = $pcClass::comparePorts(
+    [(object) ['port_id' => 40, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-40', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'tagged'], 'untagged_vlan' => ['vid' => 10], 'tagged_vlans' => [['vid' => 40]]]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcR2bTaggedEmpty = $pcClass::comparePorts(
+    [(object) ['port_id' => 41, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-41', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'tagged'], 'tagged_vlans' => []]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+$pcR2bAccessOk = $pcClass::comparePorts(
+    [(object) ['port_id' => 42, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500, 'ifVlan' => 10]],
+    [['id' => 'nb-42', 'name' => '1/1/1', 'mtu' => 1500, 'mode' => ['value' => 'access'], 'untagged_vlan' => ['vid' => 10]]],
+    [],
+    [],
+    [],
+    true,
+    '',
+    '',
+    ['vlans_ok' => true, 'lag_ok' => true, 'links_ok' => true]
+);
+ok($pcR2bTaggedWithVlan['summary']['different'] === 0 && $pcR2bTaggedWithVlan['summary']['matched'] === 0 && $pcR2bTaggedWithVlan['summary']['could_not_check'] === 1
+    && $pcR2bTaggedEmpty['summary']['different'] === 0 && $pcR2bTaggedEmpty['summary']['matched'] === 0 && $pcR2bTaggedEmpty['summary']['could_not_check'] === 1
+    && $pcR2bAccessOk['summary']['different'] === 0 && $pcR2bAccessOk['summary']['matched'] === 1 && $pcR2bAccessOk['summary']['could_not_check'] === 0,
+    'pr4e-r2b-mode-nodata: skips tagged Mode guess when ports_vlans is empty (even with ifVlan=10) while keeping access match');
+
 $pcB4Missing = $pcClass::comparePorts(
     [
         (object) ['port_id' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifMtu' => 1500],
