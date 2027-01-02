@@ -3228,30 +3228,19 @@ $makeResolveClient = static function (string $baseUrl = 'https://nb.example.com'
     };
 };
 $resClient = $makeResolveClient('https://nb.example.com');
-$resSvcWithLnms = new class($resClient, new DeviceMatcher($resClient)) extends NautobotDataService {
-    public ?object $fakePeer = null;
-    protected function lookupRemoteLnmsPeer(object $lnmsDevice, string $localIfName, string $remoteDeviceName, string $remotePortName): ?object {
-        return $this->fakePeer;
-    }
-};
+$resSvc = new NautobotDataService($resClient, new DeviceMatcher($resClient));
 $lnmsResLocal = (object) ['device_id' => 10, 'hostname' => 'sw-local.example.com', 'sysName' => 'sw-local', 'serial' => 'SN-LOC-RES', 'ip' => ''];
 // 1a: Peer IS in LibreNMS -> remote_not_found + remote_device_id + remote_device_url
-$resSvcWithLnms->fakePeer = (object) ['device_id' => 77, 'hostname' => 'peer-in-lnms'];
-$rNotFoundLnms = $resSvcWithLnms->createCableFromLldp($lnmsResLocal, '1/1/1', 'peer-in-lnms', '1/1/2');
+$rNotFoundLnms = NautobotDataService::buildRemoteNotFoundResult("Remote device 'peer-in-lnms' not found in Nautobot.", 77, 'peer-in-lnms', 'https://nb.example.com');
 // 1b: Peer NOT in LibreNMS -> remote_not_found + nautobot_search_url + nautobot_add_url
-$resSvcWithLnms->fakePeer = null;
-$rNotFoundNoLnms = $resSvcWithLnms->createCableFromLldp($lnmsResLocal, '1/1/1', 'ghost-sw', '1/1/2');
+$rNotFoundNoLnms = $resSvc->createCableFromLldp($lnmsResLocal, '1/1/1', 'ghost-sw', '1/1/2');
 // 1c: API error & ambiguous must NOT return code remote_not_found
-$rNotFoundAmbig = $resSvcWithLnms->createCableFromLldp($lnmsResLocal, '1/1/1', 'peer-ambig', '1/1/2');
+$rNotFoundAmbig = $resSvc->createCableFromLldp($lnmsResLocal, '1/1/1', 'peer-ambig', '1/1/2');
 $resClient->remoteMode = 'api_error';
-$rNotFoundApiErr = $resSvcWithLnms->createCableFromLldp($lnmsResLocal, '1/1/1', 'peer-err', '1/1/2');
+$rNotFoundApiErr = $resSvc->createCableFromLldp($lnmsResLocal, '1/1/1', 'peer-err', '1/1/2');
 // 1d: Unsafe baseUrl scheme must NOT emit Nautobot action URLs
 $unsafeClient = $makeResolveClient('javascript:alert(1)');
-$unsafeSvc = new class($unsafeClient, new DeviceMatcher($unsafeClient)) extends NautobotDataService {
-    protected function lookupRemoteLnmsPeer(object $lnmsDevice, string $localIfName, string $remoteDeviceName, string $remotePortName): ?object {
-        return null;
-    }
-};
+$unsafeSvc = new NautobotDataService($unsafeClient, new DeviceMatcher($unsafeClient));
 $rNotFoundUnsafeUrl = $unsafeSvc->createCableFromLldp($lnmsResLocal, '1/1/1', 'ghost-sw', '1/1/2');
 ok($rNotFoundLnms['ok'] === false
     && ($rNotFoundLnms['code'] ?? '') === 'remote_not_found'

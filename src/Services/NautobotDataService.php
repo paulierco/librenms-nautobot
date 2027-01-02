@@ -4927,26 +4927,13 @@ GQL;
             $remoteDeviceId = ($remoteLnms !== null && (int) ($remoteLnms->device_id ?? 0) > 0)
                 ? (int) $remoteLnms->device_id
                 : null;
-            $remoteDevicePath = $remoteDeviceId !== null ? '/device/device='.$remoteDeviceId.'/tab=nautobot/' : null;
-            $remoteDeviceUrl = $remoteDevicePath !== null
-                ? (function_exists('url') ? url($remoteDevicePath) : $remoteDevicePath)
-                : null;
-            $baseUrl = rtrim($this->client->baseUrl(), '/');
-            $safeBaseUrl = self::isSafeHttpUrl($baseUrl) ? $baseUrl : '';
 
-            return [
-                'ok' => false,
-                'code' => 'remote_not_found',
-                'remote_device_id' => $remoteDeviceId,
-                'remote_device_url' => $remoteDeviceUrl,
-                'nautobot_search_url' => ($remoteDeviceId === null && $safeBaseUrl !== '')
-                    ? $safeBaseUrl.'/dcim/devices/?q='.rawurlencode($remoteDeviceName)
-                    : null,
-                'nautobot_add_url' => ($remoteDeviceId === null && $safeBaseUrl !== '')
-                    ? $safeBaseUrl.'/dcim/devices/add/'
-                    : null,
-                'message' => self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch),
-            ];
+            return self::buildRemoteNotFoundResult(
+                self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch),
+                $remoteDeviceId,
+                $remoteDeviceName,
+                $this->client->baseUrl()
+            );
         }
         if (empty($remoteMatch['write_safe'])) {
             return ['ok' => false, 'message' => "Refusing to create cable: remote device '{$remoteLabel}' match is not write-safe (".($remoteMatch['confidence_reason'] ?? 'uncertain match').').'];
@@ -5344,10 +5331,44 @@ GQL;
     }
 
     /**
+     * Build a structured `remote_not_found` error response with safe action links.
+     *
+     * @return array<string, mixed>
+     */
+    public static function buildRemoteNotFoundResult(
+        string $message,
+        ?int $remoteDeviceId,
+        string $remoteDeviceName,
+        string $baseUrl
+    ): array {
+        $validId = ($remoteDeviceId !== null && $remoteDeviceId > 0) ? $remoteDeviceId : null;
+        $remoteDevicePath = $validId !== null ? '/device/device='.$validId.'/tab=nautobot/' : null;
+        $remoteDeviceUrl = $remoteDevicePath !== null
+            ? (function_exists('url') ? url($remoteDevicePath) : $remoteDevicePath)
+            : null;
+        $trimmedBase = rtrim(trim($baseUrl), '/');
+        $safeBaseUrl = self::isSafeHttpUrl($trimmedBase) ? $trimmedBase : '';
+
+        return [
+            'ok' => false,
+            'code' => 'remote_not_found',
+            'remote_device_id' => $validId,
+            'remote_device_url' => $remoteDeviceUrl,
+            'nautobot_search_url' => ($validId === null && $safeBaseUrl !== '')
+                ? $safeBaseUrl.'/dcim/devices/?q='.rawurlencode($remoteDeviceName)
+                : null,
+            'nautobot_add_url' => ($validId === null && $safeBaseUrl !== '')
+                ? $safeBaseUrl.'/dcim/devices/add/'
+                : null,
+            'message' => $message,
+        ];
+    }
+
+    /**
      * Resolve an unmatched LLDP remote peer to a single LibreNMS Device record so the UI
      * can link directly to that device's Nautobot tab. Returns null if missing or ambiguous.
      */
-    protected function lookupRemoteLnmsPeer(
+    private function lookupRemoteLnmsPeer(
         object $lnmsDevice,
         string $localIfName,
         string $remoteDeviceName,
