@@ -337,6 +337,117 @@
             if (c.closest('tr')?.style.display !== 'none') c.checked = e.target.checked;
         });
     });
+    // Safe LLDP feedback helpers (zero innerHTML with server/error data).
+    async function parseJsonSafe(resp) {
+        const text = await resp.text();
+        if (!text) return {};
+        try {
+            const parsed = JSON.parse(text);
+            return (parsed && typeof parsed === 'object') ? parsed : {};
+        } catch (_) {
+            if (resp.status === 419) {
+                return { ok: false, message: 'Session expired (HTTP 419). Please reload the page and try again.' };
+            }
+            return { ok: false, message: 'Unexpected server response (HTTP ' + resp.status + ').' };
+        }
+    }
+    function setLldpButtonState(btn, iconClass, label, disabled) {
+        if (!btn) return;
+        btn.disabled = !!disabled;
+        btn.textContent = '';
+        if (iconClass) {
+            const ico = document.createElement('i');
+            ico.className = 'fa ' + iconClass;
+            btn.appendChild(ico);
+            btn.appendChild(document.createTextNode(' '));
+        }
+        btn.appendChild(document.createTextNode(label));
+    }
+    function clearLldpFeedback() {
+        root.querySelectorAll('.nb-lldp-feedback-row').forEach((r) => r.remove());
+        const topMsg = document.getElementById('nb-lldp-msg');
+        if (topMsg) {
+            topMsg.hidden = true;
+            topMsg.textContent = '';
+            topMsg.setAttribute('role', 'status');
+            topMsg.setAttribute('aria-live', 'polite');
+        }
+        const bulkMsg = document.getElementById('nb-lldp-bulk-msg');
+        if (bulkMsg) {
+            bulkMsg.hidden = true;
+            bulkMsg.className = 'nb-lldp-inline-msg';
+            bulkMsg.textContent = '';
+            bulkMsg.setAttribute('role', 'status');
+            bulkMsg.setAttribute('aria-live', 'polite');
+        }
+    }
+    function renderLldpBanner(el, tone, message, errors, showReloadBtn) {
+        if (!el) return;
+        el.hidden = false;
+        el.textContent = '';
+        el.className = 'nb-lldp-inline-msg' + (tone === 'err' ? ' is-err' : (tone === 'warn' ? ' is-warn' : (tone === 'ok' ? ' is-ok' : '')));
+        el.setAttribute('role', tone === 'err' ? 'alert' : 'status');
+        el.setAttribute('aria-live', tone === 'err' ? 'assertive' : 'polite');
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = String(message || '');
+        el.appendChild(msgSpan);
+        if (showReloadBtn) {
+            const sep = document.createTextNode(' ');
+            const rBtn = document.createElement('button');
+            rBtn.type = 'button';
+            rBtn.className = 'btn btn-default btn-xs';
+            rBtn.textContent = 'Refresh Page';
+            rBtn.addEventListener('click', () => window.location.reload());
+            el.appendChild(sep);
+            el.appendChild(rBtn);
+        }
+        if (Array.isArray(errors) && errors.length) {
+            const ul = document.createElement('ul');
+            errors.forEach((line) => {
+                const li = document.createElement('li');
+                li.textContent = String(line || '');
+                ul.appendChild(li);
+            });
+            el.appendChild(ul);
+        }
+    }
+    function showLldpTopMessage(tone, message) {
+        const msg = document.getElementById('nb-lldp-msg');
+        if (!msg) return;
+        msg.hidden = false;
+        msg.textContent = '';
+        msg.setAttribute('role', tone === 'err' ? 'alert' : 'status');
+        msg.setAttribute('aria-live', tone === 'err' ? 'assertive' : 'polite');
+        const span = document.createElement('span');
+        span.className = tone === 'err' ? 'text-danger' : (tone === 'warn' ? 'text-warning' : (tone === 'ok' ? 'text-success' : ''));
+        span.textContent = String(message || '');
+        msg.appendChild(span);
+    }
+    function showLldpRowFeedback(btn, tone, message) {
+        const row = btn.closest ? btn.closest('tr') : null;
+        if (!row || !row.parentNode) return;
+        let fbRow = row.nextElementSibling;
+        if (!fbRow || !fbRow.classList.contains('nb-lldp-feedback-row')) {
+            fbRow = document.createElement('tr');
+            fbRow.className = 'nb-lldp-feedback-row';
+            const td = document.createElement('td');
+            td.colSpan = Math.max(1, row.children.length);
+            fbRow.appendChild(td);
+            row.parentNode.insertBefore(fbRow, row.nextSibling);
+        }
+        fbRow.className = 'nb-lldp-feedback-row' + (tone === 'err' ? ' is-err' : (tone === 'ok' ? ' is-ok' : ''));
+        const td = fbRow.firstElementChild;
+        td.textContent = '';
+        td.setAttribute('role', tone === 'err' ? 'alert' : 'status');
+        td.setAttribute('aria-live', tone === 'err' ? 'assertive' : 'polite');
+        const ico = document.createElement('i');
+        ico.className = 'fa ' + (tone === 'err' ? 'fa-exclamation-circle' : (tone === 'ok' ? 'fa-check-circle' : 'fa-spinner fa-spin'));
+        td.appendChild(ico);
+        const span = document.createElement('span');
+        span.textContent = String(message || '');
+        td.appendChild(span);
+    }
+
     document.getElementById('nb-lldp-bulk-btn')?.addEventListener('click', async (e) => {
         const links = Array.from(root.querySelectorAll('.nb-lldp-chk:checked')).map((c) => ({
             local_interface: c.dataset.nbLocalIf || '',
@@ -344,27 +455,49 @@
             remote_port: c.dataset.nbRemotePort || '',
             protocol: c.dataset.nbProto || 'LLDP',
         }));
-        const msg = document.getElementById('nb-lldp-msg');
+        const bulkMsg = document.getElementById('nb-lldp-bulk-msg');
+        clearLldpFeedback();
         if (!links.length) {
-            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">Select at least one link first.</span>'; }
+            renderLldpBanner(bulkMsg, 'err', 'Select at least one link first.', [], false);
+            showLldpTopMessage('err', 'Select at least one link first.');
             return;
         }
         const status = document.getElementById('nb-lldp-bulk-status')?.value || 'Planned';
         const btn = e.currentTarget;
-        btn.disabled = true;
-        if (msg) { msg.hidden = false; msg.textContent = 'Documenting ' + links.length + ' cable(s) as ' + status + '…'; }
+        setLldpButtonState(btn, 'fa-spinner fa-spin', 'Documenting…', true);
+        const busyText = 'Documenting ' + links.length + ' cable(s) as ' + status + '…';
+        renderLldpBanner(bulkMsg, 'info', busyText, [], false);
+        showLldpTopMessage('info', busyText);
         try {
             const resp = await fetch(lldpBulkEndpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({ links, status }),
             });
-            const data = await resp.json();
-            if (!resp.ok || !data.ok) throw new Error(data.message || 'Bulk creation failed');
+            const data = await parseJsonSafe(resp);
+            if (!resp.ok || !data.ok) {
+                const errText = data.message || ('Bulk creation failed (HTTP ' + resp.status + ').');
+                renderLldpBanner(bulkMsg, 'err', errText, Array.isArray(data.errors) ? data.errors : [], false);
+                showLldpTopMessage('err', errText);
+                setLldpButtonState(btn, 'fa-files-o', 'Document Selected', false);
+                return;
+            }
+            if (Number(data.failed || 0) > 0) {
+                const warnText = data.message || ('Some cables could not be created (' + data.failed + ' failed).');
+                renderLldpBanner(bulkMsg, 'warn', warnText, Array.isArray(data.errors) ? data.errors : [], true);
+                showLldpTopMessage('warn', warnText);
+                setLldpButtonState(btn, 'fa-files-o', 'Document Selected', false);
+                return;
+            }
+            const okText = data.message || ('Created ' + links.length + ' cable(s) in Nautobot.');
+            renderLldpBanner(bulkMsg, 'ok', okText, [], false);
+            showLldpTopMessage('ok', okText);
             window.location.reload();
         } catch (err) {
-            if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
-            btn.disabled = false;
+            const errText = (err && err.message) ? err.message : 'Network error documenting cables.';
+            renderLldpBanner(bulkMsg, 'err', errText, [], false);
+            showLldpTopMessage('err', errText);
+            setLldpButtonState(btn, 'fa-files-o', 'Document Selected', false);
         }
     });
     const bindEndpoint = @json(url('/device/'.$device->device_id.'/nautobot/bind'));
@@ -504,6 +637,7 @@
     if (lldpFilter) {
         lldpFilter.addEventListener('input', () => {
             const q = lldpFilter.value.trim().toLowerCase();
+            root.querySelectorAll('.nb-lldp-feedback-row').forEach((r) => r.remove());
             root.querySelectorAll('[data-nb-lldp-row]').forEach((row) => {
                 row.style.display = q === '' || row.textContent.toLowerCase().includes(q) ? '' : 'none';
             });
@@ -514,9 +648,10 @@
     root.addEventListener('click', async (e) => {
         const docBtn = e.target.closest ? e.target.closest('[data-nb-lldp-doc]') : null;
         if (docBtn) {
-            const msg = document.getElementById('nb-lldp-msg');
-            docBtn.disabled = true;
-            if (msg) { msg.hidden = false; msg.innerHTML = '<span>Creating cable in Nautobot…</span>'; }
+            clearLldpFeedback();
+            setLldpButtonState(docBtn, 'fa-spinner fa-spin', 'Creating…', true);
+            showLldpRowFeedback(docBtn, 'info', 'Creating cable in Nautobot…');
+            showLldpTopMessage('info', 'Creating cable in Nautobot…');
             try {
                 const resp = await fetch(lldpCableEndpoint, {
                     method: 'POST',
@@ -528,12 +663,20 @@
                         protocol: docBtn.dataset.nbProto || 'LLDP',
                     }),
                 });
-                const data = await resp.json();
-                if (!resp.ok || !data.ok) throw new Error(data.message || 'Failed to document cable');
+                const data = await parseJsonSafe(resp);
+                if (!resp.ok || !data.ok) {
+                    throw new Error(data.message || ('Failed to document cable (HTTP ' + resp.status + ').'));
+                }
+                const okText = data.message || 'Cable created in Nautobot.';
+                showLldpRowFeedback(docBtn, 'ok', okText);
+                showLldpTopMessage('ok', okText);
+                setLldpButtonState(docBtn, 'fa-check', 'Documented', true);
                 window.location.reload();
             } catch (err) {
-                if (msg) { msg.hidden = false; msg.innerHTML = '<span class="text-danger">' + esc(err.message || 'Error') + '</span>'; }
-                docBtn.disabled = false;
+                const errText = (err && err.message) ? err.message : 'Error documenting cable.';
+                showLldpRowFeedback(docBtn, 'err', errText);
+                showLldpTopMessage('err', errText);
+                setLldpButtonState(docBtn, 'fa-plus', 'Document in Nautobot', false);
             }
             return;
         }

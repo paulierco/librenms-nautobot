@@ -4420,7 +4420,7 @@ GQL;
         $localMatch = $this->matcher->find($lnmsDevice);
         $localLabel = trim((string) ($localMatch['device']['name'] ?? $lnmsDevice->hostname ?? 'local device'));
         if ($localMatch['device'] === null) {
-            return ['ok' => false, 'message' => "Local device '{$localLabel}' not found in Nautobot."];
+            return ['ok' => false, 'message' => self::formatUnmatchedDeviceMessage('Local', $localLabel, $localMatch)];
         }
         if (empty($localMatch['write_safe'])) {
             return ['ok' => false, 'message' => "Refusing to create cable: local device '{$localLabel}' match is not write-safe (".($localMatch['confidence_reason'] ?? 'uncertain match').').'];
@@ -4445,11 +4445,26 @@ GQL;
             return ['ok' => false, 'message' => "Local interface '{$localIfName}' already has a cable in Nautobot."];
         }
 
-        $remoteStub = (object) ['hostname' => $remoteDeviceName, 'sysName' => $remoteDeviceName, 'ip' => '', 'serial' => ''];
+        $remoteIsIp = filter_var($remoteDeviceName, FILTER_VALIDATE_IP) !== false;
+        $remoteStub = (object) [
+            'hostname' => $remoteDeviceName,
+            'sysName' => $remoteDeviceName,
+            'ip' => $remoteIsIp ? $remoteDeviceName : '',
+            'serial' => '',
+        ];
+        if ($remoteIsIp) {
+            $peerLookup = $this->resolveRemoteLldpPeerByIp($lnmsDevice, $localIfName, $remoteDeviceName, $remotePortName);
+            if ($peerLookup['error'] !== null) {
+                return ['ok' => false, 'message' => $peerLookup['error']];
+            }
+            if ($peerLookup['device'] !== null) {
+                $remoteStub = $peerLookup['device'];
+            }
+        }
         $remoteMatch = $this->matcher->find($remoteStub);
         $remoteLabel = trim((string) ($remoteMatch['device']['name'] ?? $remoteDeviceName));
         if ($remoteMatch['device'] === null) {
-            return ['ok' => false, 'message' => "Remote device '{$remoteDeviceName}' not found in Nautobot."];
+            return ['ok' => false, 'message' => self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch)];
         }
         if (empty($remoteMatch['write_safe'])) {
             return ['ok' => false, 'message' => "Refusing to create cable: remote device '{$remoteLabel}' match is not write-safe (".($remoteMatch['confidence_reason'] ?? 'uncertain match').').'];
@@ -4526,6 +4541,134 @@ GQL;
             'errors' => array_slice($errors, 0, 10),
             'message' => "Created {$created} cable(s) in Nautobot as {$status}".($failed > 0 ? " ({$failed} failed)." : '.'),
         ];
+    }
+
+    /**
+     * Format a clear error message when DeviceMatcher::find() returned no device.
+     *
+     * @param array<string, mixed> $match
+     */
+    private static function formatUnmatchedDeviceMessage(string $side, string $label, array $match): string
+    {
+        $lowerSide = strtolower($side);
+        $error = trim((string) ($match['error'] ?? ''));
+        if ($error !== '') {
+            return "Refusing to create cable: {$lowerSide} device '{$label}' lookup failed ({$error}).";
+        }
+        if (! empty($match['ambiguous'])) {
+            $reason = trim((string) ($match['confidence_reason'] ?? 'multiple matches'));
+
+            return "Refusing to create cable: {$lowerSide} device '{$label}' match is ambiguous ({$reason}).";
+        }
+        if (! empty($match['broken_binding'])) {
+            $reason = trim((string) ($match['confidence_reason'] ?? 'pinned binding missing'));
+
+            return "Refusing to create cable: {$lowerSide} device '{$label}' has a broken pinned binding ({$reason}).";
+        }
+
+        return "{$side} device '{$label}' not found in Nautobot.";
+    }
+
+    /**
+     * Resolve an IP-based LLDP remote neighbor to a single LibreNMS Device record so pinned UUID bindings,
+     * device_map entries, sysName, and serial checks are honored. Fails closed when multiple devices match.
+     *
+     * @return array{device:?object,error:?string}
+     */
+    private function resolveRemoteLldpPeerByIp(
+        object $lnmsDevice,
+        string $localIfName,
+        string $remoteIp,
+        string $remotePortName
+    ): array {
+        $cols = ['device_id', 'hostname', 'sysName', 'ip', 'serial'];
+        $localDeviceId = (int) ($lnmsDevice->device_id ?? 0);
+
+        if ($localDeviceId > 0 && class_exists(\App\Models\Link::class) && class_exists(\App\Models\Device::class)) {
+            try {
+                $links = \App\Models\Link::query()
+                    ->where('local_device_id', $localDeviceId)
+                    ->where('active', 1)
+                    ->where('remote_device_id', '>', 0)
+                    ->with([
+                        'port:port_id,ifName,ifDescr',
+                        'remoteDevice:device_id,hostname,sysName,ip,serial',
+                        'remotePort:port_id,ifName,ifDescr',
+                    ])
+                    ->get();
+                $byId = [];
+                foreach ($links as $lnk) {
+                    $lPort = trim((string) ($lnk->port?->ifName ?: $lnk->port?->ifDescr ?: ''));
+                    $rHost = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
+                    $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remotePort?->ifDescr ?: $lnk->remote_port ?: ''));
+                    if (
+                        strcasecmp($lPort, $localIfName) === 0
+                        && strcasecmp($rPort, $remotePortName) === 0
+                        && ($rHost === $remoteIp || trim((string) ($lnk->remote_hostname ?? '')) === $remoteIp)
+                        && $lnk->remoteDevice !== null
+                    ) {
+                        $byId[(int) $lnk->remoteDevice->device_id] = $lnk->remoteDevice;
+                    }
+                }
+                if (count($byId) === 1) {
+                    return ['device' => array_values($byId)[0], 'error' => null];
+                }
+                if (count($byId) > 1) {
+                    return [
+                        'device' => null,
+                        'error' => "Refusing to create cable: remote IP '{$remoteIp}' matches multiple LibreNMS devices (".implode(', ', array_keys($byId)).').',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (! class_exists(\App\Models\Device::class)) {
+            return ['device' => null, 'error' => null];
+        }
+
+        try {
+            $byHost = \App\Models\Device::query()->where('hostname', $remoteIp)->get($cols);
+            if ($byHost->count() === 1) {
+                return ['device' => $byHost->first(), 'error' => null];
+            }
+            if ($byHost->count() > 1) {
+                $ids = $byHost->pluck('device_id')->map(static fn ($v): string => (string) $v)->all();
+
+                return [
+                    'device' => null,
+                    'error' => "Refusing to create cable: remote IP '{$remoteIp}' matches multiple LibreNMS devices (".implode(', ', $ids).').',
+                ];
+            }
+        } catch (Throwable) {
+        }
+
+        $packed = @inet_pton($remoteIp);
+        if ($packed !== false && class_exists(\Illuminate\Support\Facades\DB::class)) {
+            try {
+                $ids = \Illuminate\Support\Facades\DB::table('devices')
+                    ->where('ip', $packed)
+                    ->pluck('device_id')
+                    ->map(static fn ($v): int => (int) $v)
+                    ->filter(static fn (int $v): bool => $v > 0)
+                    ->values()
+                    ->all();
+                if (count($ids) === 1) {
+                    $dev = \App\Models\Device::query()->where('device_id', $ids[0])->first($cols);
+                    if ($dev !== null) {
+                        return ['device' => $dev, 'error' => null];
+                    }
+                } elseif (count($ids) > 1) {
+                    return [
+                        'device' => null,
+                        'error' => "Refusing to create cable: remote IP '{$remoteIp}' matches multiple LibreNMS devices (".implode(', ', $ids).').',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return ['device' => null, 'error' => null];
     }
 
     /**

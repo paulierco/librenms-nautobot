@@ -1690,7 +1690,7 @@
                                     @endif
                                 </span>
                             </h4>
-                            <div id="nb-lldp-msg" style="font-size:12px;margin-top:8px" hidden></div>
+                            <div id="nb-lldp-msg" role="status" aria-live="polite" style="font-size:12px;margin-top:8px" hidden></div>
                             @if($lldpIssues === 0)
                                 <p class="text-muted" style="font-size:12px;margin:8px 0 0">All {{ $lldpMatched }} active LLDP/CDP neighbor(s) match documented Nautobot cables.</p>
                             @else
@@ -1713,6 +1713,9 @@
                                                 </div>
                                             @endif
                                         </div>
+                                        @if($wCables)
+                                            <div id="nb-lldp-bulk-msg" class="nb-lldp-inline-msg" role="status" aria-live="polite" hidden></div>
+                                        @endif
                                         <div class="table-responsive" style="margin-bottom:{{ count($lldpMis) > 0 ? '12px' : '0' }}">
                                             <table class="nb-table">
                                                 <thead><tr>@if($wCables)<th style="width:26px"><input type="checkbox" id="nb-lldp-select-all" title="Select all"></th>@endif<th>Local Interface</th><th>Protocol</th><th>Discovered Neighbor</th>@if($wCables)<th class="text-right">Action</th>@endif</tr></thead>
