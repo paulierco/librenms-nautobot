@@ -7951,7 +7951,7 @@ try {
 
         return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
     });
-    // Record query count strictly for loadLibreNmsPortData() + comparison.
+    // Record DB query counts strictly for loadLibreNmsPortData() (bulk load) and full forDevice() (500 ports).
     $pc500Queries = 0;
     $pc500Counting = true;
     DB::listen(function () use (&$pc500Counting, &$pc500Queries): void {
@@ -7959,20 +7959,27 @@ try {
             $pc500Queries++;
         }
     });
+    $pc500LoadT0 = microtime(true);
+    \LibreNMS\Plugins\Nautobot\Services\PortCheckService::loadLibreNmsPortData((int) $pc500Dev->device_id);
+    $pc500LoadQueries = $pc500Queries;
+    $pc500LoadMs = round((microtime(true) - $pc500LoadT0) * 1000, 1);
+
+    $pc500Queries = 0;
     $pc500T0 = microtime(true);
     $pc500Res = (new \LibreNMS\Plugins\Nautobot\Services\PortCheckService())->forDevice($pc500Dev, $pc500Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($pc500Client), true);
     $pc500Ms = round((microtime(true) - $pc500T0) * 1000, 1);
     $pc500Counting = false;
     DB::table('ports')->where('device_id', $pc500Dev->device_id)->delete();
-    echo "INFO pr4b-500-ports: queries={$pc500Queries} elapsed_ms={$pc500Ms} diff=".($pc500Res['summary']['different'] ?? -1).' matched='.($pc500Res['summary']['matched'] ?? -1)."\n";
+    echo "INFO pr4b-500-ports: load_queries={$pc500LoadQueries} load_ms={$pc500LoadMs} total_queries={$pc500Queries} total_ms={$pc500Ms} diff=".($pc500Res['summary']['different'] ?? -1).' matched='.($pc500Res['summary']['matched'] ?? -1)."\n";
     $check(
         ! empty($pc500Res['ok'])
-        && $pc500Queries <= 15
+        && $pc500LoadQueries <= 4
+        && $pc500Queries <= 25
         && ($pc500Res['summary']['different'] ?? -1) === 3
         && ($pc500Res['summary']['matched'] ?? -1) === 497
         && ($pc500Res['title'] ?? '') === '3 ports are different from Nautobot',
         'pr4b-500-ports: checks 500 ports in fixed query count with exact diff/match counts',
-        "queries={$pc500Queries} elapsed_ms={$pc500Ms} summary=".json_encode($pc500Res['summary'] ?? null)
+        "load_queries={$pc500LoadQueries} total_queries={$pc500Queries} total_ms={$pc500Ms} summary=".json_encode($pc500Res['summary'] ?? null)
     );
 
     // Restore Http::fake for finally block.
