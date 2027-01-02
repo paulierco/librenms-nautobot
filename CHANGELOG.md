@@ -1,5 +1,46 @@
 # Changelog
 
+## v1.30.0 (2027-01-02)
+
+### Added
+- **Shared Device Resolver (`LocalDeviceResolver`):** Unified matching order across sync commands, webhooks, and fleet audit (pinned UUID → device map → exact hostname → exact sysName → short name) with zero DB queries inside `buildFleetAudit()` (PR #6, PR #7).
+- **Per-Command Run Health (`nautobot_task_runs`):** Dedicated table recording run status, counts, errors, and last success across scheduled commands for API Health (PR #9).
+- **Scoped ID-Based Exceptions:** Accepted exceptions now store `target_type`/`target_id`, enforce strict server-side validation (`422` on invalid/incompatible/ambiguous targets), expire at end-of-day in the LibreNMS timezone, and show hidden counts linking to `#nb-exceptions` (PR #8).
+- **DB-Backed Documentation & Compliance History:** Added tables `nautobot_doc_exceptions`, `nautobot_doc_monthly`, and `nautobot_compliance_trends` with transactional legacy JSON import and API Health warnings for missing migrations or damaged JSON files (PR #8).
+- **Config Text Access Control Settings:** Added `config_text_access` (`NAUTOBOT_CONFIG_TEXT_ACCESS`, default `admin`) and `api_allow_config_text` (`NAUTOBOT_API_ALLOW_CONFIG_TEXT`, default `false`) to control raw config and Golden Config diff visibility (PR #8).
+- **Optional KEV Custom Field:** Added `cve_exploited_custom_field` (`NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD`, empty by default) to replace free-text CVE description guessing (PR #7).
+- **Fleet Notice & Resilience States:** Added distinct UI notices for 15s time-limit exhaustion, dataset errors, and `stale_partial` refreshes, plus section-level fetch states and dynamic-group status messages (PR #9, PR #10, PR #11).
+
+### Changed
+- **Honest Documentation Scores & Unified Work Queue:** Unmeasured categories return `null` instead of `0`/`100`, removed `platform_software` fallbacks, inherited virtual chassis IP/rack across siblings, excluded passive/inactive/accepted devices from rack/IP denominators (returning `100` when all eligible devices are accepted and `null` when none are eligible), and unified the tile, queue, and `IssueHistoryStore` on `reconciliationQueue.items` with stable `issue_key`s, separate `total_items`/`device_count`, and `duplicate_serial`/`primary_ip_mismatch` categories (PR #8).
+- **Nautobot 2/3 & Plugin API Requests:** Circuit maintenance now queries `/api/plugins/circuit-maintenance/maintenance/` and `circuitimpact/`; Nautobot 3 requests pass `exclude_m2m=false` via `NautobotV3Adapter::m2mQueryParams()` for CVEs, validated software, contracts, and interfaces; CVE and firmware campaigns match strictly by `software_version_id`; site contacts use `associated_object_type=dcim.location`; and photos include `dcim.rack` (PR #7).
+- **15s Page Time Limits & Dynamic-Group Cache:** Added 15s page budgets to `fleetOverview()` and `overviewWidgetData()` (scheduled CLI runs remain uncapped). Fixed pagination caps stay in `truncatedDatasets` without marking fleet loads `partial`. `nautobot:sync-cache` builds the shared dynamic-group map outside the 15s per-device budget (cached 24h when complete, 5m when incomplete), while device pages only read the cache; updated `docs/commands.md` to note `--fleet-only` and `--device=<id>` do not rebuild it (PR #9, PR #10, PR #11).
+- **Maintenance Renewals & Zero-Device Guards:** `nautobot:sync-maintenance` counts only new and ended windows against `--max-changes` (renewals always run and are reported separately). `sync-status` and `sync-locations` abort when Nautobot returns zero devices even with `--force` (PR #6, PR #7).
+
+### Fixed
+- **Duplicate Names, Wildcards & Ambiguity:** Sync commands skip ambiguous duplicate Nautobot-to-LibreNMS matches (pinned UUID wins) without altering `disable_notify` or active `[Nautobot Auto]` windows; SQL `LIKE` wildcards (`\`, `%`, `_`) are escaped across lookups and multi-match queries fail closed instead of returning the first row (PR #6).
+- **Stack Member RMA, LLDP Cables, Audit & Alerts:** RMA updates target exact virtual chassis members with live serial verification (`409` on mismatch) and partial-failure reporting; LLDP cable creation requires `write_safe` on both ends, complete interface lists, and exact matches; `WriteAuditStore` sanitizes UTF-8, flags `audit_saved: false` on persistence failures, and records real `before` values; alert context reads `ui_url` and fixes double `U` prefixes (PR #6).
+- **Slow/Down Nautobot Resilience & Partial Loads:** Circuit breaker opens on connection/DNS/TLS errors (skipping only shortened-budget timeouts), alert context checks `fresh → .stale → network`, rejected pagination `next` URLs fail safely, port cache is versioned with `interface_list_failed`, all 7 CLI commands check live `isEnabledFresh()`, topology peer sets are deduplicated/sorted and widened to `TEXT` (fixing false `Peer changed` events >255 chars), mid-list HTTP 404s are treated as partial, permanent first-page 400/5xx on optional endpoints during uncapped CLI runs do not pin cache at 30s, complete fleet snapshots are preserved on partial refreshes, and `nautobot:sync-cache` records `ok = false` on incomplete dynamic-group builds, stale fallbacks, or partial fleet loads (PR #9, PR #10, PR #11).
+- **CVE, Stack Coverage & MCP:** Unlinked/missing-M2M CVEs are separated, missing CVSS stays `null`, `total_findings` is recorded before slicing to 50, matching any stack member covers the whole stack as one monitoring gap check, fleet audit uses a strict two-pass partition, and MCP `get_circuit_context` recalculates `active` live (PR #7, PR #8).
+
+### Security
+- **Write Redirect Protection:** `NautobotClient::patch()`, `post()`, `postMultipart()`, and `delete()` set `allow_redirects => false` and reject any 3xx response without leaking tokens; `testConnection()` rejects cross-scheme/host redirects (PR #6).
+- **Default Config Text Redaction:** `NautobotDataService::redactConfigText()` strips `config_context`, `local_config_context_data`, and Golden Config `actual`/`intended`/`missing`/`extra`/`diff` at response time without mutating cache across device tab, JSON API, MCP, fleet overview, and site package; defaults are `config_text_access=admin` and `api_allow_config_text=false` (PR #8).
+- **Origin-Change Token Clear:** Changing the Nautobot URL/origin requires re-entering the token, clears `write_token`, and rotates `host_ver` cache keys (PR #9).
+
+### Upgrade
+- **Back up your database and `storage/app/`** (especially legacy JSON state files and `storage/app/nautobot-audit/writes.jsonl`) before upgrading.
+- Run `./lnms migrate` and clear Laravel caches (`php artisan config:clear && php artisan view:clear && php artisan route:clear`). This release adds 5 migrations since `v1.29.0`:
+  - `2027_01_01_000004_create_doc_and_compliance_tables.php` (creates `nautobot_doc_exceptions`, `nautobot_doc_monthly`, `nautobot_compliance_trends`, and imports legacy `doc-score.json` / `trends.json`)
+  - `2027_01_01_000005_add_history_version_and_accepted_columns.php` (adds `calc_version` and `measured_categories` to `nautobot_doc_monthly`, and `accepted` to `nautobot_issues`)
+  - `2027_01_01_000006_add_exception_target_columns.php` (adds `target_type` and `target_id` to `nautobot_doc_exceptions`)
+  - `2027_01_01_000007_create_nautobot_task_runs_table.php` (creates `nautobot_task_runs`)
+  - `2027_01_01_000008_widen_topology_peer_columns.php` (widens `nautobot_topology_state.peer` and `nautobot_topology_events.remote` to `TEXT`)
+- Run a **full** `php artisan nautobot:sync-cache` (without `--fleet-only` or `--device`) after upgrading so the shared dynamic-group map is populated; device pages only read this cache.
+- Review `config_text_access` (now `admin` by default) and `api_allow_config_text` (now `false` by default) if non-admin users or API tokens need raw configuration text or Golden Config diffs.
+- If you previously relied on free-text KEV detection for CVEs, configure `cve_exploited_custom_field` (`NAUTOBOT_CVE_EXPLOITED_CUSTOM_FIELD`) explicitly.
+- After upgrading, the first `nautobot:record-changes` run re-baselines legacy issue keys (`0 new, 0 gone`).
+
 ## v1.29.0 (2026-12-30)
 
 ### Added
