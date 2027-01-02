@@ -341,6 +341,13 @@ final class PortCheckService
                     ->where('active', 1)
                     ->with(['remoteDevice:device_id,hostname,sysName', 'remotePort:port_id,ifName'])
                     ->get(['local_port_id', 'remote_device_id', 'remote_port_id', 'remote_hostname', 'remote_port']);
+
+                /** @var list<array{pid:int,remoteObj:?object,rawDev:string}> $parsedLinks */
+                $parsedLinks = [];
+                /** @var array<string, string> $missingRawHosts */
+                $missingRawHosts = [];
+                /** @var array<string, string> $missingRawIps */
+                $missingRawIps = [];
                 foreach ($linkRows as $lnk) {
                     $pid = (int) ($lnk->local_port_id ?? 0);
                     if ($pid <= 0 || isset($linksByPort[$pid])) {
@@ -349,27 +356,118 @@ final class PortCheckService
                     $rDev = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
                     $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remote_port ?: ''));
                     $linksByPort[$pid] = trim($rDev !== '' && $rPort !== '' ? $rDev.' : '.$rPort : ($rDev ?: $rPort));
-
-                    $rObj = $lnk->remoteDevice;
-                    $rId = (int) ($rObj->device_id ?? 0);
-                    if ($rId > 0) {
-                        $pinned = isset($bindings[(string) $rId]) ? trim((string) $bindings[(string) $rId]) : '';
-                        if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
-                            $linkAliasesByPort[$pid] = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => true];
-                        } else {
-                            $rHost = trim((string) ($rObj->hostname ?? ''));
-                            $override = isset($deviceMap[(string) $rId])
-                                ? $deviceMap[(string) $rId]
-                                : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
-                            if (is_string($override) && trim($override) !== '') {
-                                $ov = trim($override);
-                                $linkAliasesByPort[$pid] = DeviceMatcher::isUuid($ov)
-                                    ? ['uuid' => strtolower($ov), 'name' => '', 'explicit' => true]
-                                    : ['uuid' => '', 'name' => $ov, 'explicit' => true];
-                            } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
-                                $linkAliasesByPort[$pid] = ['uuid' => '', 'name' => $rHost, 'explicit' => false];
+                    if ($rDev !== '') {
+                        $rObj = $lnk->remoteDevice;
+                        $parsedLinks[] = ['pid' => $pid, 'remoteObj' => $rObj, 'rawDev' => $rDev];
+                        if ($rObj === null) {
+                            $mKey = strtolower($rDev);
+                            $missingRawHosts[$mKey] = $rDev;
+                            if (filter_var($rDev, FILTER_VALIDATE_IP) !== false) {
+                                $missingRawIps[$mKey] = $rDev;
                             }
                         }
+                    }
+                }
+
+                // Bulk-resolve missing remoteDevice relations (fixed O(1) queries; 0 queries when all links have remoteDevice).
+                /** @var array<string, ?object> $localByRemoteStr */
+                $localByRemoteStr = [];
+                if ($missingRawHosts !== []) {
+                    /** @var array<string, array<int, object>> $candidatesByKey */
+                    $candidatesByKey = [];
+                    $hostMatches = DB::table('devices')
+                        ->whereIn('hostname', array_values($missingRawHosts))
+                        ->get(['device_id', 'hostname', 'sysName']);
+                    foreach ($hostMatches as $hm) {
+                        $hKey = strtolower(trim((string) ($hm->hostname ?? '')));
+                        $hId = (int) ($hm->device_id ?? 0);
+                        if ($hKey !== '' && $hId > 0) {
+                            $candidatesByKey[$hKey][$hId] = $hm;
+                        }
+                    }
+                    if ($missingRawIps !== []) {
+                        $packedToKeys = [];
+                        foreach ($missingRawIps as $mKey => $ipStr) {
+                            $packed = @inet_pton($ipStr);
+                            if ($packed !== false) {
+                                $packedToKeys[$packed][] = $mKey;
+                            }
+                        }
+                        if ($packedToKeys !== []) {
+                            $ipMatches = DB::table('devices')
+                                ->whereIn('ip', array_keys($packedToKeys))
+                                ->get(['device_id', 'hostname', 'sysName', 'ip']);
+                            foreach ($ipMatches as $im) {
+                                $rawIp = (string) ($im->ip ?? '');
+                                $imId = (int) ($im->device_id ?? 0);
+                                if ($imId > 0 && isset($packedToKeys[$rawIp])) {
+                                    foreach ($packedToKeys[$rawIp] as $mKey) {
+                                        $candidatesByKey[$mKey][$imId] = $im;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    foreach (array_keys($missingRawHosts) as $mKey) {
+                        $cands = array_values($candidatesByKey[$mKey] ?? []);
+                        // Fail closed on 0 or >1 matches, matching resolveLocalDeviceByIpOrHost().
+                        $localByRemoteStr[$mKey] = count($cands) === 1 ? $cands[0] : null;
+                    }
+                }
+
+                // Bulk-preload sysName uniqueness for any IP-hostnamed remote devices (fixed 1 query; 0 queries normally).
+                /** @var array<string, bool> $sysNameUniqueMemo */
+                $sysNameUniqueMemo = [];
+                /** @var array<string, true> $needLowerSys */
+                $needLowerSys = [];
+                foreach ($parsedLinks as $pl) {
+                    $rObj = $pl['remoteObj'] ?? ($localByRemoteStr[strtolower($pl['rawDev'])] ?? null);
+                    if ($rObj === null) {
+                        continue;
+                    }
+                    $rHost = trim((string) ($rObj->hostname ?? ''));
+                    $rSys = trim((string) ($rObj->sysName ?? ''));
+                    if (($rHost === '' || filter_var($rHost, FILTER_VALIDATE_IP) !== false)
+                        && $rSys !== ''
+                        && filter_var($rSys, FILTER_VALIDATE_IP) === false) {
+                        $needLowerSys[strtolower($rSys)] = true;
+                    }
+                }
+                if ($needLowerSys !== []) {
+                    foreach (array_keys($needLowerSys) as $sk) {
+                        $sysNameUniqueMemo[$sk] = false;
+                    }
+                    $snRows = DB::table('devices')
+                        ->whereIn(DB::raw('LOWER(sysName)'), array_keys($needLowerSys))
+                        ->selectRaw('LOWER(sysName) as sn, COUNT(*) as cnt')
+                        ->groupByRaw('LOWER(sysName)')
+                        ->get();
+                    foreach ($snRows as $snr) {
+                        $sn = strtolower(trim((string) ($snr->sn ?? '')));
+                        if ($sn !== '') {
+                            $sysNameUniqueMemo[$sn] = ((int) ($snr->cnt ?? 0)) === 1;
+                        }
+                    }
+                }
+
+                /** @var array<int, array{uuid:string,name:string,explicit:string,via:string}> $aliasByDevId */
+                $aliasByDevId = [];
+                foreach ($parsedLinks as $pl) {
+                    $alias = NautobotDataService::resolveLldpPeerAlias(
+                        $pl['remoteObj'],
+                        $pl['rawDev'],
+                        $bindings,
+                        $deviceMap,
+                        $localByRemoteStr,
+                        $aliasByDevId,
+                        $sysNameUniqueMemo
+                    );
+                    if ($alias['uuid'] !== '' || $alias['name'] !== '') {
+                        $linkAliasesByPort[$pl['pid']] = [
+                            'uuid' => $alias['uuid'],
+                            'name' => $alias['name'],
+                            'explicit' => $alias['explicit'] !== '',
+                        ];
                     }
                 }
             }
@@ -443,6 +541,30 @@ final class PortCheckService
         $notInNautobotPorts = 0;
         $skippedPorts = 0;
 
+        $vlansOk = ! array_key_exists('vlans_ok', $meta) || ! empty($meta['vlans_ok']);
+        $lagOk = ! array_key_exists('lag_ok', $meta) || ! empty($meta['lag_ok']);
+        $linksOk = ! array_key_exists('links_ok', $meta) || ! empty($meta['links_ok']);
+
+        // Track whether LibreNMS has ANY VLAN/LAG data for this device (R2: zero rows across entire device = no data collected, not drift).
+        $hasDeviceTaggedData = false;
+        $hasDeviceNativeVlanData = false;
+        foreach ($vlansByPort as $vb) {
+            if (($vb['tagged'] ?? []) !== [] || ($vb['untagged'] ?? []) !== []) {
+                $hasDeviceTaggedData = true;
+                $hasDeviceNativeVlanData = true;
+                break;
+            }
+        }
+        if (! $hasDeviceNativeVlanData) {
+            foreach ($lnmsPorts as $lp) {
+                if (! self::isSkippablePort($lp) && isset($lp->ifVlan) && is_numeric($lp->ifVlan) && (int) $lp->ifVlan > 0) {
+                    $hasDeviceNativeVlanData = true;
+                    break;
+                }
+            }
+        }
+        $hasDeviceLagData = $lagByPort !== [];
+
         foreach ($lnmsPorts as $port) {
             if (self::isSkippablePort($port)) {
                 $skippedPorts++;
@@ -490,20 +612,20 @@ final class PortCheckService
             }
 
             $vInfo = $vlansByPort[$portId] ?? ['tagged' => [], 'untagged' => []];
-            $native = isset($port->ifVlan) && is_numeric($port->ifVlan) && (int) $port->ifVlan > 0
+            $hasPortIfVlan = isset($port->ifVlan) && is_numeric($port->ifVlan) && (int) $port->ifVlan > 0;
+            $native = $hasPortIfVlan
                 ? (int) $port->ifVlan
                 : ($vInfo['untagged'][0] ?? 0);
             $mode = '';
-            if ($vInfo['tagged'] !== []) {
-                $mode = 'tagged';
-            } elseif ($native > 0) {
-                $mode = 'access';
+            if ($vlansOk) {
+                if ($vInfo['tagged'] !== []) {
+                    $mode = 'tagged';
+                } elseif ($native > 0) {
+                    $mode = 'access';
+                }
             }
 
             $aliasMeta = is_array($meta['link_aliases_by_port'][$portId] ?? null) ? $meta['link_aliases_by_port'][$portId] : [];
-            $vlansOk = ! array_key_exists('vlans_ok', $meta) || ! empty($meta['vlans_ok']);
-            $lagOk = ! array_key_exists('lag_ok', $meta) || ! empty($meta['lag_ok']);
-            $linksOk = ! array_key_exists('links_ok', $meta) || ! empty($meta['links_ok']);
 
             $liveExtra = [
                 'tagged_vlans' => $vInfo['tagged'],
@@ -520,18 +642,25 @@ final class PortCheckService
             $portDrifts = [];
             $portMatches = [];
             $portUncheckedReasons = [];
+            // R3: Failed LibreNMS queries must mark every matched port unchecked even when Nautobot has no row for that attribute.
+            if (! $vlansOk) {
+                $portUncheckedReasons[] = 'Could not read VLANs from LibreNMS';
+            }
+            if (! $lagOk) {
+                $portUncheckedReasons[] = 'Could not read LAG membership from LibreNMS';
+            }
+            if (! $linksOk) {
+                $portUncheckedReasons[] = 'Could not read LLDP/CDP links from LibreNMS';
+            }
             foreach ($attrs as $a) {
                 $attrName = $a['attribute'];
-                if ($attrName === 'Tagged VLANs' && ! $vlansOk) {
-                    $portUncheckedReasons[] = 'Could not read VLANs from LibreNMS';
+                if (! $vlansOk && ($attrName === 'Tagged VLANs' || $attrName === 'Mode' || ($attrName === 'Native VLAN' && ! $hasPortIfVlan))) {
                     continue;
                 }
                 if ($attrName === 'LAG Membership' && ! $lagOk) {
-                    $portUncheckedReasons[] = 'Could not read LAG membership from LibreNMS';
                     continue;
                 }
                 if ($attrName === 'Cable Peer' && ! $linksOk) {
-                    $portUncheckedReasons[] = 'Could not read LLDP/CDP links from LibreNMS';
                     continue;
                 }
 
@@ -558,11 +687,13 @@ final class PortCheckService
                         'down' => $isDown,
                     ];
                 } elseif ($a['status'] === 'info') {
-                    // Promote real one-sided differences when the LibreNMS query succeeded.
+                    // Promote real one-sided differences ONLY when the query succeeded AND LibreNMS has data for this device (R2).
                     if ($attrName === 'Tagged VLANs' && $vlansOk && array_key_exists('tagged_vlans', $nbIface) && $a['nautobot'] !== 'Unknown') {
                         $nbHas = $a['nautobot'] !== '—';
                         $swHas = $a['librenms'] !== '—';
-                        if ($nbHas !== $swHas) {
+                        if ($nbHas && ! $swHas && ! $hasDeviceTaggedData) {
+                            $portUncheckedReasons[] = 'No VLAN data collected by LibreNMS for this device';
+                        } elseif ($nbHas !== $swHas) {
                             $portDrifts[] = [
                                 'port' => $ifName,
                                 'port_url' => $portUrl,
@@ -577,7 +708,9 @@ final class PortCheckService
                     } elseif ($attrName === 'LAG Membership' && $lagOk) {
                         $nbHas = $a['nautobot'] !== '—';
                         $swHas = $a['librenms'] !== '—';
-                        if ($nbHas !== $swHas) {
+                        if ($nbHas && ! $swHas && ! $hasDeviceLagData) {
+                            $portUncheckedReasons[] = 'No LAG data collected by LibreNMS for this device';
+                        } elseif ($nbHas !== $swHas) {
                             $portDrifts[] = [
                                 'port' => $ifName,
                                 'port_url' => $portUrl,
@@ -594,7 +727,9 @@ final class PortCheckService
                     } elseif ($attrName === 'Native VLAN' && $vlansOk) {
                         $nbHas = $a['nautobot'] !== '—';
                         $swHas = $a['librenms'] !== '—';
-                        if ($nbHas && ! $swHas) {
+                        if ($nbHas && ! $swHas && ! $hasDeviceNativeVlanData) {
+                            $portUncheckedReasons[] = 'No VLAN data collected by LibreNMS for this device';
+                        } elseif ($nbHas && ! $swHas) {
                             $portDrifts[] = [
                                 'port' => $ifName,
                                 'port_url' => $portUrl,

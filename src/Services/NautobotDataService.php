@@ -3283,13 +3283,22 @@ GQL;
      * Collect live LibreNMS port context (tagged/untagged VLANs, mode, active LLDP/CDP neighbor peer, LAG parent)
      * for read-only interface reconciliation.
      *
-     * @return array{tagged_vlans:list<int>,untagged_vlans:list<int>,mode:string,lldp_peer:string,lag:string}
+     * @return array{tagged_vlans:list<int>,untagged_vlans:list<int>,mode:string,lldp_peer:string,lag:string,lldp_peer_uuid:string,lldp_peer_name:string,lldp_explicit:bool}
      */
     private function collectPortLiveContext(object $lnmsPort): array
     {
         $portId = (int) ($lnmsPort->port_id ?? 0);
         $deviceId = (int) ($lnmsPort->device_id ?? 0);
-        $out = ['tagged_vlans' => [], 'untagged_vlans' => [], 'mode' => '', 'lldp_peer' => '', 'lag' => ''];
+        $out = [
+            'tagged_vlans' => [],
+            'untagged_vlans' => [],
+            'mode' => '',
+            'lldp_peer' => '',
+            'lag' => '',
+            'lldp_peer_uuid' => '',
+            'lldp_peer_name' => '',
+            'lldp_explicit' => false,
+        ];
         if ($portId <= 0) {
             return $out;
         }
@@ -3361,12 +3370,23 @@ GQL;
                 $lnk = \App\Models\Link::query()
                     ->where('local_port_id', $portId)
                     ->where('active', 1)
-                    ->with(['remoteDevice:device_id,hostname', 'remotePort:port_id,ifName'])
+                    ->with(['remoteDevice:device_id,hostname,sysName', 'remotePort:port_id,ifName'])
                     ->first();
                 if ($lnk !== null) {
                     $rDev = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
                     $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remote_port ?: ''));
                     $out['lldp_peer'] = trim($rDev !== '' && $rPort !== '' ? $rDev.' : '.$rPort : ($rDev ?: $rPort));
+                    if ($rDev !== '') {
+                        $bindings = SettingsStore::allDeviceBindings();
+                        $deviceMap = DeviceMatcher::parseMap((string) SettingsStore::get('device_map', '{}'));
+                        $localMemo = [];
+                        $aliasMemo = [];
+                        $sysMemo = [];
+                        $alias = self::resolveLldpPeerAlias($lnk->remoteDevice, $rDev, $bindings, $deviceMap, $localMemo, $aliasMemo, $sysMemo);
+                        $out['lldp_peer_uuid'] = $alias['uuid'];
+                        $out['lldp_peer_name'] = $alias['name'];
+                        $out['lldp_explicit'] = $alias['explicit'] !== '';
+                    }
                 }
             }
         } catch (Throwable) {
@@ -4823,62 +4843,15 @@ GQL;
             &$aliasByDevId,
             &$sysNameUniqueMemo
         ): array {
-            $empty = ['uuid' => '', 'name' => '', 'explicit' => '', 'via' => ''];
-            if ($remoteObj === null) {
-                $memoKey = strtolower($rawRemote);
-                if (! array_key_exists($memoKey, $localByRemoteStr)) {
-                    $localByRemoteStr[$memoKey] = $this->resolveLocalDeviceByIpOrHost($rawRemote);
-                }
-                $remoteObj = $localByRemoteStr[$memoKey];
-            }
-            if ($remoteObj === null) {
-                return $empty;
-            }
-            $rId = (int) ($remoteObj->device_id ?? 0);
-            if ($rId > 0 && isset($aliasByDevId[$rId])) {
-                return $aliasByDevId[$rId];
-            }
-
-            $rHost = trim((string) ($remoteObj->hostname ?? ''));
-            $rSys = trim((string) ($remoteObj->sysName ?? ''));
-            $out = $empty;
-
-            // 1. Pinned UUID binding (authoritative).
-            $pinned = ($rId > 0 && isset($bindings[(string) $rId])) ? trim((string) $bindings[(string) $rId]) : '';
-            if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
-                $out = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => '1', 'via' => 'pinned binding'];
-            } else {
-                // 2. Explicit device_map entry (by device_id or hostname).
-                $override = ($rId > 0 && isset($deviceMap[(string) $rId]))
-                    ? $deviceMap[(string) $rId]
-                    : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
-                if (is_string($override) && trim($override) !== '') {
-                    $ov = trim($override);
-                    if (DeviceMatcher::isUuid($ov)) {
-                        $out = ['uuid' => strtolower($ov), 'name' => '', 'explicit' => '1', 'via' => 'device map'];
-                    } else {
-                        $out = ['uuid' => '', 'name' => $ov, 'explicit' => '1', 'via' => 'device map'];
-                    }
-                } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
-                    // 3. Unambiguous non-IP hostname from local LibreNMS device (e.g. Link.remote_hostname was an IP).
-                    $out = ['uuid' => '', 'name' => $rHost, 'explicit' => '', 'via' => 'LibreNMS hostname'];
-                } elseif ($rSys !== '' && filter_var($rSys, FILTER_VALIDATE_IP) === false) {
-                    // 4. Non-IP sysName only when unique across LibreNMS devices (fail closed on duplicates).
-                    $sysKey = strtolower($rSys);
-                    if (! array_key_exists($sysKey, $sysNameUniqueMemo)) {
-                        $sysNameUniqueMemo[$sysKey] = self::isUniqueLocalSysName($rSys);
-                    }
-                    if ($sysNameUniqueMemo[$sysKey]) {
-                        $out = ['uuid' => '', 'name' => $rSys, 'explicit' => '', 'via' => 'LibreNMS sysName'];
-                    }
-                }
-            }
-
-            if ($rId > 0) {
-                $aliasByDevId[$rId] = $out;
-            }
-
-            return $out;
+            return self::resolveLldpPeerAlias(
+                $remoteObj,
+                $rawRemote,
+                $bindings,
+                $deviceMap,
+                $localByRemoteStr,
+                $aliasByDevId,
+                $sysNameUniqueMemo
+            );
         };
 
         $lldpRows = [];
@@ -4951,7 +4924,86 @@ GQL;
      * Resolve an IP or hostname string to a single unambiguous local LibreNMS Device row.
      * Fails closed (returns null) when 0 or >1 devices match across hostname and binary IP.
      */
-    private function resolveLocalDeviceByIpOrHost(string $remoteStr): ?object
+    /**
+     * Resolve an LLDP/CDP peer device to its authoritative Nautobot alias (pinned UUID binding,
+     * explicit device_map entry, non-IP LibreNMS hostname, or unique non-IP sysName).
+     * Shared across buildLldpCableAudit(), collectPortLiveContext(), and PortCheckService.
+     *
+     * @param array<string, string> $bindings
+     * @param array<string, string> $deviceMap
+     * @param array<string, ?object> $localByRemoteStr
+     * @param array<int, array{uuid:string,name:string,explicit:string,via:string}> $aliasByDevId
+     * @param array<string, bool> $sysNameUniqueMemo
+     * @return array{uuid:string,name:string,explicit:string,via:string}
+     */
+    public static function resolveLldpPeerAlias(
+        ?object $remoteObj,
+        string $rawRemote,
+        array $bindings,
+        array $deviceMap,
+        array &$localByRemoteStr,
+        array &$aliasByDevId,
+        array &$sysNameUniqueMemo
+    ): array {
+        $empty = ['uuid' => '', 'name' => '', 'explicit' => '', 'via' => ''];
+        if ($remoteObj === null) {
+            $memoKey = strtolower($rawRemote);
+            if (! array_key_exists($memoKey, $localByRemoteStr)) {
+                $localByRemoteStr[$memoKey] = self::resolveLocalDeviceByIpOrHost($rawRemote);
+            }
+            $remoteObj = $localByRemoteStr[$memoKey];
+        }
+        if ($remoteObj === null) {
+            return $empty;
+        }
+        $rId = (int) ($remoteObj->device_id ?? 0);
+        if ($rId > 0 && isset($aliasByDevId[$rId])) {
+            return $aliasByDevId[$rId];
+        }
+
+        $rHost = trim((string) ($remoteObj->hostname ?? ''));
+        $rSys = trim((string) ($remoteObj->sysName ?? ''));
+        $out = $empty;
+
+        // 1. Pinned UUID binding (authoritative).
+        $pinned = ($rId > 0 && isset($bindings[(string) $rId])) ? trim((string) $bindings[(string) $rId]) : '';
+        if ($pinned !== '' && DeviceMatcher::isUuid($pinned)) {
+            $out = ['uuid' => strtolower($pinned), 'name' => '', 'explicit' => '1', 'via' => 'pinned binding'];
+        } else {
+            // 2. Explicit device_map entry (by device_id or hostname).
+            $override = ($rId > 0 && isset($deviceMap[(string) $rId]))
+                ? $deviceMap[(string) $rId]
+                : ($rHost !== '' && isset($deviceMap[$rHost]) ? $deviceMap[$rHost] : null);
+            if (is_string($override) && trim($override) !== '') {
+                $ov = trim($override);
+                if (DeviceMatcher::isUuid($ov)) {
+                    $out = ['uuid' => strtolower($ov), 'name' => '', 'explicit' => '1', 'via' => 'device map'];
+                } else {
+                    $out = ['uuid' => '', 'name' => $ov, 'explicit' => '1', 'via' => 'device map'];
+                }
+            } elseif ($rHost !== '' && filter_var($rHost, FILTER_VALIDATE_IP) === false) {
+                // 3. Unambiguous non-IP hostname from local LibreNMS device (e.g. Link.remote_hostname was an IP).
+                $out = ['uuid' => '', 'name' => $rHost, 'explicit' => '', 'via' => 'LibreNMS hostname'];
+            } elseif ($rSys !== '' && filter_var($rSys, FILTER_VALIDATE_IP) === false) {
+                // 4. Non-IP sysName only when unique across LibreNMS devices (fail closed on duplicates).
+                $sysKey = strtolower($rSys);
+                if (! array_key_exists($sysKey, $sysNameUniqueMemo)) {
+                    $sysNameUniqueMemo[$sysKey] = self::isUniqueLocalSysName($rSys);
+                }
+                if ($sysNameUniqueMemo[$sysKey]) {
+                    $out = ['uuid' => '', 'name' => $rSys, 'explicit' => '', 'via' => 'LibreNMS sysName'];
+                }
+            }
+        }
+
+        if ($rId > 0) {
+            $aliasByDevId[$rId] = $out;
+        }
+
+        return $out;
+    }
+
+    public static function resolveLocalDeviceByIpOrHost(string $remoteStr): ?object
     {
         $needle = trim($remoteStr);
         if ($needle === '' || ! class_exists(\App\Models\Device::class)) {

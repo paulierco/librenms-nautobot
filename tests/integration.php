@@ -8056,6 +8056,124 @@ try {
         "load_queries={$pc500LoadQueries} total_queries={$pc500Queries} links_ok=".json_encode($pc500Live['links_ok']).' lag1='.json_encode($pc500Live['lag_by_port'][$pc500P1Id] ?? null).' lag2='.json_encode($pc500Live['lag_by_port'][$pc500P2Id] ?? null).' p1Diffs='.json_encode($pc500P1DiffAttrs).' cnc='.json_encode($pc500Res['could_not_check'] ?? []).' urls='.json_encode($pc500Urls).' summary='.json_encode($pc500Res['summary'] ?? null)
     );
 
+    // pr4d-r1-alias: Shared LLDP alias resolver — unique vs duplicate sysName for IP-only peers + pinned binding on port page.
+    $r1PinnedUuid = '66660000-0000-4000-8000-000000000601';
+    $r1Local = new Device();
+    $r1Local->hostname = 'sw-r1-local';
+    $r1Local->sysName = 'sw-r1-local';
+    $r1Local->status = 1;
+    $r1Local->status_reason = '';
+    $r1Local->disabled = 0;
+    $r1Local->save();
+    $pr1CreatedDeviceIds[] = $r1Local->device_id;
+
+    $r1IpUniq = new Device();
+    $r1IpUniq->hostname = '10.250.0.10';
+    $r1IpUniq->sysName = 'sw-uniq-ip-peer';
+    $r1IpUniq->status = 1;
+    $r1IpUniq->status_reason = '';
+    $r1IpUniq->disabled = 0;
+    $r1IpUniq->save();
+    $pr1CreatedDeviceIds[] = $r1IpUniq->device_id;
+
+    $r1IpDupA = new Device();
+    $r1IpDupA->hostname = '10.250.0.11';
+    $r1IpDupA->sysName = 'dup-sysname-peer';
+    $r1IpDupA->status = 1;
+    $r1IpDupA->status_reason = '';
+    $r1IpDupA->disabled = 0;
+    $r1IpDupA->save();
+    $pr1CreatedDeviceIds[] = $r1IpDupA->device_id;
+
+    $r1IpDupB = new Device();
+    $r1IpDupB->hostname = '10.250.0.12';
+    $r1IpDupB->sysName = 'dup-sysname-peer';
+    $r1IpDupB->status = 1;
+    $r1IpDupB->status_reason = '';
+    $r1IpDupB->disabled = 0;
+    $r1IpDupB->save();
+    $pr1CreatedDeviceIds[] = $r1IpDupB->device_id;
+
+    $r1Pinned = new Device();
+    $r1Pinned->hostname = 'sw-old-pinned-name';
+    $r1Pinned->sysName = 'sw-old-pinned-name';
+    $r1Pinned->status = 1;
+    $r1Pinned->status_reason = '';
+    $r1Pinned->disabled = 0;
+    $r1Pinned->save();
+    $pr1CreatedDeviceIds[] = $r1Pinned->device_id;
+    SettingsStore::setDeviceBinding($r1Pinned->device_id, $r1PinnedUuid);
+
+    $r1P1Id = (int) DB::table('ports')->insertGetId([
+        'device_id' => $r1Local->device_id, 'ifIndex' => 1, 'ifName' => '1/1/1', 'ifDescr' => '1/1/1',
+        'ifType' => 'ethernetCsmacd', 'ifAdminStatus' => 'up', 'ifOperStatus' => 'up', 'ifSpeed' => 1_000_000_000, 'ifMtu' => 1500, 'ifVlan' => 0, 'deleted' => 0,
+    ]);
+    $r1P2Id = (int) DB::table('ports')->insertGetId([
+        'device_id' => $r1Local->device_id, 'ifIndex' => 2, 'ifName' => '1/1/2', 'ifDescr' => '1/1/2',
+        'ifType' => 'ethernetCsmacd', 'ifAdminStatus' => 'up', 'ifOperStatus' => 'up', 'ifSpeed' => 1_000_000_000, 'ifMtu' => 1500, 'ifVlan' => 0, 'deleted' => 0,
+    ]);
+    $r1P3Id = (int) DB::table('ports')->insertGetId([
+        'device_id' => $r1Local->device_id, 'ifIndex' => 3, 'ifName' => '1/1/3', 'ifDescr' => '1/1/3',
+        'ifType' => 'ethernetCsmacd', 'ifAdminStatus' => 'up', 'ifOperStatus' => 'up', 'ifSpeed' => 1_000_000_000, 'ifMtu' => 1500, 'ifVlan' => 0, 'deleted' => 0,
+    ]);
+
+    foreach ([
+        [$r1P1Id, $r1IpUniq->device_id, '10.250.0.10', 'Gi1/0/1'],
+        [$r1P2Id, $r1IpDupA->device_id, '10.250.0.11', 'Gi1/0/1'],
+        [$r1P3Id, $r1Pinned->device_id, 'sw-old-pinned-name', 'Gi1/0/1'],
+    ] as [$lpId, $rdId, $rHost, $rPort]) {
+        $lnk = new Link();
+        $lnk->local_device_id = $r1Local->device_id;
+        $lnk->local_port_id = $lpId;
+        $lnk->remote_device_id = $rdId;
+        $lnk->remote_hostname = $rHost;
+        $lnk->remote_port = $rPort;
+        $lnk->remote_version = '1.0';
+        $lnk->protocol = 'lldp';
+        $lnk->active = 1;
+        $lnk->save();
+    }
+
+    $r1Live = \LibreNMS\Plugins\Nautobot\Services\PortCheckService::loadLibreNmsPortData((int) $r1Local->device_id);
+    $r1Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-r1.test', 'tok', true, 10, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($r1PinnedUuid) {
+        $p = (string) parse_url($req->url(), PHP_URL_PATH);
+        if ($p === '/api/dcim/devices/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => '66660000-0000-4000-8000-000000000600', 'name' => 'sw-r1-local', 'status' => ['name' => 'Active']]]], 200);
+        }
+        if ($p === '/api/dcim/interfaces/') {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                'id' => '66660000-0000-4000-8000-000000000613',
+                'name' => '1/1/3',
+                'enabled' => true,
+                'mtu' => 1500,
+                'connected_endpoint' => ['id' => 'ep-r1', 'name' => 'Gi1/0/1', 'device' => ['id' => $r1PinnedUuid, 'name' => 'nb-renamed-peer']],
+            ]]], 200);
+        }
+
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $r1PortObj = (object) ['port_id' => $r1P3Id, 'device_id' => $r1Local->device_id, 'ifName' => '1/1/3', 'ifDescr' => '1/1/3', 'ifOperStatus' => 'up', 'ifMtu' => 1500];
+    $r1PortRes = (new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($r1Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($r1Client)))->forPort($r1Local, $r1PortObj, true);
+    $r1CablePeerRows = array_values(array_filter($r1PortRes['portReconciliation'] ?? [], static fn (array $r): bool => ($r['attribute'] ?? '') === 'Cable Peer'));
+
+    SettingsStore::clearDeviceBinding($r1Pinned->device_id);
+    DB::table('links')->where('local_device_id', $r1Local->device_id)->delete();
+    DB::table('ports')->where('device_id', $r1Local->device_id)->delete();
+
+    $check(
+        ($r1Live['link_aliases_by_port'][$r1P1Id]['name'] ?? '') === 'sw-uniq-ip-peer'
+        && empty($r1Live['link_aliases_by_port'][$r1P1Id]['explicit'])
+        && ! isset($r1Live['link_aliases_by_port'][$r1P2Id])
+        && ($r1Live['link_aliases_by_port'][$r1P3Id]['uuid'] ?? '') === strtolower($r1PinnedUuid)
+        && ! empty($r1Live['link_aliases_by_port'][$r1P3Id]['explicit'])
+        && count($r1CablePeerRows) === 1
+        && ($r1CablePeerRows[0]['status'] ?? '') === 'match',
+        'pr4d-r1-alias: unique sysName resolves IP peer, duplicate sysName fails closed, and port page honors pinned UUID binding',
+        'aliases='.json_encode($r1Live['link_aliases_by_port'] ?? null).' cablePeer='.json_encode($r1CablePeerRows)
+    );
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();
