@@ -1639,11 +1639,15 @@ final class NautobotDataService
         $cacheKey = self::fleetCacheKey();
         $staleKey = $cacheKey.'.stale';
 
-        if ($ttl > 0 && ! $refresh && class_exists(Cache::class)) {
+        $existingCached = null;
+        if ($ttl > 0 && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
                 if (is_array($cached)) {
-                    return $cached;
+                    $existingCached = $cached;
+                    if (! $refresh) {
+                        return $cached;
+                    }
                 }
             } catch (Throwable) {
             }
@@ -1655,7 +1659,7 @@ final class NautobotDataService
             $this->client->setDeadline($prevDeadline !== null ? min($prevDeadline, $deadline) : $deadline);
         }
         try {
-            $data = $this->loadFleetUncached();
+            $data = $this->loadFleetUncached($enforcePageBudget);
         } finally {
             if ($enforcePageBudget) {
                 $this->client->setDeadline($prevDeadline);
@@ -1677,6 +1681,21 @@ final class NautobotDataService
         }
 
         $isPartial = ! empty($data['partial']);
+        $hasCompleteCached = is_array($existingCached) && ! empty($existingCached['connected']) && empty($existingCached['partial']);
+        if ($isPartial && $hasCompleteCached) {
+            $reasons = is_array($data['partialReasons'] ?? null)
+                ? array_values(array_filter(array_map('strval', $data['partialReasons'])))
+                : [];
+            $detail = $reasons !== []
+                ? implode('; ', $reasons)
+                : (! empty($data['timedOut']) ? 'time limit reached' : 'one or more datasets incomplete');
+            $existingCached['stale'] = true;
+            $existingCached['stale_partial'] = true;
+            $existingCached['stale_reason'] = 'Live refresh incomplete ('.$detail.'); showing previous complete snapshot.';
+
+            return $existingCached;
+        }
+
         if ($ttl > 0 && class_exists(Cache::class)) {
             try {
                 $storeTtl = $isPartial ? min($ttl, 30) : $ttl;
@@ -2820,9 +2839,17 @@ GQL;
             ];
         }
 
-        $complete = empty($dgRes['truncated']) && empty($dgRes['error']);
+        $dgTruncated = ! empty($dgRes['truncated']);
+        $dgState = (string) ($dgRes['state'] ?? 'ok');
+        $complete = ! $dgTruncated && empty($dgRes['error']);
         $groups = [];
-        $firstErr = ! empty($dgRes['error']) ? (string) $dgRes['error'] : null;
+        $firstErr = ! empty($dgRes['error'])
+            ? (string) $dgRes['error']
+            : ($dgTruncated
+                ? ($dgState !== 'ok'
+                    ? 'Dynamic groups list interrupted (HTTP '.((int) ($dgRes['http_status'] ?? 0)).').'
+                    : 'Dynamic groups list reached pagination cap.')
+                : null);
 
         foreach ($dgRes['items'] as $dg) {
             $dgId = (string) ($dg['id'] ?? '');
@@ -8149,7 +8176,7 @@ GQL;
     }
 
     /** @return array<string, mixed> */
-    private function loadFleetUncached(): array
+    private function loadFleetUncached(bool $treatOptionalHttpErrorAsPartial = true): array
     {
         $statusRes = $this->client->get('/api/status/');
         if (! $statusRes['ok']) {
@@ -8198,16 +8225,16 @@ GQL;
 
         $truncatedDatasets = [];
         foreach ([
-            'Devices' => $devicesRes,
-            'Circuits' => $circuitsRes,
-            'Non-Compliant Rules' => $gcNonCompliant,
-            'Hardware EoL Notices' => $hwNotices,
-            'CVEs' => $cvesRes,
-            'Circuit Maintenances' => $maintenances,
-            'Circuit Impacts' => $circuitImpacts,
-        ] as $dsLabel => $dsRes) {
-            if (! empty($dsRes['truncated'])) {
-                $truncatedDatasets[] = $dsLabel.' ('.count($dsRes['items']).' / '.($dsRes['count'] ?? count($dsRes['items'])).')';
+            'Devices' => [$devicesRes, $devicesRes],
+            'Circuits' => [$circuitsRes, $circuitsRes],
+            'Non-Compliant Rules' => [$gcAll, $gcNonCompliant],
+            'Hardware EoL Notices' => [$hwNotices, $hwNotices],
+            'CVEs' => [$cvesRes, $cvesRes],
+            'Circuit Maintenances' => [$maintenances, $maintenances],
+            'Circuit Impacts' => [$circuitImpacts, $circuitImpacts],
+        ] as $dsLabel => [$dsMeta, $dsCountSrc]) {
+            if (! empty($dsMeta['truncated']) && ($dsMeta['state'] ?? 'ok') === 'ok' && empty($dsMeta['error'])) {
+                $truncatedDatasets[] = $dsLabel.' ('.count($dsCountSrc['items']).' / '.($dsCountSrc['count'] ?? count($dsCountSrc['items'])).')';
             }
         }
 
@@ -8369,7 +8396,8 @@ GQL;
         ]);
 
         $termsFailed = false;
-        $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl(), $circuitImpacts['items'], $termsFailed);
+        $termsMeta = null;
+        $circuitHealth = $this->buildFleetCircuitHealth($circuitsRes['items'], $maintenances['items'], $lnmsDevices, $this->client->baseUrl(), $circuitImpacts['items'], $termsFailed, $termsMeta);
         $resilienceAudit = self::buildFleetResilienceAudit($circuitHealth, $lnmsDevices);
         $validatedSwRes = $this->client->listAll('/api/plugins/nautobot-device-lifecycle-mgmt/validated-software/', array_merge(['depth' => 1, 'limit' => 250], $m2m), 10, 2500);
         $firmwareCampaign = self::buildFirmwareCampaign(
@@ -8439,27 +8467,74 @@ GQL;
         );
         $cveExposure = $cveExposureMeta['findings'];
 
+        $isTimeLimitError = static function (array $dsRes): bool {
+            $err = strtolower((string) ($dsRes['error'] ?? ''));
+
+            return str_contains($err, 'time limit exceeded')
+                || str_contains($err, 'curl error 28')
+                || str_contains($err, 'operation timed out')
+                || str_contains($err, 'connection timed out')
+                || str_contains($err, 'timed out after');
+        };
+        $isOptionalPermanentHttpError = static function (array $dsRes): bool {
+            if (! empty($dsRes['truncated'])) {
+                return false;
+            }
+            if (($dsRes['state'] ?? 'ok') !== 'failed') {
+                return false;
+            }
+            $status = (int) ($dsRes['http_status'] ?? 0);
+
+            return $status >= 400 && $status < 600 && ! NautobotClient::isRetryableStatus($status);
+        };
+        $isInterruptedOrFailed = static function (array $dsRes): bool {
+            return ($dsRes['state'] ?? 'ok') === 'failed'
+                || (! empty($dsRes['truncated']) && (($dsRes['state'] ?? 'ok') !== 'ok' || ! empty($dsRes['error'])));
+        };
+
         $remainingBudget = $this->client->remainingBudgetSeconds();
-        $partial = ($remainingBudget !== null && $remainingBudget <= 0.1) || $termsFailed;
-        if (! $partial) {
-            // Only interrupted pagination (error !== null) or failed requests mark a load partial;
-            // fixed pagination caps (truncated=true, error=null, state='ok') remain cacheable and stay in truncatedDatasets.
-            foreach ([
-                $devicesRes,
-                $circuitsRes,
-                $gcAll,
-                $hwNotices,
-                $cvesRes,
-                $maintenances,
-                $circuitImpacts,
-                $locRes,
-                $caRes,
-                $validatedSwRes,
-            ] as $dsRes) {
-                if (($dsRes['state'] ?? 'ok') === 'failed' || (! empty($dsRes['truncated']) && ! empty($dsRes['error']))) {
-                    $partial = true;
-                    break;
-                }
+        $timedOut = $remainingBudget !== null && $remainingBudget <= 0.1;
+        $partial = $timedOut;
+        $partialDatasets = [];
+        $partialReasons = [];
+        $fleetChecks = [
+            'Devices' => $devicesRes,
+            'Circuits' => $circuitsRes,
+            'Golden Config' => $gcAll,
+            'Hardware EoL Notices' => $hwNotices,
+            'CVEs' => $cvesRes,
+            'Circuit Maintenances' => $maintenances,
+            'Circuit Impacts' => $circuitImpacts,
+            'Locations' => $locRes,
+            'Contact Associations' => $caRes,
+            'Validated Software' => $validatedSwRes,
+        ];
+        if (is_array($termsMeta)) {
+            $fleetChecks['Circuit Terminations'] = $termsMeta;
+        }
+        // Only interrupted pagination (non-ok state or error) or failed requests mark a load partial;
+        // fixed pagination caps (truncated=true, error=null, state='ok') remain cacheable and stay in truncatedDatasets.
+        // First-page 404 (not_installed) and 401/403 (no_permission) are never partial.
+        // On uncapped CLI runs, permanent first-page HTTP 400/5xx on optional endpoints do not pin the cache at 30s.
+        foreach ($fleetChecks as $dsLabel => $dsRes) {
+            if (! $isInterruptedOrFailed($dsRes)) {
+                continue;
+            }
+            $dsTimedOut = $isTimeLimitError($dsRes);
+            if ($dsTimedOut) {
+                $timedOut = true;
+            }
+            $reason = $dsTimedOut
+                ? 'time limit reached'
+                : (! empty($dsRes['error'])
+                    ? trim((string) $dsRes['error'])
+                    : ((($dsRes['state'] ?? 'ok') === 'not_installed')
+                        ? 'interrupted (HTTP '.((int) ($dsRes['http_status'] ?? 404)).')'
+                        : 'incomplete'));
+            $partialDatasets[] = $dsLabel;
+            $partialReasons[] = $dsLabel.': '.$reason;
+            if ($treatOptionalHttpErrorAsPartial || ! $isOptionalPermanentHttpError($dsRes)) {
+                $partial = true;
             }
         }
 
@@ -8467,6 +8542,9 @@ GQL;
             'configured' => true,
             'connected' => true,
             'partial' => $partial,
+            'timedOut' => $timedOut,
+            'partialDatasets' => $partialDatasets,
+            'partialReasons' => $partialReasons,
             'error' => null,
             'baseUrl' => $this->client->baseUrl(),
             'version' => $nbVersion,
@@ -8533,9 +8611,10 @@ GQL;
      * @param list<array<string, mixed>> $maintenances
      * @param list<object>               $lnmsDevices
      * @param list<array<string, mixed>> $circuitImpacts
+     * @param array<string, mixed>|null $termsMeta
      * @return list<array<string, mixed>>
      */
-    private function buildFleetCircuitHealth(array $circuits, array $maintenances, array $lnmsDevices, string $baseUrl, array $circuitImpacts = [], bool &$termsFailed = false): array
+    private function buildFleetCircuitHealth(array $circuits, array $maintenances, array $lnmsDevices, string $baseUrl, array $circuitImpacts = [], bool &$termsFailed = false, ?array &$termsMeta = null): array
     {
         if ($circuits === []) {
             return [];
@@ -8544,8 +8623,15 @@ GQL;
         // Map circuit_id -> termination location & peer device/port from Nautobot circuit-terminations.
         $termsByCircuit = [];
         $tRes = $this->client->listAll('/api/circuits/circuit-terminations/', ['depth' => 1, 'limit' => 250], 10, 2500);
+        $termsMeta = [
+            'available' => (bool) ($tRes['available'] ?? false),
+            'truncated' => ! empty($tRes['truncated']),
+            'state' => (string) ($tRes['state'] ?? 'ok'),
+            'error' => $tRes['error'] ?? null,
+            'http_status' => (int) ($tRes['http_status'] ?? 0),
+        ];
         if ($tRes['available']) {
-            if (($tRes['state'] ?? 'ok') === 'failed' || (! empty($tRes['truncated']) && ! empty($tRes['error']))) {
+            if (($tRes['state'] ?? 'ok') === 'failed' || (! empty($tRes['truncated']) && (($tRes['state'] ?? 'ok') !== 'ok' || ! empty($tRes['error'])))) {
                 $termsFailed = true;
             }
             foreach ($tRes['items'] as $t) {
