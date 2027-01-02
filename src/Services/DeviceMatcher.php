@@ -520,9 +520,14 @@ final class DeviceMatcher
     }
 
     /** @return array<string, string> */
-    private static function summarizeCandidate(array $raw, string $baseUrl): array
+    public static function summarizeCandidate(array $raw, string $baseUrl): array
     {
         $id = (string) ($raw['id'] ?? '');
+        $trimmedBase = rtrim(trim($baseUrl), '/');
+        $scheme = strtolower((string) parse_url($trimmedBase, PHP_URL_SCHEME));
+        $safeBase = ($trimmedBase !== '' && in_array($scheme, ['http', 'https'], true) && ! empty(parse_url($trimmedBase, PHP_URL_HOST)))
+            ? $trimmedBase
+            : '';
 
         return [
             'id' => $id,
@@ -533,7 +538,7 @@ final class DeviceMatcher
             'serial' => (string) ($raw['serial'] ?? ''),
             'role' => (string) ($raw['role']['name'] ?? ''),
             'status' => (string) ($raw['status']['name'] ?? $raw['status']['label'] ?? ''),
-            'url' => $baseUrl !== '' && $id !== '' ? $baseUrl.'/dcim/devices/'.$id.'/' : '',
+            'url' => $safeBase !== '' && $id !== '' ? $safeBase.'/dcim/devices/'.rawurlencode($id).'/' : '',
         ];
     }
 

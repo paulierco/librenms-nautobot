@@ -858,7 +858,7 @@
                                                     data-location="{{ $sd['location'] ?? '' }}"
                                                     data-poll="{{ $sd['last_polled_bucket'] ?? '' }}"
                                                     data-issue="missing_in_nautobot">
-                                                    <td><a href="{{ url('/device/device='.$sd['device_id'].'/') }}"><strong>{{ $sd['hostname'] }}</strong></a></td>
+                                                    <td><a href="{{ url('/device/device='.$sd['device_id'].'/tab=nautobot/') }}"><strong>{{ $sd['hostname'] }}</strong></a></td>
                                                     <td><code>{{ $sd['os'] ?: '—' }}</code></td>
                                                     <td><code>{{ $sd['serial'] ?: '—' }}</code></td>
                                                 </tr>

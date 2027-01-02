@@ -1742,6 +1742,14 @@ final class NautobotDataService
             ];
         }
         if ($match['device'] === null) {
+            $isPlainNotFound = empty($match['ambiguous'])
+                && empty($match['broken_binding'])
+                && (($match['error_type'] ?? 'not_found') === 'not_found');
+            $candidates = is_array($match['candidates'] ?? null) ? $match['candidates'] : [];
+            if ($isPlainNotFound) {
+                $candidates = $this->findUnmatchedCandidates($lnmsDevice, 10);
+            }
+
             return [
                 'configured' => true,
                 'found' => false,
@@ -1749,7 +1757,7 @@ final class NautobotDataService
                 'broken_binding' => ! empty($match['broken_binding']),
                 'broken_uuid' => $match['broken_uuid'] ?? null,
                 'binding_state' => (string) ($match['binding_state'] ?? 'missing_binding'),
-                'candidates' => $match['candidates'] ?? [],
+                'candidates' => $candidates,
                 'confidence' => $match['confidence'] ?? 'none',
                 'confidence_reason' => $match['confidence_reason'] ?? '',
                 'write_safe' => false,
@@ -3433,6 +3441,205 @@ GQL;
     }
 
     /**
+     * Validate that a URL uses an explicit http or https scheme and has a host.
+     */
+    public static function isSafeHttpUrl(string $url): bool
+    {
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            return false;
+        }
+        $parts = parse_url($trimmed);
+        if (! is_array($parts)) {
+            return false;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+
+        return in_array($scheme, ['http', 'https'], true) && ! empty($parts['host']);
+    }
+
+    /**
+     * Detect whether a LibreNMS device appears to be a multi-member stack / virtual chassis.
+     *
+     * @param iterable<mixed> $entPhysicalRows
+     * @return array{suspected:bool,reasons:list<string>}
+     */
+    public static function detectSuspectedStack(object $lnmsDevice, iterable $entPhysicalRows = []): array
+    {
+        $reasons = [];
+        $parsed = self::parseStackMemberSerialRows($entPhysicalRows);
+        $serialCount = count($parsed['serials']);
+        if ($serialCount > 1) {
+            $reasons[] = "{$serialCount} distinct chassis/stack member serials detected in LibreNMS entPhysical.";
+        }
+
+        $fields = trim(implode(' ', [
+            (string) ($lnmsDevice->hostname ?? ''),
+            (string) ($lnmsDevice->sysName ?? ''),
+            (string) ($lnmsDevice->hardware ?? ''),
+            (string) ($lnmsDevice->sysDescr ?? ''),
+        ]));
+        if ($fields !== '' && preg_match('/\b(?:stack|vsf|vsx|virtual[\s_-]?chassis)\b/i', $fields) === 1) {
+            $reasons[] = 'Device naming or hardware metadata indicates a stack or virtual chassis.';
+        }
+
+        return [
+            'suspected' => $reasons !== [],
+            'reasons' => $reasons,
+        ];
+    }
+
+    /**
+     * Read-only lookup of possible existing Nautobot devices for an unmatched LibreNMS device
+     * (by serial, sysName/hostname/short names, and IP address on primary or non-primary interfaces).
+     * De-duplicated by Nautobot device UUID and capped safely.
+     *
+     * @return list<array<string, string>>
+     */
+    public function findUnmatchedCandidates(object $lnmsDevice, int $limit = 10): array
+    {
+        $limit = max(1, min(25, $limit));
+        $baseUrl = rtrim($this->client->baseUrl(), '/');
+        $safeBase = self::isSafeHttpUrl($baseUrl) ? $baseUrl : '';
+        $serial = trim((string) ($lnmsDevice->serial ?? ''));
+        $hostname = trim((string) ($lnmsDevice->hostname ?? ''));
+        $sysName = trim((string) ($lnmsDevice->sysName ?? ''));
+        $ip = DeviceMatcher::extractIp($lnmsDevice) ?? '';
+
+        $seen = [];
+        $out = [];
+        $add = static function (array $raw, string $reason) use (&$seen, &$out, $safeBase, $limit): void {
+            if (count($out) >= $limit) {
+                return;
+            }
+            $id = trim((string) ($raw['id'] ?? ''));
+            if ($id === '' || isset($seen[$id])) {
+                return;
+            }
+            $seen[$id] = true;
+            $cand = DeviceMatcher::summarizeCandidate($raw, $safeBase);
+            $cand['match_reason'] = $reason;
+            $out[] = $cand;
+        };
+
+        // 1. Exact serial match (strongest physical identifier).
+        if ($serial !== '') {
+            $serRes = $this->client->listEndpoint('/api/dcim/devices/', ['serial' => $serial, 'depth' => 1, 'limit' => 5]);
+            if (! empty($serRes['available'])) {
+                foreach ($serRes['items'] as $item) {
+                    if (is_array($item)) {
+                        $add($item, 'serial');
+                    }
+                }
+            }
+        }
+
+        // 2. Name / short-name / search candidates (non-IP terms only).
+        $nameTerms = [];
+        foreach ([$sysName, $hostname] as $rawTerm) {
+            if ($rawTerm === '' || filter_var($rawTerm, FILTER_VALIDATE_IP) !== false) {
+                continue;
+            }
+            $nameTerms[strtolower($rawTerm)] = $rawTerm;
+            if (str_contains($rawTerm, '.')) {
+                $short = trim(explode('.', $rawTerm, 2)[0]);
+                if ($short !== '') {
+                    $nameTerms[strtolower($short)] = $short;
+                }
+            }
+        }
+        foreach ($nameTerms as $term) {
+            if (count($out) >= $limit) {
+                break;
+            }
+            $exactRes = $this->client->listEndpoint('/api/dcim/devices/', ['name' => $term, 'depth' => 1, 'limit' => 5]);
+            if (! empty($exactRes['available'])) {
+                foreach ($exactRes['items'] as $item) {
+                    if (is_array($item)) {
+                        $add($item, 'name');
+                    }
+                }
+            }
+            if (count($out) < $limit && strlen($term) >= 3) {
+                $qRes = $this->client->listEndpoint('/api/dcim/devices/', ['q' => $term, 'depth' => 1, 'limit' => 5]);
+                if (! empty($qRes['available'])) {
+                    foreach ($qRes['items'] as $item) {
+                        if (is_array($item)) {
+                            $add($item, 'name search');
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. IP address lookup (primary or non-primary interface IP).
+        if ($ip !== '' && count($out) < $limit) {
+            $canonIp = DeviceMatcher::canonicalizeIp($ip);
+            if ($canonIp !== '') {
+                $adapter = $this->client->adapter();
+                $spec = $adapter->ipLookupSpec($canonIp);
+                if ($adapter->majorVersion() === 2) {
+                    $devRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], ['depth' => 1, 'limit' => 10]));
+                    if (! empty($devRes['available'])) {
+                        foreach ($devRes['items'] as $item) {
+                            if (is_array($item)) {
+                                $add($item, 'IP address');
+                            }
+                        }
+                    }
+                } else {
+                    $ipRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], ['depth' => 1, 'limit' => 10]));
+                    if (! empty($ipRes['available'])) {
+                        foreach ($ipRes['items'] as $ipObj) {
+                            if (count($out) >= $limit || ! is_array($ipObj)) {
+                                break;
+                            }
+                            $objAddr = DeviceMatcher::canonicalizeIp((string) ($ipObj['address'] ?? ''));
+                            if ($objAddr !== '' && $objAddr !== $canonIp) {
+                                continue;
+                            }
+                            if (is_array($ipObj['assigned_object']['device'] ?? null)) {
+                                $add($ipObj['assigned_object']['device'], 'interface IP');
+                            }
+                            if (is_array($ipObj['interfaces'] ?? null)) {
+                                foreach ($ipObj['interfaces'] as $embIf) {
+                                    if (is_array($embIf['device'] ?? null)) {
+                                        $add($embIf['device'], 'interface IP');
+                                    }
+                                }
+                            }
+                            $ipId = trim((string) ($ipObj['id'] ?? ''));
+                            if ($ipId === '') {
+                                continue;
+                            }
+                            $devRes = $this->client->listEndpoint('/api/dcim/devices/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                            if (! empty($devRes['available'])) {
+                                foreach ($devRes['items'] as $dev) {
+                                    if (is_array($dev)) {
+                                        $add($dev, 'IP address');
+                                    }
+                                }
+                            }
+                            if (count($out) < $limit) {
+                                $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 10]);
+                                if (! empty($ifRes['available'])) {
+                                    foreach ($ifRes['items'] as $ifObj) {
+                                        if (is_array($ifObj['device'] ?? null)) {
+                                            $add($ifObj['device'], 'interface IP');
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Build a Nautobot Device creation proposal from an undocumented LibreNMS device,
      * including prerequisite checks (Manufacturer, Device Type, Platform, Location) and live ports/neighbors count.
      *
@@ -3442,6 +3649,17 @@ GQL;
     {
         $deviceId = (int) ($lnmsDevice->device_id ?? 0);
         $hostname = trim((string) ($lnmsDevice->hostname ?? ''));
+        $sysName = trim((string) ($lnmsDevice->sysName ?? ''));
+        $hostnameIsIp = $hostname !== '' && filter_var($hostname, FILTER_VALIDATE_IP) !== false;
+        $sysNameIsNonIp = $sysName !== '' && filter_var($sysName, FILTER_VALIDATE_IP) === false;
+        if (($hostnameIsIp && $sysNameIsNonIp) || ($hostname === '' && $sysName !== '')) {
+            $proposedName = $sysName;
+            $nameSource = 'sysName';
+        } else {
+            $proposedName = $hostname;
+            $nameSource = 'hostname';
+        }
+        $nameIsIp = $proposedName !== '' && filter_var($proposedName, FILTER_VALIDATE_IP) !== false;
         $hardware = trim((string) ($lnmsDevice->hardware ?? ''));
         $os = trim((string) ($lnmsDevice->os ?? ''));
         $serial = trim((string) ($lnmsDevice->serial ?? ''));
@@ -3451,7 +3669,8 @@ GQL;
         if (isset($lnmsDevice->location)) {
             $locName = is_object($lnmsDevice->location) ? trim((string) ($lnmsDevice->location->location ?? '')) : trim((string) $lnmsDevice->location);
         }
-        $inferredRole = self::inferDeviceRole($hostname, $os, $hardware);
+        $inferredRole = self::inferDeviceRole($proposedName !== '' ? $proposedName : $hostname, $os, $hardware);
+        $stackCheck = self::detectSuspectedStack($lnmsDevice, self::loadLibreNmsStackRows($deviceId));
 
         $portsCount = 0;
         $neighborsCount = 0;
@@ -3479,6 +3698,7 @@ GQL;
         $deviceTypes = [];
         $matchedDtId = '';
         $matchedMfg = '';
+        $dtMatchType = 'none';
         foreach ($dtRes['items'] as $dt) {
             $id = (string) ($dt['id'] ?? '');
             $model = trim((string) ($dt['model'] ?? $dt['display'] ?? ''));
@@ -3487,14 +3707,22 @@ GQL;
                 continue;
             }
             $deviceTypes[] = ['id' => $id, 'label' => trim($mfg !== '' ? $mfg.' — '.$model : $model), 'model' => $model, 'manufacturer' => $mfg];
-            if ($matchedDtId === '' && $hardware !== '' && (strcasecmp($model, $hardware) === 0 || str_contains(strtolower($hardware), strtolower($model)) || str_contains(strtolower($model), strtolower($hardware)))) {
-                $matchedDtId = $id;
-                $matchedMfg = $mfg;
+            if ($hardware !== '') {
+                if (strcasecmp($model, $hardware) === 0 && $dtMatchType !== 'exact') {
+                    $matchedDtId = $id;
+                    $matchedMfg = $mfg;
+                    $dtMatchType = 'exact';
+                } elseif ($matchedDtId === '' && (str_contains(strtolower($hardware), strtolower($model)) || str_contains(strtolower($model), strtolower($hardware)))) {
+                    $matchedDtId = $id;
+                    $matchedMfg = $mfg;
+                    $dtMatchType = 'guess';
+                }
             }
         }
 
         $platforms = [];
         $matchedPlatId = '';
+        $platMatchType = 'none';
         foreach ($platRes['items'] as $pl) {
             $id = (string) ($pl['id'] ?? '');
             $name = trim((string) ($pl['name'] ?? ''));
@@ -3502,8 +3730,14 @@ GQL;
                 continue;
             }
             $platforms[] = ['id' => $id, 'name' => $name];
-            if ($matchedPlatId === '' && $os !== '' && (strcasecmp($name, $os) === 0 || str_contains(strtolower($name), strtolower($os)))) {
-                $matchedPlatId = $id;
+            if ($os !== '') {
+                if (strcasecmp($name, $os) === 0 && $platMatchType !== 'exact') {
+                    $matchedPlatId = $id;
+                    $platMatchType = 'exact';
+                } elseif ($matchedPlatId === '' && str_contains(strtolower($name), strtolower($os))) {
+                    $matchedPlatId = $id;
+                    $platMatchType = 'guess';
+                }
             }
         }
 
@@ -3516,13 +3750,14 @@ GQL;
                 continue;
             }
             $roles[] = ['id' => $id, 'name' => $name];
-            if ($matchedRoleId === '' && strcasecmp($name, $inferredRole) === 0) {
+            if ($inferredRole !== '' && $matchedRoleId === '' && strcasecmp($name, $inferredRole) === 0) {
                 $matchedRoleId = $id;
             }
         }
 
         $locations = [];
         $matchedLocId = '';
+        $locMatchType = 'none';
         foreach ($locRes['items'] as $lc) {
             $id = (string) ($lc['id'] ?? '');
             $name = trim((string) ($lc['display'] ?? $lc['name'] ?? ''));
@@ -3530,8 +3765,14 @@ GQL;
                 continue;
             }
             $locations[] = ['id' => $id, 'name' => $name];
-            if ($matchedLocId === '' && $locName !== '' && (strcasecmp($name, $locName) === 0 || str_contains(strtolower($locName), strtolower($name)))) {
-                $matchedLocId = $id;
+            if ($locName !== '') {
+                if (strcasecmp($name, $locName) === 0 && $locMatchType !== 'exact') {
+                    $matchedLocId = $id;
+                    $locMatchType = 'exact';
+                } elseif ($matchedLocId === '' && str_contains(strtolower($locName), strtolower($name))) {
+                    $matchedLocId = $id;
+                    $locMatchType = 'guess';
+                }
             }
         }
 
@@ -3548,7 +3789,11 @@ GQL;
         return [
             'ok' => true,
             'proposal' => [
-                'name' => $hostname,
+                'name' => $proposedName,
+                'name_source' => $nameSource,
+                'name_is_ip' => $nameIsIp,
+                'suspected_stack' => $stackCheck['suspected'],
+                'stack_reasons' => $stackCheck['reasons'],
                 'hardware' => $hardware,
                 'os' => $os,
                 'serial' => $serial,
@@ -3565,10 +3810,13 @@ GQL;
             ],
             'prereqs' => [
                 'device_type_exists' => $matchedDtId !== '',
+                'device_type_match' => $dtMatchType,
                 'manufacturer_exists' => $matchedMfg !== '',
                 'manufacturer_name' => $matchedMfg,
                 'platform_exists' => $matchedPlatId !== '',
+                'platform_match' => $platMatchType,
                 'location_exists' => $matchedLocId !== '',
+                'location_match' => $locMatchType,
             ],
             'options' => [
                 'device_types' => $deviceTypes,
@@ -3580,7 +3828,7 @@ GQL;
         ];
     }
 
-    /** Infer a Nautobot Device Role from hostname, OS, or hardware naming conventions. */
+    /** Infer a Nautobot Device Role from hostname, OS, or hardware naming conventions (blank if unknown). */
     public static function inferDeviceRole(string $hostname, string $os = '', string $hardware = ''): string
     {
         $hay = strtolower(trim($hostname.' '.$os.' '.$hardware));
@@ -3603,7 +3851,7 @@ GQL;
             return 'Server';
         }
 
-        return 'Switch';
+        return '';
     }
 
     /**
@@ -3611,7 +3859,7 @@ GQL;
      * and persist the LibreNMS device_id -> Nautobot UUID binding.
      *
      * @param array<string, mixed> $input
-     * @return array{ok:bool,device_id?:string,message:string}
+     * @return array<string, mixed>
      */
     public function createNautobotDeviceFromProposal(object $lnmsDevice, array $input): array
     {
@@ -3620,17 +3868,24 @@ GQL;
         $role = trim((string) ($input['role'] ?? ''));
         $location = trim((string) ($input['location'] ?? ''));
         $status = trim((string) ($input['status'] ?? 'Active')) ?: 'Active';
+        $serial = isset($input['serial']) ? trim((string) $input['serial']) : '';
 
         if ($name === '' || $deviceType === '' || $role === '' || $location === '') {
             return ['ok' => false, 'message' => 'Name, Device Type, Role, and Location are required to create a Nautobot device.'];
         }
 
-        // Refuse to create a duplicate when an Active device with the same name & location already exists
-        // or when the duplicate check itself fails.
+        if (filter_var($name, FILTER_VALIDATE_IP) !== false && empty($input['confirm_ip_name'])) {
+            return [
+                'ok' => false,
+                'message' => "Refusing to create a device named purely as an IP address ({$name}). Enter a real device name or explicitly confirm using an IP address.",
+            ];
+        }
+
+        $baseUrl = $this->client->baseUrl();
+
+        // 1. Refuse duplicates by exact name across ANY location & ANY status (fail closed on API error).
         $dupCheck = $this->client->listEndpoint('/api/dcim/devices/', [
             'name' => $name,
-            'location' => $location,
-            'status' => 'Active',
             'limit' => 5,
         ]);
         if (empty($dupCheck['available'])) {
@@ -3640,11 +3895,71 @@ GQL;
             ];
         }
         if (count($dupCheck['items']) > 0) {
+            $existing = self::formatExistingDevice($dupCheck['items'][0], $baseUrl);
+
             return [
                 'ok' => false,
                 'conflict' => true,
-                'message' => "An active device named {$name} at location {$location} already exists in Nautobot.",
+                'existing_device' => $existing,
+                'message' => "A device named {$existing['name']} already exists in Nautobot (across all locations and statuses).",
             ];
+        }
+
+        // 2. Case-insensitive name duplicate check via Nautobot `q` filter (fail closed on API error).
+        $dupCiCheck = $this->client->listEndpoint('/api/dcim/devices/', [
+            'q' => $name,
+            'limit' => 25,
+        ]);
+        if (empty($dupCiCheck['available'])) {
+            return [
+                'ok' => false,
+                'message' => 'Could not check for duplicate devices in Nautobot: '.($dupCiCheck['error'] ?? 'API unavailable').'. Nothing was created.',
+            ];
+        }
+        foreach ($dupCiCheck['items'] as $ciItem) {
+            if (is_array($ciItem) && strcasecmp(trim((string) ($ciItem['name'] ?? '')), $name) === 0) {
+                $existing = self::formatExistingDevice($ciItem, $baseUrl);
+
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'existing_device' => $existing,
+                    'message' => "A device named {$existing['name']} already exists in Nautobot (case-insensitive match across all locations and statuses).",
+                ];
+            }
+        }
+
+        // 3. Serial duplicate check across ANY location & ANY status (fail closed on API error).
+        if ($serial !== '') {
+            $serCheck = $this->client->listEndpoint('/api/dcim/devices/', [
+                'serial' => $serial,
+                'limit' => 5,
+            ]);
+            if (empty($serCheck['available'])) {
+                return [
+                    'ok' => false,
+                    'message' => 'Could not check for duplicate serial in Nautobot: '.($serCheck['error'] ?? 'API unavailable').'. Nothing was created.',
+                ];
+            }
+            if (count($serCheck['items']) > 0) {
+                $existing = self::formatExistingDevice($serCheck['items'][0], $baseUrl);
+
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'existing_device' => $existing,
+                    'message' => "A device with serial {$serial} already exists in Nautobot ({$existing['name']}).",
+                ];
+            }
+        }
+
+        // 4. Management IP duplicate check on any Nautobot device/interface (fail closed on API error).
+        $mgmtIp = DeviceMatcher::extractIp($lnmsDevice) ?? '';
+        if ($mgmtIp !== '') {
+            $ipDup = $this->checkDuplicateDeviceIp($mgmtIp, $baseUrl);
+            if ($ipDup !== null) {
+                return $ipDup;
+            }
         }
 
         $payload = [
@@ -3663,8 +3978,8 @@ GQL;
                 $payload['position'] = (int) $input['position'];
             }
         }
-        if (isset($input['serial']) && trim((string) $input['serial']) !== '') {
-            $payload['serial'] = trim((string) $input['serial']);
+        if ($serial !== '') {
+            $payload['serial'] = $serial;
         }
         if (isset($input['comments']) && trim((string) $input['comments']) !== '') {
             $payload['comments'] = trim((string) $input['comments']);
@@ -4397,10 +4712,145 @@ GQL;
     }
 
     /**
+     * Format an existing Nautobot device summary with a validated http/https URL.
+     *
+     * @param array<string, mixed> $raw
+     * @return array{id:string,name:string,url:string}
+     */
+    private static function formatExistingDevice(array $raw, string $baseUrl): array
+    {
+        $id = trim((string) ($raw['id'] ?? ''));
+        $name = trim((string) ($raw['name'] ?? ($id !== '' ? $id : 'unknown')));
+        $trimmedBase = rtrim(trim($baseUrl), '/');
+        $url = ($id !== '' && self::isSafeHttpUrl($trimmedBase)) ? $trimmedBase.'/dcim/devices/'.rawurlencode($id).'/' : '';
+
+        return ['id' => $id, 'name' => $name, 'url' => $url];
+    }
+
+    /**
+     * Fail-closed duplicate check for a management IP on any Nautobot device or interface.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function checkDuplicateDeviceIp(string $mgmtIp, string $baseUrl): ?array
+    {
+        $canonIp = DeviceMatcher::canonicalizeIp($mgmtIp);
+        if ($canonIp === '') {
+            return null;
+        }
+        $adapter = $this->client->adapter();
+        $spec = $adapter->ipLookupSpec($canonIp);
+        if ($adapter->majorVersion() === 2) {
+            $devRes = $this->client->listEndpoint($spec['endpoint'], $spec['query']);
+            if (empty($devRes['available'])) {
+                return [
+                    'ok' => false,
+                    'message' => 'Could not check for duplicate management IP in Nautobot: '.($devRes['error'] ?? 'API unavailable').'. Nothing was created.',
+                ];
+            }
+            if (count($devRes['items']) > 0) {
+                $existing = self::formatExistingDevice($devRes['items'][0], $baseUrl);
+
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'existing_device' => $existing,
+                    'message' => "A device using management IP {$canonIp} already exists in Nautobot ({$existing['name']}).",
+                ];
+            }
+
+            return null;
+        }
+
+        $ipRes = $this->client->listEndpoint($spec['endpoint'], array_merge($spec['query'], ['depth' => 1, 'limit' => 10]));
+        if (empty($ipRes['available'])) {
+            return [
+                'ok' => false,
+                'message' => 'Could not check for duplicate management IP in Nautobot: '.($ipRes['error'] ?? 'API unavailable').'. Nothing was created.',
+            ];
+        }
+        foreach ($ipRes['items'] as $ipObj) {
+            if (! is_array($ipObj)) {
+                continue;
+            }
+            $objAddr = DeviceMatcher::canonicalizeIp((string) ($ipObj['address'] ?? ''));
+            if ($objAddr !== '' && $objAddr !== $canonIp) {
+                continue;
+            }
+            if (is_array($ipObj['assigned_object']['device'] ?? null) && (! empty($ipObj['assigned_object']['device']['id']) || ! empty($ipObj['assigned_object']['device']['name']))) {
+                $existing = self::formatExistingDevice($ipObj['assigned_object']['device'], $baseUrl);
+
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'existing_device' => $existing,
+                    'message' => "A device with IP {$canonIp} already exists in Nautobot ({$existing['name']}).",
+                ];
+            }
+            if (is_array($ipObj['interfaces'] ?? null)) {
+                foreach ($ipObj['interfaces'] as $embIf) {
+                    if (is_array($embIf['device'] ?? null) && (! empty($embIf['device']['id']) || ! empty($embIf['device']['name']))) {
+                        $existing = self::formatExistingDevice($embIf['device'], $baseUrl);
+
+                        return [
+                            'ok' => false,
+                            'conflict' => true,
+                            'existing_device' => $existing,
+                            'message' => "A device with IP {$canonIp} already exists in Nautobot ({$existing['name']}).",
+                        ];
+                    }
+                }
+            }
+            $ipId = trim((string) ($ipObj['id'] ?? ''));
+            if ($ipId === '') {
+                continue;
+            }
+            $devRes = $this->client->listEndpoint('/api/dcim/devices/', ['ip_addresses' => $ipId, 'limit' => 5]);
+            if (empty($devRes['available'])) {
+                return [
+                    'ok' => false,
+                    'message' => 'Could not check for duplicate management IP in Nautobot: '.($devRes['error'] ?? 'API unavailable').'. Nothing was created.',
+                ];
+            }
+            if (count($devRes['items']) > 0) {
+                $existing = self::formatExistingDevice($devRes['items'][0], $baseUrl);
+
+                return [
+                    'ok' => false,
+                    'conflict' => true,
+                    'existing_device' => $existing,
+                    'message' => "A device with IP {$canonIp} already exists in Nautobot ({$existing['name']}).",
+                ];
+            }
+            $ifRes = $this->client->listEndpoint('/api/dcim/interfaces/', ['ip_addresses' => $ipId, 'depth' => 1, 'limit' => 5]);
+            if (empty($ifRes['available'])) {
+                return [
+                    'ok' => false,
+                    'message' => 'Could not check for duplicate management IP in Nautobot: '.($ifRes['error'] ?? 'API unavailable').'. Nothing was created.',
+                ];
+            }
+            foreach ($ifRes['items'] as $ifObj) {
+                if (is_array($ifObj['device'] ?? null) && (! empty($ifObj['device']['id']) || ! empty($ifObj['device']['name']))) {
+                    $existing = self::formatExistingDevice($ifObj['device'], $baseUrl);
+
+                    return [
+                        'ok' => false,
+                        'conflict' => true,
+                        'existing_device' => $existing,
+                        'message' => "An interface with IP {$canonIp} already exists on {$existing['name']} in Nautobot.",
+                    ];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * 1-click create a Nautobot Cable from an undocumented LibreNMS LLDP/CDP neighbor.
      * Defaults to 'Planned' (observed/unvalidated until physical patch path is verified).
      *
-     * @return array{ok:bool,message:string}
+     * @return array<string, mixed>
      */
     public function createCableFromLldp(
         object $lnmsDevice,
@@ -4446,6 +4896,7 @@ GQL;
         }
 
         $remoteIsIp = filter_var($remoteDeviceName, FILTER_VALIDATE_IP) !== false;
+        $resolvedRemoteLnms = null;
         $remoteStub = (object) [
             'hostname' => $remoteDeviceName,
             'sysName' => $remoteDeviceName,
@@ -4459,12 +4910,43 @@ GQL;
             }
             if ($peerLookup['device'] !== null) {
                 $remoteStub = $peerLookup['device'];
+                $resolvedRemoteLnms = $peerLookup['device'];
             }
         }
         $remoteMatch = $this->matcher->find($remoteStub);
         $remoteLabel = trim((string) ($remoteMatch['device']['name'] ?? $remoteDeviceName));
         if ($remoteMatch['device'] === null) {
-            return ['ok' => false, 'message' => self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch)];
+            $isPlainNotFound = trim((string) ($remoteMatch['error'] ?? '')) === ''
+                && empty($remoteMatch['ambiguous'])
+                && empty($remoteMatch['broken_binding'])
+                && (($remoteMatch['error_type'] ?? 'not_found') === 'not_found');
+            if (! $isPlainNotFound) {
+                return ['ok' => false, 'message' => self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch)];
+            }
+            $remoteLnms = $resolvedRemoteLnms ?? $this->lookupRemoteLnmsPeer($lnmsDevice, $localIfName, $remoteDeviceName, $remotePortName);
+            $remoteDeviceId = ($remoteLnms !== null && (int) ($remoteLnms->device_id ?? 0) > 0)
+                ? (int) $remoteLnms->device_id
+                : null;
+            $remoteDevicePath = $remoteDeviceId !== null ? '/device/device='.$remoteDeviceId.'/tab=nautobot/' : null;
+            $remoteDeviceUrl = $remoteDevicePath !== null
+                ? (function_exists('url') ? url($remoteDevicePath) : $remoteDevicePath)
+                : null;
+            $baseUrl = rtrim($this->client->baseUrl(), '/');
+            $safeBaseUrl = self::isSafeHttpUrl($baseUrl) ? $baseUrl : '';
+
+            return [
+                'ok' => false,
+                'code' => 'remote_not_found',
+                'remote_device_id' => $remoteDeviceId,
+                'remote_device_url' => $remoteDeviceUrl,
+                'nautobot_search_url' => ($remoteDeviceId === null && $safeBaseUrl !== '')
+                    ? $safeBaseUrl.'/dcim/devices/?q='.rawurlencode($remoteDeviceName)
+                    : null,
+                'nautobot_add_url' => ($remoteDeviceId === null && $safeBaseUrl !== '')
+                    ? $safeBaseUrl.'/dcim/devices/add/'
+                    : null,
+                'message' => self::formatUnmatchedDeviceMessage('Remote', $remoteDeviceName, $remoteMatch),
+            ];
         }
         if (empty($remoteMatch['write_safe'])) {
             return ['ok' => false, 'message' => "Refusing to create cable: remote device '{$remoteLabel}' match is not write-safe (".($remoteMatch['confidence_reason'] ?? 'uncertain match').').'];
@@ -4862,28 +5344,101 @@ GQL;
     }
 
     /**
+     * Resolve an unmatched LLDP remote peer to a single LibreNMS Device record so the UI
+     * can link directly to that device's Nautobot tab. Returns null if missing or ambiguous.
+     */
+    protected function lookupRemoteLnmsPeer(
+        object $lnmsDevice,
+        string $localIfName,
+        string $remoteDeviceName,
+        string $remotePortName
+    ): ?object {
+        $localDeviceId = (int) ($lnmsDevice->device_id ?? 0);
+        if ($localDeviceId > 0 && class_exists(\App\Models\Link::class) && class_exists(\App\Models\Device::class)) {
+            try {
+                $links = \App\Models\Link::query()
+                    ->where('local_device_id', $localDeviceId)
+                    ->where('active', 1)
+                    ->where('remote_device_id', '>', 0)
+                    ->with([
+                        'port:port_id,ifName,ifDescr',
+                        'remoteDevice:device_id,hostname,sysName,ip,serial',
+                        'remotePort:port_id,ifName,ifDescr',
+                    ])
+                    ->get();
+                $byId = [];
+                foreach ($links as $lnk) {
+                    $lPort = trim((string) ($lnk->port?->ifName ?: $lnk->port?->ifDescr ?: ''));
+                    $rHost = trim((string) ($lnk->remoteDevice?->hostname ?: $lnk->remote_hostname ?: ''));
+                    $rSys = trim((string) ($lnk->remoteDevice?->sysName ?? ''));
+                    $rPort = trim((string) ($lnk->remotePort?->ifName ?: $lnk->remotePort?->ifDescr ?: $lnk->remote_port ?: ''));
+                    if (
+                        strcasecmp($lPort, $localIfName) === 0
+                        && strcasecmp($rPort, $remotePortName) === 0
+                        && (strcasecmp($rHost, $remoteDeviceName) === 0
+                            || ($rSys !== '' && strcasecmp($rSys, $remoteDeviceName) === 0)
+                            || strcasecmp(trim((string) ($lnk->remote_hostname ?? '')), $remoteDeviceName) === 0)
+                        && $lnk->remoteDevice !== null
+                    ) {
+                        $byId[(int) $lnk->remoteDevice->device_id] = $lnk->remoteDevice;
+                    }
+                }
+                if (count($byId) === 1) {
+                    return array_values($byId)[0];
+                }
+                if (count($byId) > 1) {
+                    return null;
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (! class_exists(\App\Models\Device::class)) {
+            return null;
+        }
+        try {
+            $res = (new LocalDeviceResolver())->resolveByNameOnly($remoteDeviceName, ['device_id', 'hostname', 'sysName', 'ip', 'serial']);
+
+            return (! $res['ambiguous'] && $res['device'] !== null) ? $res['device'] : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Load raw LibreNMS `entPhysical` chassis/stack rows for stack detection.
+     *
+     * @return list<object>
+     */
+    private static function loadLibreNmsStackRows(int $deviceId): array
+    {
+        if ($deviceId <= 0 || ! class_exists(\Illuminate\Support\Facades\DB::class)) {
+            return [];
+        }
+        try {
+            return \Illuminate\Support\Facades\DB::table('entPhysical')
+                ->where('device_id', $deviceId)
+                ->whereIn('entPhysicalClass', ['chassis', 'stack'])
+                ->where('entPhysicalSerialNum', '!=', '')
+                ->orderBy('entPhysicalParentRelPos')
+                ->orderBy('entPhysicalIndex')
+                ->get(['entPhysicalName', 'entPhysicalDescr', 'entPhysicalSerialNum', 'entPhysicalParentRelPos'])
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
      * Load per-member chassis/stack serial numbers and position certainty from LibreNMS's `entPhysical` table.
      *
      * @return array{serials:array<int,string>,uncertain:array<int,bool>}
      */
     private static function loadLibreNmsStackMemberInfo(int $deviceId): array
     {
-        if ($deviceId <= 0 || ! class_exists(\Illuminate\Support\Facades\DB::class)) {
-            return ['serials' => [], 'uncertain' => []];
-        }
-        try {
-            $rows = \Illuminate\Support\Facades\DB::table('entPhysical')
-                ->where('device_id', $deviceId)
-                ->whereIn('entPhysicalClass', ['chassis', 'stack'])
-                ->where('entPhysicalSerialNum', '!=', '')
-                ->orderBy('entPhysicalParentRelPos')
-                ->orderBy('entPhysicalIndex')
-                ->get(['entPhysicalName', 'entPhysicalDescr', 'entPhysicalSerialNum', 'entPhysicalParentRelPos']);
+        $rows = self::loadLibreNmsStackRows($deviceId);
 
-            return self::parseStackMemberSerialRows($rows);
-        } catch (Throwable) {
-            return ['serials' => [], 'uncertain' => []];
-        }
+        return $rows === [] ? ['serials' => [], 'uncertain' => []] : self::parseStackMemberSerialRows($rows);
     }
 
     /**

@@ -126,7 +126,7 @@ final class NautobotDeviceController
     {
         $this->authorizeWrite($device, $request, 'device_rack', $service, false);
 
-        $payload = $request->only(['name', 'device_type', 'role', 'location', 'platform', 'rack', 'position', 'serial', 'status', 'comments', 'import_interfaces']);
+        $payload = $request->only(['name', 'device_type', 'role', 'location', 'platform', 'rack', 'position', 'serial', 'status', 'comments', 'import_interfaces', 'confirm_ip_name']);
         $res = $service->createNautobotDeviceFromProposal($device, $payload);
         $this->audit($request, $device, 'create_device', (string) ($res['device_id'] ?? ''), [], $payload, $res);
 

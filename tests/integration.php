@@ -7201,6 +7201,119 @@ try {
         ])
     );
 
+    // === Guided "Resolve Device" MVP integration tests ===
+    $rdPeerDev = new Device();
+    $rdPeerDev->hostname = 'sw-rd-peer.example.com';
+    $rdPeerDev->sysName = 'sw-rd-peer';
+    $rdPeerDev->os = 'aos';
+    $rdPeerDev->serial = 'SN-RD-PEER-1';
+    $rdPeerDev->ip = '10.88.77.66';
+    $rdPeerDev->status = 1;
+    $rdPeerDev->status_reason = '';
+    $rdPeerDev->disabled = 0;
+    $rdPeerDev->disable_notify = 1;
+    $rdPeerDev->save();
+    $pr1CreatedDeviceIds[] = (int) $rdPeerDev->device_id;
+
+    $rdPortLocal = new Port();
+    $rdPortLocal->device_id = $d1->device_id;
+    $rdPortLocal->ifName = '9/1/1';
+    $rdPortLocal->ifDescr = '9/1/1';
+    $rdPortLocal->ifIndex = 901;
+    $rdPortLocal->save();
+
+    $rdPortPeer = new Port();
+    $rdPortPeer->device_id = $rdPeerDev->device_id;
+    $rdPortPeer->ifName = '9/1/2';
+    $rdPortPeer->ifDescr = '9/1/2';
+    $rdPortPeer->ifIndex = 902;
+    $rdPortPeer->save();
+
+    $rdLink = new Link();
+    $rdLink->local_device_id = $d1->device_id;
+    $rdLink->local_port_id = $rdPortLocal->port_id;
+    $rdLink->remote_device_id = $rdPeerDev->device_id;
+    $rdLink->remote_port_id = $rdPortPeer->port_id;
+    $rdLink->remote_hostname = 'sw-rd-peer.example.com';
+    $rdLink->remote_port = '9/1/2';
+    $rdLink->remote_version = '1.0';
+    $rdLink->protocol = 'lldp';
+    $rdLink->active = 1;
+    $rdLink->save();
+
+    $rdClient = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($nbUrl, 'read-tok-123', true, 5, 2);
+    Http::swap(new \Illuminate\Http\Client\Factory());
+    Http::fake(function (ClientRequest $req) use ($d1) {
+        $url = $req->url();
+        if (str_contains($url, '/api/dcim/devices/')) {
+            parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+            $name = (string) ($q['name'] ?? '');
+            if ($name === $d1->hostname || $name === $d1->sysName) {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                    'id' => 'rd-local-uuid', 'name' => 'sw-alpha', 'serial' => 'SN-A1',
+                    'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                ]]], 200);
+            }
+            if (($q['serial'] ?? '') === 'SN-RD-PEER-1') {
+                return Http::response(['count' => 1, 'next' => null, 'results' => [[
+                    'id' => 'rd-cand-uuid-1', 'name' => 'renamed-peer-nb', 'serial' => 'SN-RD-PEER-1',
+                    'status' => ['name' => 'Active'], 'location' => ['id' => 'l1', 'name' => 'HQ'],
+                    'primary_ip4' => null,
+                ]]], 200);
+            }
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
+        if (str_contains($url, '/api/dcim/interfaces/')) {
+            return Http::response(['count' => 1, 'next' => null, 'results' => [['id' => 'if-rd-local', 'name' => '9/1/1', 'cable' => null]]], 200);
+        }
+        if (str_contains($url, '/api/ipam/ip-addresses/')) {
+            return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+        }
+        return Http::response(['count' => 0, 'next' => null, 'results' => []], 200);
+    });
+    $rdSvc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($rdClient, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($rdClient));
+    $rdLldpRes = $rdSvc->createCableFromLldp($d1, '9/1/1', 'sw-rd-peer.example.com', '9/1/2');
+    $check(
+        $rdLldpRes['ok'] === false
+        && ($rdLldpRes['code'] ?? '') === 'remote_not_found'
+        && ($rdLldpRes['remote_device_id'] ?? null) === (int) $rdPeerDev->device_id
+        && str_contains((string) ($rdLldpRes['remote_device_url'] ?? ''), '/device/device='.$rdPeerDev->device_id.'/tab=nautobot/'),
+        'resolve-device-1: createCableFromLldp returns remote_not_found with LibreNMS device Nautobot tab URL for real DB peer',
+        json_encode($rdLldpRes)
+    );
+
+    // Unmatched device candidate search + Blade renders candidates with Bind button for admin, hidden from non-admin.
+    $rdCtx = $rdSvc->forDevice($rdPeerDev, true);
+    $check(
+        empty($rdCtx['found'])
+        && count($rdCtx['candidates'] ?? []) === 1
+        && ($rdCtx['candidates'][0]['id'] ?? '') === 'rd-cand-uuid-1'
+        && ($rdCtx['candidates'][0]['name'] ?? '') === 'renamed-peer-nb',
+        'resolve-device-2a: forDevice returns serial candidate match for unmatched LibreNMS device',
+        json_encode(['found' => $rdCtx['found'] ?? null, 'candidates' => $rdCtx['candidates'] ?? null])
+    );
+
+    $setPluginSettings();
+    $rdAdminResp = $send('GET', "/device/{$rdPeerDev->device_id}/nautobot", ['Accept' => 'text/html'], null, $admin);
+    $rdGlobalResp = $send('GET', "/device/{$rdPeerDev->device_id}/nautobot", ['Accept' => 'text/html'], null, $globalRead);
+    $rdAdminBody = (string) $rdAdminResp->getContent();
+    $rdGlobalBody = (string) $rdGlobalResp->getContent();
+    $check(
+        $rdAdminResp->getStatusCode() === 200
+        && str_contains($rdAdminBody, 'Possible existing matches in Nautobot')
+        && str_contains($rdAdminBody, 'renamed-peer-nb')
+        && str_contains($rdAdminBody, 'data-nb-bind-uuid="rd-cand-uuid-1"')
+        && $rdGlobalResp->getStatusCode() === 200
+        && str_contains($rdGlobalBody, 'Possible existing matches in Nautobot')
+        && ! str_contains($rdGlobalBody, 'data-nb-bind-uuid="rd-cand-uuid-1"'),
+        'resolve-device-2b: unmatched Nautobot tab shows candidate matches with admin-only Bind button',
+        json_encode(['adminStatus' => $rdAdminResp->getStatusCode(), 'globalStatus' => $rdGlobalResp->getStatusCode()])
+    );
+
+    // Clean up resolve-device temporary DB rows.
+    DB::table('links')->where('local_device_id', $d1->device_id)->where('remote_device_id', $rdPeerDev->device_id)->delete();
+    DB::table('ports')->whereIn('port_id', [$rdPortLocal->port_id, $rdPortPeer->port_id])->delete();
+
     // Restore Http::fake for finally block.
     Http::swap(new \Illuminate\Http\Client\Factory());
     $setPluginSettings();

@@ -204,6 +204,52 @@
                             </button>
                         @endif
                     </div>
+                    @if(count($candidates) > 0)
+                        <div class="nb-card">
+                            <h4><span><i class="fa fa-link"></i> Possible existing matches in Nautobot</span></h4>
+                            <div id="nb-bind-msg" style="font-size:12px;margin-bottom:8px" hidden></div>
+                            <div class="table-responsive">
+                                <table class="nb-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Nautobot Device</th>
+                                            <th>Match</th>
+                                            <th>Location</th>
+                                            <th>Primary IP</th>
+                                            <th>Serial</th>
+                                            <th>Role / Status</th>
+                                            @if($isAdmin)<th class="text-right">Action</th>@endif
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach($candidates as $cand)
+                                            <tr>
+                                                <td>
+                                                    @if(!empty($cand['url']) && \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::isSafeHttpUrl($cand['url']))
+                                                        <a href="{{ $cand['url'] }}" target="_blank" rel="noopener noreferrer"><strong>{{ $cand['name'] }}</strong> ↗</a>
+                                                    @else
+                                                        <strong>{{ $cand['name'] }}</strong>
+                                                    @endif
+                                                </td>
+                                                <td><span class="label label-default">{{ $cand['match_reason'] ?? 'candidate' }}</span></td>
+                                                <td>{{ $cand['location'] ?: '—' }}</td>
+                                                <td><code>{{ $cand['primary_ip'] ?: '—' }}</code></td>
+                                                <td><code>{{ $cand['serial'] ?: '—' }}</code></td>
+                                                <td>{{ trim(($cand['role'] ?: '').' · '.($cand['status'] ?: ''), ' ·') ?: '—' }}</td>
+                                                @if($isAdmin)
+                                                    <td class="text-right text-nowrap">
+                                                        <button type="button" class="btn btn-primary btn-xs" data-nb-bind-uuid="{{ $cand['id'] }}">
+                                                            <i class="fa fa-thumb-tack"></i> Bind This Device
+                                                        </button>
+                                                    </td>
+                                                @endif
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    @endif
                     @if($isAdmin && \LibreNMS\Plugins\Nautobot\Services\SettingsStore::canWrite($u, 'device_rack'))
                         <div class="nb-card" id="nb-propose-panel" hidden>
                             <h4>
@@ -211,6 +257,21 @@
                                 <button type="button" class="btn btn-default btn-xs" id="nb-propose-close">Close</button>
                             </h4>
                             <div id="nb-propose-prereqs" style="margin-bottom:10px;font-size:12px">Loading proposal from LibreNMS &amp; Nautobot…</div>
+                            <div id="nb-pr-stack-warn" class="alert alert-warning" style="padding:8px 10px;font-size:12px;margin-bottom:8px" hidden></div>
+                            <div id="nb-pr-ip-warn" class="alert alert-warning" style="padding:8px 10px;font-size:12px;margin-bottom:8px" hidden>
+                                <strong><i class="fa fa-exclamation-triangle"></i> IP Address Name:</strong>
+                                The device name looks like an IP address. Prefer a real hostname/sysName, or confirm below to create it with an IP name.
+                                <div style="margin-top:4px">
+                                    <label style="font-weight:normal;margin:0">
+                                        <input type="checkbox" id="nb-pr-confirm-ip">
+                                        I confirm creating this device with an IP address as its name
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="alert alert-info" style="padding:7px 10px;font-size:12px;margin-bottom:8px">
+                                <i class="fa fa-info-circle"></i>
+                                Note: Management IP is not automatically created or assigned as primary in Nautobot. Pinning the UUID is enough for LLDP cabling.
+                            </div>
                             <div id="nb-propose-form" hidden>
                                 <div class="row" style="margin-bottom:8px">
                                     <div class="col-md-3"><label style="font-size:11px">Hostname *</label><input type="text" class="form-control input-sm" id="nb-pr-name"></div>
