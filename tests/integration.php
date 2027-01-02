@@ -5924,6 +5924,12 @@ try {
     $p4Sync2Url = 'https://nb-p4-sync2.test';
     Cache::forget('nautobot.dynamic_groups.members.'.sha1($p4Sync2Url));
     Cache::forget('nautobot.circuit_breaker');
+    $p4FirstDevId = (int) DB::table('devices')->where('disabled', 0)->orderBy('device_id')->value('device_id');
+    if ($p4FirstDevId > 0) {
+        $p4FirstDevKey = \LibreNMS\Plugins\Nautobot\Services\NautobotDataService::deviceCacheKey($p4FirstDevId);
+        Cache::forget($p4FirstDevKey);
+        Cache::forget($p4FirstDevKey.'.stale');
+    }
     $p4Sync2Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient($p4Sync2Url, 'tok', true, 5, 2);
     $p4Sync2Svc = new \LibreNMS\Plugins\Nautobot\Services\NautobotDataService($p4Sync2Client, new \LibreNMS\Plugins\Nautobot\Services\DeviceMatcher($p4Sync2Client));
     Http::swap(new \Illuminate\Http\Client\Factory());
