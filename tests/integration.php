@@ -7983,9 +7983,11 @@ try {
     }
     $pc500NbIfs[] = ['id' => 'nb500-po10', 'name' => 'Po10', 'enabled' => true, 'mtu' => 1500, 'speed' => 2_000_000, 'untagged_vlan' => ['vid' => 10]];
 
+    $pc500Urls = [];
     $pc500Client = new \LibreNMS\Plugins\Nautobot\Services\NautobotClient('https://nb-pc500.test', 'tok', true, 10, 2);
     Http::swap(new \Illuminate\Http\Client\Factory());
-    Http::fake(function (ClientRequest $req) use ($pc500NbIfs, $d1Uuid) {
+    Http::fake(function (ClientRequest $req) use ($pc500NbIfs, $d1Uuid, &$pc500Urls) {
+        $pc500Urls[] = $req->url();
         $p = (string) parse_url($req->url(), PHP_URL_PATH);
         if ($p === '/api/dcim/devices/' && str_contains($req->url(), 'id=')) {
             if (str_contains($req->url(), 'id%5B') || str_contains($req->url(), 'id[')) {
@@ -8051,7 +8053,7 @@ try {
         && ($pc500Res['summary']['matched'] ?? -1) === 498
         && ($pc500Res['title'] ?? '') === '3 ports are different from Nautobot',
         'pr4b-500-ports: checks 500 ports + real ports_stack/ports_vlans/depth=1 LLDP peer in fixed queries',
-        "load_queries={$pc500LoadQueries} total_queries={$pc500Queries} lag1=".json_encode($pc500Live['lag_by_port'][$pc500P1Id] ?? null).' lag2='.json_encode($pc500Live['lag_by_port'][$pc500P2Id] ?? null).' p1Diffs='.json_encode($pc500P1DiffAttrs).' summary='.json_encode($pc500Res['summary'] ?? null)
+        "load_queries={$pc500LoadQueries} total_queries={$pc500Queries} links_ok=".json_encode($pc500Live['links_ok']).' lag1='.json_encode($pc500Live['lag_by_port'][$pc500P1Id] ?? null).' lag2='.json_encode($pc500Live['lag_by_port'][$pc500P2Id] ?? null).' p1Diffs='.json_encode($pc500P1DiffAttrs).' cnc='.json_encode($pc500Res['could_not_check'] ?? []).' urls='.json_encode($pc500Urls).' summary='.json_encode($pc500Res['summary'] ?? null)
     );
 
     // Restore Http::fake for finally block.
