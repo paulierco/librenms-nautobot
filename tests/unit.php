@@ -4060,4 +4060,91 @@ ok(str_contains($devBlade, 'data-nb-lldp-update')
     && ! str_contains($lldpUpdBlock, 'innerHTML'),
     'lldp-update-ui: Mismatched Links button is version-gated, shows Before->After confirm, and uses safe inline DOM feedback (zero innerHTML)');
 
+// === PR 4 Part A: Comparison fixes ===
+// 1. matchInterface: never cross-type, numeric-only exact, fail closed on ambiguity.
+$p4Ifs = [
+    ['id' => 'gi-11', 'name' => 'GigabitEthernet1/1'],
+    ['id' => 'te-11', 'name' => 'TenGigabitEthernet1/1'],
+    ['id' => 'num-111', 'name' => '1/1/1'],
+    ['id' => 'num-1110', 'name' => '1/1/10'],
+    ['id' => 'eth-111', 'name' => 'Ethernet1/1/1'],
+    ['id' => 'dup-a', 'name' => 'GigabitEthernet2/1'],
+    ['id' => 'dup-b', 'name' => 'Gi2/1'],
+];
+ok((NautobotDataService::matchInterface($p4Ifs, 'TenGigabitEthernet1/1')['id'] ?? '') === 'te-11'
+    && (NautobotDataService::matchInterface($p4Ifs, 'Te1/1')['id'] ?? '') === 'te-11'
+    && (NautobotDataService::matchInterface($p4Ifs, 'Gi1/1')['id'] ?? '') === 'gi-11'
+    && NautobotDataService::matchInterface([['id' => 'gi-only', 'name' => 'GigabitEthernet1/1']], 'TenGigabitEthernet1/1') === null
+    && (NautobotDataService::matchInterface($p4Ifs, '1/1/1')['id'] ?? '') === 'num-111'
+    && NautobotDataService::matchInterface([['id' => 'eth-only', 'name' => 'Ethernet1/1/1']], '1/1/1') === null
+    && NautobotDataService::matchInterface($p4Ifs, 'GigabitEthernet2/1') !== null
+    && NautobotDataService::matchInterface([['id' => 'd1', 'name' => 'GigabitEthernet3/1'], ['id' => 'd2', 'name' => 'Gi3/1']], 'Giga3/1') === null
+    && NautobotDataService::matchInterface([['id' => 'd1', 'name' => 'Gi3/1'], ['id' => 'd2', 'name' => 'Gi3/1']], 'Gi3/1') === null
+    && NautobotDataService::matchInterface([['id' => 'd1', 'name' => 'GigabitEthernet4/1'], ['id' => 'd2', 'name' => 'gigabitethernet4/1']], 'Gi4/1') === null,
+    'pr4a-names: matchInterface is same-type only, numeric-only exact, and fails closed on ambiguity');
+
+// 2. matchOpticalSensorsToPort: strict whole-port boundaries, no guessing RX, fallback limits for RX only.
+$p4OptNeg = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/10 Rx Power', 'current' => -30.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 1/1/11 Rx Power', 'current' => -29.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 11/1/1 Rx Power', 'current' => -28.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 1/1/1.5 Rx Power', 'current' => -27.0, 'low_limit' => null, 'low_warn' => null],
+    ['descr' => 'Port 1/1/1 Optical Power', 'current' => -26.0, 'low_limit' => null, 'low_warn' => null],
+]);
+$p4OptTxLow = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Tx Power', 'current' => -26.0, 'low_limit' => null, 'low_warn' => null],
+]);
+$p4OptRxCustom = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Rx Power', 'current' => -20.0, 'low_limit' => -30.0, 'low_warn' => -25.0],
+]);
+$p4OptRxFallback = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Rx Power', 'current' => -19.5, 'low_limit' => null, 'low_warn' => null],
+]);
+$p4OptRxFallbackCrit = NautobotDataService::matchOpticalSensorsToPort('1/1/1', [
+    ['descr' => 'Port 1/1/1 Rx Power', 'current' => -25.5, 'low_limit' => null, 'low_warn' => null],
+]);
+ok($p4OptNeg === null
+    && $p4OptTxLow !== null && $p4OptTxLow['tx'] === -26.0 && $p4OptTxLow['rx'] === null && $p4OptTxLow['status'] === 'ok'
+    && $p4OptRxCustom !== null && $p4OptRxCustom['rx'] === -20.0 && $p4OptRxCustom['status'] === 'ok'
+    && $p4OptRxFallback !== null && $p4OptRxFallback['status'] === 'warn'
+    && $p4OptRxFallbackCrit !== null && $p4OptRxFallbackCrit['status'] === 'crit',
+    'pr4a-optics: matchOpticalSensorsToPort enforces port boundaries, ignores unclear direction, and applies -18/-25 only to RX without limits');
+
+// 3. peerNamesMatch: sw10 !== sw1; full name and first label exact match only.
+$p4PeerCmp = NautobotDataService::compareLldpToCables(
+    [
+        ['local_port' => '1/1/1', 'remote_device' => 'sw10.example.com', 'remote_port' => '1/1/1', 'protocol' => 'LLDP'],
+        ['local_port' => '1/1/2', 'remote_device' => 'sw1.example.com', 'remote_port' => '1/1/2', 'protocol' => 'LLDP'],
+    ],
+    [
+        ['name' => '1/1/1', 'remote' => 'sw1 : 1/1/1'],
+        ['name' => '1/1/2', 'remote' => 'sw1.corp.local : 1/1/2'],
+        ['name' => '1/1/3', 'remote' => 'printer-01 : eth0'],
+        ['name' => '1/1/4', 'remote' => 'down-host : eth0'],
+    ],
+    ['1/1/1', '1/1/2', '1/1/3']
+);
+ok(NautobotDataService::peerNamesMatch('sw10', 'sw1') === false
+    && NautobotDataService::peerNamesMatch('sw1.a.com', 'sw1') === true
+    && NautobotDataService::peerNamesMatch('192.168.4.3', '192.168.4.30') === false
+    && $p4PeerCmp['matched'] === 1
+    && count($p4PeerCmp['mismatches']) === 1
+    && $p4PeerCmp['mismatches'][0]['local_port'] === '1/1/1'
+    && count($p4PeerCmp['not_seen']) === 1
+    && $p4PeerCmp['not_seen'][0]['local_port'] === '1/1/3'
+    && $p4PeerCmp['not_seen'][0]['status'] === 'Not seen',
+    'pr4a-peers-notseen: peerNamesMatch rejects sw10/sw1 substring match and compareLldpToCables reports up ports with no LLDP as Not seen');
+
+// 4. reconcilePort mode + untagged VLAN fallback.
+$p4Rec = NautobotDataService::reconcilePort(
+    ['mode' => ['value' => 'access', 'label' => 'Access'], 'untagged_vlan' => ['vid' => 10]],
+    (object) ['ifVlan' => 0],
+    ['untagged_vlans' => [20], 'tagged_vlans' => [], 'mode' => 'access']
+);
+$p4RecMap = array_column($p4Rec, null, 'attribute');
+ok(($p4RecMap['Mode']['status'] ?? '') === 'match'
+    && ($p4RecMap['Native VLAN']['status'] ?? '') === 'drift'
+    && ($p4RecMap['Native VLAN']['librenms'] ?? '') === '20',
+    'pr4a-vlans-mode: reconcilePort compares mode and uses untagged_vlans when ifVlan is 0');
+
 echo "All librenms-nautobot PHP unit tests passed.\n";
