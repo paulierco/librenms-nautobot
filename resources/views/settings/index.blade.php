@@ -31,10 +31,11 @@
                     </div>
                     <div class="col-md-4">
                         <div class="form-group">
-                            <label for="nb-token">Read-Only API Token (encrypted at rest)</label>
+                            <label for="nb-token">Read-Only API Token <small class="text-muted">(required, encrypted at rest)</small></label>
                             <input type="password" class="form-control" id="nb-token" name="token" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_token']) ? '•••••••• (saved in DB — leave blank to keep)' : (!empty($settings['token']) ? 'Using NAUTOBOT_TOKEN from .env' : 'Paste Nautobot API token') }}">
+                            <small class="text-muted">Required for all reads and Test Connection. If you only have one read-write token, paste it here (writes fall back to this token when Write API Token is blank).</small>
                             @if(!empty($settings['has_db_token']))
-                                <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_token" value="1"> Clear saved DB token (fall back to .env)</label>
+                                <label style="font-weight:normal;font-size:11px;margin-top:4px;display:block"><input type="checkbox" name="clear_token" value="1"> Clear saved DB token (fall back to .env)</label>
                             @endif
                         </div>
                     </div>
@@ -42,8 +43,9 @@
                         <div class="form-group">
                             <label for="nb-write-token">Write API Token <small class="text-muted">(optional, encrypted)</small></label>
                             <input type="password" class="form-control" id="nb-write-token" name="write_token" value="" autocomplete="new-password" placeholder="{{ !empty($settings['has_db_write_token']) ? '•••••••• (dedicated write token saved)' : (!empty($settings['write_token']) ? 'Using NAUTOBOT_WRITE_TOKEN from .env' : 'Optional — falls back to Read token') }}">
+                            <small class="text-muted">Optional — does not replace Read-Only API Token. Only use this for a separate least-privilege write token (<code>POST</code>/<code>PATCH</code>/<code>DELETE</code>).</small>
                             @if(!empty($settings['has_db_write_token']))
-                                <label style="font-weight:normal;font-size:11px;margin-top:4px"><input type="checkbox" name="clear_write_token" value="1"> Clear saved write token</label>
+                                <label style="font-weight:normal;font-size:11px;margin-top:4px;display:block"><input type="checkbox" name="clear_write_token" value="1"> Clear saved write token</label>
                             @endif
                         </div>
                     </div>
